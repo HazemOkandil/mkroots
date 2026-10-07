@@ -1,0 +1,212 @@
+[
+ {
+  "id": 1,
+  "name": "Coordinator",
+  "email": "admin@dentflow.local",
+  "role": "admin",
+  "department_id": null,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.108Z"
+ },
+ {
+  "id": 2,
+  "name": "Chief Executive",
+  "email": "ceo@dentflow.local",
+  "role": "ceo",
+  "department_id": null,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.170Z"
+ },
+ {
+  "id": 3,
+  "name": "Taher (Design lead)",
+  "email": "design.lead@dentflow.local",
+  "role": "lead",
+  "department_id": 1,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.220Z"
+ },
+ {
+  "id": 4,
+  "name": "Nour (Designer)",
+  "email": "designer@dentflow.local",
+  "role": "member",
+  "department_id": 1,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.271Z"
+ },
+ {
+  "id": 19,
+  "name": "QA-API Design Member2",
+  "email": "qa-api.desmem2@dentflow.local",
+  "role": "member",
+  "department_id": 1,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:16.802Z"
+ },
+ {
+  "id": 20,
+  "name": "QA-API Throwaway",
+  "email": "qa-api.throwaway@dentflow.local",
+  "role": "member",
+  "department_id": 1,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:16.946Z"
+ },
+ {
+  "id": 5,
+  "name": "Karim (Site lead)",
+  "email": "site.lead@dentflow.local",
+  "role": "lead",
+  "department_id": 2,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.320Z"
+ },
+ {
+  "id": 6,
+  "name": "Omar (Site engineer)",
+  "email": "site.engineer@dentflow.local",
+  "role": "member",
+  "department_id": 2,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.366Z"
+ },
+ {
+  "id": 7,
+  "name": "Mona (Installation lead)",
+  "email": "installation@dentflow.local",
+  "role": "lead",
+  "department_id": 3,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.410Z"
+ },
+ {
+  "id": 18,
+  "name": "QA-API Inst Member",
+  "email": "qa-api.instmem@dentflow.local",
+  "role": "member",
+  "department_id": 3,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:16.671Z"
+ },
+ {
+  "id": 15,
+  "name": "QA-API Mkt Lead",
+  "email": "qa-api.mktlead@dentflow.local",
+  "role": "lead",
+  "department_id": 4,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:16.267Z"
+ },
+ {
+  "id": 9,
+  "name": "Salma (Marketing)",
+  "email": "marketing@dentflow.local",
+  "role": "member",
+  "department_id": 4,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.505Z"
+ },
+ {
+  "id": 16,
+  "name": "QA-API Sales Lead",
+  "email": "qa-api.saleslead@dentflow.local",
+  "role": "lead",
+  "department_id": 5,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:16.395Z"
+ },
+ {
+  "id": 8,
+  "name": "Hana (Sales)",
+  "email": "sales@dentflow.local",
+  "role": "member",
+  "department_id": 5,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.460Z"
+ },
+ {
+  "id": 21,
+  "name": "QA-API Lockout",
+  "email": "qa-api.lockout@dentflow.local",
+  "role": "member",
+  "department_id": 5,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:17.097Z"
+ },
+ {
+  "id": 13,
+  "name": "QA-API Acc Lead",
+  "email": "qa-api.acclead@dentflow.local",
+  "role": "lead",
+  "department_id": 6,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:15.986Z"
+ },
+ {
+  "id": 14,
+  "name": "QA-API Acc Lead2",
+  "email": "qa-api.acclead2@dentflow.local",
+  "role": "lead",
+  "department_id": 6,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:16.142Z"
+ },
+ {
+  "id": 12,
+  "name": "QA-UI Accounting Lead",
+  "email": "qa-ui.acclead@dentflow.local",
+  "role": "lead",
+  "department_id": 6,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:05.081Z"
+ },
+ {
+  "id": 10,
+  "name": "Youssef (Accounting)",
+  "email": "accounting@dentflow.local",
+  "role": "member",
+  "department_id": 6,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.552Z"
+ },
+ {
+  "id": 17,
+  "name": "QA-API Rec Lead",
+  "email": "qa-api.reclead@dentflow.local",
+  "role": "lead",
+  "department_id": 7,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:57:16.533Z"
+ },
+ {
+  "id": 11,
+  "name": "Rania (Reception)",
+  "email": "reception@dentflow.local",
+  "role": "member",
+  "department_id": 7,
+  "active": 1,
+  "email_notify": 1,
+  "created_at": "2026-10-06T17:54:19.604Z"
+ }
+]

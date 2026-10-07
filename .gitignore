@@ -1,0 +1,11 @@
+# DentFlow data never goes into version history
+data/
+data-*/
+*.db
+*.db-wal
+*.db-shm
+# local test sessions
+tests/qa/jar.json
+tests/qa/verify/QA-VERIFY-cap-*.json
+node_modules/
+

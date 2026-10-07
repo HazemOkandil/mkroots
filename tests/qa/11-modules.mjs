@@ -1,0 +1,16 @@
+import { req, jar, load, save, check, upload } from './lib.mjs';
+Object.assign(jar, load('jar.json'));
+const qa = load('qa-users.json');
+let r = await req('admin', 'POST', '/api/departments', { name: 'QA-API NoDocs' }); const did = r.json.id; console.log('dept', r.status, did);
+r = await req('admin', 'PATCH', `/api/departments/${did}`, { modules: ['projects', 'tasks'] }); console.log('modules', r.status);
+r = await req('admin', 'POST', '/api/users', { name: 'QA-API NoDocs Member', email: 'qa-api.nodocs@dentflow.local', role: 'member', department_id: did, password: 'QaTemp!2026a' }); qa.nodocs = { id: r.json.id, email: 'qa-api.nodocs@dentflow.local' }; save('qa-users.json', qa);
+await req('nodocs', 'POST', '/api/login', { email: qa.nodocs.email, password: 'QaTemp!2026a' }); await req('nodocs', 'POST', '/api/me/password', { next: 'QaUser!2026b' });
+r = await upload('admin', `/api/upload?kind=document&department=all&title=QA-API%20for%20all%202`, 'QA-API all2.pdf', '%PDF'); const doc = r.json.id;
+const list = (await req('nodocs', 'GET', '/api/documents')).json.documents; const ws = (await req('nodocs', 'GET', `/api/departments/${did}/workspace`)).json;
+const dl = await req('nodocs', 'GET', `/api/files/${doc}/download`, undefined, { binary: true });
+check('dept without Documents tool: /api/documents empty', list.length === 0, String(list.length));
+check('dept without Documents tool: workspace also hides documents', !ws.documents.some((d) => d.id === doc), `workspace documents=${ws.documents.length}`);
+check('dept without Documents tool cannot download shared doc', dl.status === 403, `got ${dl.status}`);
+r = await req('nodocs', 'POST', '/api/requests', { to_department_id: 1, title: 'QA-API from nodocs' }); console.log('   request from dept w/o requests tool:', r.status, r.json && r.json.error);
+r = await req('nodocs', 'GET', '/api/users?department=1'); console.log('   lookup:', r.status);
+await req('admin', 'DELETE', `/api/departments/${did}`);

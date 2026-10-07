@@ -1,0 +1,111 @@
+[
+ {
+  "id": 1,
+  "key": "design",
+  "name": "Design",
+  "color": "#D4AD78",
+  "modules": [
+   "projects",
+   "tasks",
+   "papers",
+   "requests",
+   "problems",
+   "documents",
+   "team",
+   "shots"
+  ]
+ },
+ {
+  "id": 2,
+  "key": "site",
+  "name": "Site Engineers",
+  "color": "#E0C36A",
+  "modules": [
+   "projects",
+   "tasks",
+   "levels",
+   "papers",
+   "requests",
+   "problems",
+   "documents",
+   "team",
+   "shots"
+  ]
+ },
+ {
+  "id": 3,
+  "key": "installation",
+  "name": "Installation Engineers",
+  "color": "#C98A6A",
+  "modules": [
+   "projects",
+   "tasks",
+   "levels",
+   "papers",
+   "requests",
+   "problems",
+   "documents",
+   "team",
+   "shots"
+  ]
+ },
+ {
+  "id": 4,
+  "key": "marketing",
+  "name": "Marketing",
+  "color": "#C97FA8",
+  "modules": [
+   "projects",
+   "tasks",
+   "requests",
+   "problems",
+   "documents",
+   "team",
+   "marketing"
+  ]
+ },
+ {
+  "id": 5,
+  "key": "sales",
+  "name": "Sales",
+  "color": "#7FBF8F",
+  "modules": [
+   "projects",
+   "tasks",
+   "papers",
+   "requests",
+   "problems",
+   "documents",
+   "team"
+  ]
+ },
+ {
+  "id": 6,
+  "key": "accounting",
+  "name": "Accounting",
+  "color": "#9AA0C9",
+  "modules": [
+   "projects",
+   "tasks",
+   "papers",
+   "requests",
+   "problems",
+   "documents",
+   "team",
+   "accounting"
+  ]
+ },
+ {
+  "id": 7,
+  "key": "reception",
+  "name": "Admin & Reception",
+  "color": "#8FB3C9",
+  "modules": [
+   "log",
+   "papers",
+   "requests",
+   "documents",
+   "team"
+  ]
+ }
+]

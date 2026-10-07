@@ -1,0 +1,1755 @@
+'use strict';
+/*
+ * DentFlow — standalone operations system for a dental turnkey & device company.
+ * Zero dependencies: Node.js 22.13+ (built-in SQLite). Run:  node server.js
+ */
+{ const [ma, mi] = process.versions.node.split('.').map(Number); if (ma < 22 || (ma === 22 && mi < 13)) { console.error(`\n  DentFlow needs Node.js 22.13 or newer — you have ${process.versions.node}. Install the LTS from https://nodejs.org\n`); process.exit(1); } }
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { pipeline } = require('stream');
+const { DatabaseSync } = require('node:sqlite');
+
+const ROOT = __dirname;
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+const PUBLIC_DIR = path.join(ROOT, 'public');
+const PORT = Number(process.env.PORT || 8080);
+const HOST = process.env.HOST || '0.0.0.0';
+const MAX_UPLOAD = 200 * 1024 * 1024; // 200 MB per file (papers, documents, submissions)
+const MAX_MEDIA_MB = Math.max(50, Number(process.env.MAX_MEDIA_MB || 1024));
+const MAX_MEDIA = MAX_MEDIA_MB * 1024 * 1024; // marketing photos, videos, audio
+const SESSION_DAYS = 14;
+const DEMO = process.argv.includes('--demo');
+
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+const db = new DatabaseSync(path.join(DATA_DIR, 'dentflow.db'));
+db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+
+// ---------------------------------------------------------------- schema
+db.exec(`
+CREATE TABLE IF NOT EXISTS departments (
+  id INTEGER PRIMARY KEY, key TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+  color TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL,
+  password TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','ceo','lead','member')),
+  department_id INTEGER REFERENCES departments(id), active INTEGER NOT NULL DEFAULT 1,
+  must_change_password INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  expires_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS projects (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, doctor TEXT NOT NULL DEFAULT '',
+  details TEXT NOT NULL DEFAULT '', department_id INTEGER NOT NULL REFERENCES departments(id),
+  phase TEXT NOT NULL DEFAULT 'brief' CHECK(phase IN ('brief','in_progress','review','delivered')),
+  archived INTEGER NOT NULL DEFAULT 0, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS project_members (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id), signature TEXT NOT NULL, signed_at TEXT NOT NULL,
+  UNIQUE(project_id, user_id)
+);
+CREATE TABLE IF NOT EXISTS task_templates (
+  id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  name TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS files (
+  id INTEGER PRIMARY KEY, original_name TEXT NOT NULL, stored_name TEXT NOT NULL, mime TEXT NOT NULL,
+  size INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('paper','document','submission')),
+  title TEXT NOT NULL DEFAULT '', department_id INTEGER REFERENCES departments(id),
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  uploaded_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS submissions (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  template_id INTEGER REFERENCES task_templates(id) ON DELETE SET NULL, name TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '', file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+  signature TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted','verified','returned')),
+  submitted_by INTEGER NOT NULL REFERENCES users(id), submitted_at TEXT NOT NULL,
+  verified_by INTEGER REFERENCES users(id), verified_at TEXT, note TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS levels (
+  id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, progress INTEGER NOT NULL DEFAULT 0, start_date TEXT, end_date TEXT,
+  sort INTEGER NOT NULL DEFAULT 0, updated_by INTEGER REFERENCES users(id), updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS requests (
+  id INTEGER PRIMARY KEY, from_department_id INTEGER NOT NULL REFERENCES departments(id),
+  to_department_id INTEGER NOT NULL REFERENCES departments(id), project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '', tagged_user_id INTEGER REFERENCES users(id),
+  urgency INTEGER NOT NULL DEFAULT 2, status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','accepted','done','declined')),
+  response TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+  resolved_by INTEGER REFERENCES users(id), resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS escalations (
+  id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL, title TEXT NOT NULL,
+  details TEXT NOT NULL DEFAULT '', urgency INTEGER NOT NULL DEFAULT 3,
+  escalated_to_department_id INTEGER REFERENCES departments(id),
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','resolved')), resolution TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+  resolved_by INTEGER REFERENCES users(id), resolved_at TEXT
+);
+CREATE TABLE IF NOT EXISTS notifications (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  type TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', link TEXT NOT NULL DEFAULT '',
+  read INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS activity (
+  id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id), action TEXT NOT NULL,
+  entity_type TEXT NOT NULL DEFAULT '', entity_id INTEGER, department_id INTEGER, project_id INTEGER,
+  detail TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_notif_user ON notifications(user_id, read);
+CREATE INDEX IF NOT EXISTS idx_activity_time ON activity(created_at);
+CREATE INDEX IF NOT EXISTS idx_sub_project ON submissions(project_id);
+`);
+
+// ---------------------------------------------------------------- helpers
+const q = {
+  get: (sql, ...p) => db.prepare(sql).get(...p),
+  all: (sql, ...p) => db.prepare(sql).all(...p),
+  run: (sql, ...p) => db.prepare(sql).run(...p),
+};
+const now = () => new Date().toISOString();
+const hashPassword = (pw) => {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + crypto.scryptSync(pw, salt, 64).toString('hex');
+};
+const verifyPassword = (pw, stored) => {
+  const [salt, hash] = String(stored).split(':');
+  if (!salt || !hash) return false;
+  const h = crypto.scryptSync(pw, salt, 64);
+  const s = Buffer.from(hash, 'hex');
+  return s.length === h.length && crypto.timingSafeEqual(s, h);
+};
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+const bad = (m) => { throw new HttpError(400, m); };
+const forbid = (m = 'You do not have access to this.') => { throw new HttpError(403, m); };
+const notFound = (m = 'Not found.') => { throw new HttpError(404, m); };
+const str = (v, max = 4000) => (v == null ? '' : String(v)).trim().slice(0, max);
+const int = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.trunc(n) : null; };
+const clampUrgency = (v) => Math.min(5, Math.max(1, int(v) || 2));
+const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+const validSig = (s) => s.length <= 200000 && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(s);
+// uploaded files: the type always comes from the extension (never the browser), and only harmless types open inline
+const FILE_MIME = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.heic': 'image/heic', '.heif': 'image/heif',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
+  '.txt': 'text/plain; charset=utf-8', '.csv': 'text/csv', '.doc': 'application/msword', '.xls': 'application/vnd.ms-excel', '.ppt': 'application/vnd.ms-powerpoint',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation', '.zip': 'application/zip', '.rar': 'application/vnd.rar', '.7z': 'application/x-7z-compressed',
+  '.dwg': 'image/vnd.dwg', '.dxf': 'image/vnd.dxf', '.stl': 'model/stl', '.obj': 'model/obj', '.rtf': 'application/rtf' };
+const mimeOf = (name) => FILE_MIME[path.extname(String(name || '')).toLowerCase()] || 'application/octet-stream';
+const inlineOk = (mime) => /^(image\/(png|jpeg|gif|webp)|video\/|audio\/|application\/pdf$|text\/plain)/.test(mime);
+// headers for any user-supplied file; PDFs shown inline skip the sandbox because browsers refuse to run their PDF viewer in a sandboxed page
+const fileHeaders = (mime, name, mode) => { const inline = mode !== 'download' && inlineOk(mime);
+  return { 'Content-Type': mime, 'Content-Disposition': (inline ? 'inline' : 'attachment') + `; filename*=UTF-8''${encodeURIComponent(name)}`, 'X-Content-Type-Options': 'nosniff',
+    ...(inline && mime === 'application/pdf' ? {} : { 'Content-Security-Policy': 'sandbox' }) }; };
+const streamTo = (rs, res) => pipeline(rs, res, (e) => { if (e && e.code !== 'ERR_STREAM_PREMATURE_CLOSE') console.error('  File stream error:', e.message); });
+
+const isOversight = (u) => u.role === 'admin' || u.role === 'ceo';
+const canAccessDept = (u, deptId) => isOversight(u) || (u.department_id != null && u.department_id === deptId);
+const canVerify = (u, deptId) => isOversight(u) || (u.role === 'lead' && u.department_id === deptId);
+const assertDept = (u, deptId) => { if (!canAccessDept(u, deptId)) forbid('This belongs to another department.'); };
+
+const checkDomain = (email) => { const dom = getSet('email_domain', '').toLowerCase().replace(/^@/, ''); if (dom && !email.toLowerCase().endsWith('@' + dom)) bad(`Use a company email address ending in @${dom}.`); };
+const requireAdmin = (u) => { if (u.role !== 'admin') forbid('Only the coordinator (admin) can do this.'); };
+const seesOverview = (u) => u.role === 'admin' || (u.role === 'ceo' && getSet('ceo_overview', '0') === '1');
+const overviewIds = () => q.all(`SELECT id, role FROM users WHERE active=1 AND role IN ('admin','ceo')`).filter(seesOverview).map((r) => r.id);
+const deptMods = (id) => { const d = q.get(`SELECT modules FROM departments WHERE id=?`, id); return d ? (d.modules || DEFAULT_MODULES).split(',').filter(Boolean) : []; };
+const requireModule = (u, deptId, m) => { if (!isOversight(u) && !deptMods(deptId).includes(m)) forbid('This tool is not switched on for your department.'); };
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
+const clientIp = (req) => { let ip = (TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || ''; ip = ip.replace(/^::ffff:/, ''); return ip === '::1' ? '127.0.0.1' : ip; };
+const deviceOf = (ua = '') => { const b = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const o = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'unknown'; return `${b} on ${o}`; };
+const oversightIds = () => q.all(`SELECT id FROM users WHERE active=1 AND role IN ('admin','ceo')`).map(r => r.id);
+const leadIds = (d) => q.all(`SELECT id FROM users WHERE active=1 AND role='lead' AND department_id=?`, d).map(r => r.id);
+const deptUserIds = (d) => q.all(`SELECT id FROM users WHERE active=1 AND department_id=?`, d).map(r => r.id);
+
+function notify(userIds, type, title, body, link, exceptUserId) {
+  const seen = new Set();
+  const stmt = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,created_at) VALUES (?,?,?,?,?,?)`);
+  for (const id of userIds) {
+    if (id == null || seen.has(id) || id === exceptUserId) continue;
+    seen.add(id);
+    stmt.run(id, type, title, body || '', link || '', now());
+  }
+  queueEmail([...seen], type, title, body, link);
+}
+function log(user, action, o = {}) {
+  q.run(`INSERT INTO activity (user_id,action,entity_type,entity_id,department_id,project_id,detail,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+    user ? user.id : null, action, o.entity_type || '', o.entity_id ?? null, o.department_id ?? null, o.project_id ?? null, o.detail || '', now());
+}
+const dept = (id) => q.get(`SELECT * FROM departments WHERE id=?`, id);
+const activeDept = (id) => q.get(`SELECT * FROM departments WHERE id=? AND active=1`, id);
+const deptName = (id) => (dept(id) || {}).name || 'Unknown';
+const project = (id) => q.get(`SELECT * FROM projects WHERE id=?`, id) || notFound('Project not found.');
+const publicUser = (u) => u && ({ id: u.id, name: u.name, email: u.email, role: u.role, department_id: u.department_id, active: u.active, must_change_password: u.must_change_password, email_notify: u.email_notify });
+
+// ---------------------------------------------------------------- migrations (safe on every start)
+const hasCol = (t, c) => q.all(`PRAGMA table_info(${t})`).some((r) => r.name === c);
+const addCol = (t, c, def) => { if (!hasCol(t, c)) db.exec(`ALTER TABLE ${t} ADD COLUMN ${c} ${def}`); };
+addCol('departments', 'modules', "TEXT NOT NULL DEFAULT ''");
+addCol('departments', 'active', 'INTEGER NOT NULL DEFAULT 1');
+addCol('users', 'email_notify', 'INTEGER NOT NULL DEFAULT 1');
+addCol('sessions', 'created_at', 'TEXT'); addCol('sessions', 'ip', "TEXT NOT NULL DEFAULT ''"); addCol('sessions', 'device', "TEXT NOT NULL DEFAULT ''"); addCol('sessions', 'last_seen', 'TEXT');
+db.exec(`
+CREATE TABLE IF NOT EXISTS logins (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, email TEXT NOT NULL,
+  event TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_logins_time ON logins(created_at);
+CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id), kind TEXT NOT NULL,
+  contact TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
+`);
+const getSet = (k, d = '') => { const r = q.get(`SELECT value FROM settings WHERE key=?`, k); return r ? r.value : d; };
+const putSet = (k, v) => q.run(`INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, String(v));
+
+// ---------------------------------------------------------------- departments and the tools each one gets
+const ALL_MODULES = ['projects', 'tasks', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots'];
+const DEFAULT_MODULES = 'projects,tasks,papers,requests,problems,documents,team';
+const DEPTS = [
+  ['design', 'Design', '#D4AD78', 'projects,tasks,papers,requests,problems,documents,team,shots'],
+  ['site', 'Site Engineers', '#E0C36A', 'projects,tasks,levels,papers,requests,problems,documents,team,shots'],
+  ['installation', 'Installation Engineers', '#C98A6A', 'projects,tasks,levels,papers,requests,problems,documents,team,shots'],
+  ['marketing', 'Marketing', '#C97FA8', 'projects,tasks,requests,problems,documents,team,marketing'],
+  ['sales', 'Sales', '#7FBF8F', 'projects,tasks,papers,requests,problems,documents,team'],
+  ['accounting', 'Accounting', '#9AA0C9', 'projects,tasks,papers,requests,problems,documents,team,accounting'],
+  ['reception', 'Admin & Reception', '#8FB3C9', 'log,papers,requests,documents,team'],
+];
+const deptUsage = (id) => q.get(`SELECT (SELECT COUNT(*) FROM users WHERE department_id=?) + (SELECT COUNT(*) FROM projects WHERE department_id=?)
+  + (SELECT COUNT(*) FROM requests WHERE from_department_id=? OR to_department_id=?) + (SELECT COUNT(*) FROM escalations WHERE department_id=? OR escalated_to_department_id=?)
+  + (SELECT COUNT(*) FROM files WHERE department_id=?) + (SELECT COUNT(*) FROM logs WHERE department_id=?)
+  ${q.get(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='mkt_shots'`) ? `+ (SELECT COUNT(*) FROM mkt_shots WHERE assigned_department_id=${Number(id)})` : ''} AS n`, id, id, id, id, id, id, id, id).n;
+if (!q.get(`SELECT id FROM departments LIMIT 1`)) {
+  DEPTS.forEach(([key, name, color, mods], i) => q.run(`INSERT INTO departments (key,name,color,sort,modules) VALUES (?,?,?,?,?)`, key, name, color, i, mods));
+  const design = q.get(`SELECT id FROM departments WHERE key='design'`).id;
+  ['2D Layout', '3D Model', 'Mood Board', 'MEP Submission'].forEach((n, i) => q.run(`INSERT INTO task_templates (department_id,name,sort) VALUES (?,?,?)`, design, n, i));
+  putSet('depts_v2', '1');
+}
+if (!getSet('acc_module_v1')) {
+  // One-time fix: departments configured before the Accounting tool existed never got it auto-enabled.
+  const acctDept = q.get(`SELECT * FROM departments WHERE key='accounting'`);
+  if (acctDept && !(acctDept.modules || '').split(',').includes('accounting')) {
+    q.run(`UPDATE departments SET modules=? WHERE id=?`, (acctDept.modules ? acctDept.modules + ',' : '') + 'accounting', acctDept.id);
+  }
+  putSet('acc_module_v1', '1');
+}
+if (!getSet('mkt_module_v1')) {
+  // One-time: give existing departments the new marketing tools (additive; never removes anything you switched on or off).
+  const addMod = (key, mod) => { const d = q.get(`SELECT * FROM departments WHERE key=?`, key); if (d && !(d.modules || '').split(',').includes(mod)) q.run(`UPDATE departments SET modules=? WHERE id=?`, (d.modules ? d.modules + ',' : '') + mod, d.id); };
+  addMod('marketing', 'marketing'); ['design', 'site', 'installation'].forEach((k) => addMod(k, 'shots'));
+  putSet('mkt_module_v1', '1');
+}
+if (!getSet('depts_v2')) {
+  // Upgrade an older install: remove Devices, Production and Logistics (hidden instead if they already hold data),
+  // rename Site and Installation, add Admin & Reception, and give every department its default tools.
+  for (const k of ['devices', 'production', 'logistics']) {
+    const d = q.get(`SELECT * FROM departments WHERE key=?`, k); if (!d) continue;
+    if (deptUsage(d.id)) q.run(`UPDATE departments SET active=0 WHERE id=?`, d.id);
+    else { q.run(`DELETE FROM task_templates WHERE department_id=?`, d.id); q.run(`DELETE FROM departments WHERE id=?`, d.id); }
+  }
+  DEPTS.forEach(([key, name, color, mods], i) => {
+    const d = q.get(`SELECT * FROM departments WHERE key=?`, key);
+    if (!d) q.run(`INSERT INTO departments (key,name,color,sort,modules) VALUES (?,?,?,?,?)`, key, name, color, i, mods);
+    else q.run(`UPDATE departments SET name=?, sort=?, modules=CASE WHEN modules='' THEN ? ELSE modules END WHERE id=?`,
+      (d.name === 'Site' || d.name === 'Installation') ? name : d.name, i, mods, d.id);
+  });
+  q.run(`UPDATE departments SET modules=? WHERE modules=''`, DEFAULT_MODULES);
+  putSet('depts_v2', '1');
+}
+
+if (!q.get(`SELECT id FROM users LIMIT 1`)) {
+  q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at) VALUES (?,?,?,?,?,?,?)`,
+    'Coordinator', 'admin@dentflow.local', hashPassword('admin1234'), 'admin', null, 1, now());
+  console.log('\n  First run: an admin account was created.');
+  console.log('  Email:     admin@dentflow.local');
+  console.log('  Password:  admin1234   (you will be asked to change it)\n');
+}
+
+// ---------------------------------------------------------------- demo data (optional: node server.js --demo)
+if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
+  const d = Object.fromEntries(q.all(`SELECT key,id FROM departments`).map(r => [r.key, r.id]));
+  const mk = (name, email, role, dep) => q.run(`INSERT INTO users (name,email,password,role,department_id,created_at) VALUES (?,?,?,?,?,?)`,
+    name, email, hashPassword('demo1234'), role, dep, now()).lastInsertRowid;
+  const ceo = mk('Chief Executive', 'ceo@dentflow.local', 'ceo', null);
+  const dLead = mk('Taher (Design lead)', 'design.lead@dentflow.local', 'lead', d.design);
+  const dMem = mk('Nour (Designer)', 'designer@dentflow.local', 'member', d.design);
+  const sLead = mk('Karim (Site lead)', 'site.lead@dentflow.local', 'lead', d.site);
+  const sMem = mk('Omar (Site engineer)', 'site.engineer@dentflow.local', 'member', d.site);
+  mk('Mona (Installation lead)', 'installation@dentflow.local', 'lead', d.installation);
+  mk('Hana (Sales)', 'sales@dentflow.local', 'member', d.sales);
+  mk('Salma (Marketing)', 'marketing@dentflow.local', 'member', d.marketing);
+  mk('Youssef (Accounting)', 'accounting@dentflow.local', 'member', d.accounting);
+  const rec = mk('Rania (Reception)', 'reception@dentflow.local', 'member', d.reception);
+  const admin = q.get(`SELECT id FROM users WHERE role='admin'`).id;
+  const p = (name, doctor, details, dep, phase) => q.run(`INSERT INTO projects (name,doctor,details,department_id,phase,created_by,created_at) VALUES (?,?,?,?,?,?,?)`,
+    name, doctor, details, dep, phase, admin, now()).lastInsertRowid;
+  const p1 = p('Smile Clinic #204', 'Dr. Ahmed Hassan', 'Full upper arch, zirconia bridge.', d.design, 'in_progress');
+  p('Implant Bridge #118', 'Dr. Sara Mostafa', 'Four-unit implant bridge, lower left.', d.design, 'delivered');
+  p('Full Arch Restoration #077', 'Dr. Omar Khaled', 'Screw-retained, titanium bar.', d.design, 'review');
+  p('Capital Dental — Chairs & Imaging', 'Dr. Yara Fathy', 'Four chairs, compressor, suction and OPG.', d.installation, 'brief');
+  const p5 = p('Nile Dental Center — Fit-out', 'Dr. Mona Adel', 'Two-floor clinic fit-out, six chairs.', d.site, 'in_progress');
+  ['Demolition', 'MEP rough-in', 'Chair installation', 'Finishing'].forEach((n, i) => q.run(
+    `INSERT INTO levels (project_id,name,progress,start_date,end_date,sort) VALUES (?,?,?,?,?,?)`,
+    p5, n, [100, 60, 15, 0][i], `2026-${String(8 + Math.floor(i / 2)).padStart(2, '0')}-0${1 + (i % 2) * 5}`, `2026-${String(9 + Math.floor(i / 2)).padStart(2, '0')}-2${i}`, i));
+  const sig = 'data:image/svg+xml;base64,' + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><path d="M20 60 C 40 10, 70 10, 80 55 S 120 20, 150 55 S 200 30, 220 60" fill="none" stroke="#D4AF37" stroke-width="3" stroke-linecap="round"/></svg>`).toString('base64');
+  q.run(`INSERT INTO project_members (project_id,user_id,signature,signed_at) VALUES (?,?,?,?)`, p1, dMem, sig, now());
+  const t = Object.fromEntries(q.all(`SELECT name,id FROM task_templates WHERE department_id=?`, d.design).map(r => [r.name, r.id]));
+  q.run(`INSERT INTO submissions (project_id,template_id,name,details,signature,status,submitted_by,submitted_at,verified_by,verified_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    p1, t['2D Layout'], '2D Layout', 'Layout v3 with revised chair spacing.', sig, 'verified', dMem, now(), dLead, now());
+  q.run(`INSERT INTO submissions (project_id,template_id,name,details,signature,status,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?)`,
+    p1, t['3D Model'], '3D Model', 'Model exported from exocad.', sig, 'submitted', dMem, now());
+  q.run(`INSERT INTO requests (from_department_id,to_department_id,project_id,title,details,tagged_user_id,urgency,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    d.site, d.design, p5, 'Need updated chair layout for floor 2', 'Client moved the reception wall; layout needs revision before MEP.', dLead, 4, sMem, now());
+  q.run(`INSERT INTO escalations (department_id,project_id,title,details,urgency,escalated_to_department_id,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+    d.site, p5, 'Compressor delivery delayed 2 weeks', 'Vendor confirmed delay; chair installation will slip.', 4, d.installation, sLead, now());
+  q.run(`INSERT INTO logs (department_id,kind,contact,phone,subject,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+    d.reception, 'call_in', 'Dr. Mona Adel', '+20 100 000 0000', 'Asked about the floor 2 timeline', 'Passed to the site lead.', rec, now());
+  console.log('  Demo data loaded. Demo users all use password: demo1234');
+  console.log('  ceo@, design.lead@, designer@, site.lead@, site.engineer@, installation@, marketing@, sales@, accounting@, reception@ (all @dentflow.local)\n');
+}
+
+// ---------------------------------------------------------------- http plumbing
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon' };
+function send(res, status, body, headers = {}) {
+  const isObj = body !== null && typeof body === 'object' && !Buffer.isBuffer(body);
+  const data = isObj ? JSON.stringify(body) : body;
+  res.writeHead(status, { 'Content-Type': isObj ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8', 'Cache-Control': 'no-store', ...headers });
+  res.end(data);
+}
+function readBody(req, limit = 2 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = []; let size = 0;
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new HttpError(413, 'Request too large.')); req.destroy(); } else chunks.push(c); });
+    req.on('end', () => resolve(Buffer.concat(chunks)));
+    req.on('error', reject);
+  });
+}
+async function readJson(req) {
+  const raw = await readBody(req);
+  if (!raw.length) return {};
+  try { return JSON.parse(raw.toString('utf8')); } catch { bad('Invalid JSON body.'); }
+}
+function cookies(req) {
+  const out = {};
+  (req.headers.cookie || '').split(';').forEach((p) => { const i = p.indexOf('='); if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); });
+  return out;
+}
+function currentUser(req) {
+  const token = cookies(req).dfsession;
+  if (!token) return null;
+  const s = q.get(`SELECT * FROM sessions WHERE token=?`, token);
+  if (!s) return null;
+  if (s.expires_at < now()) { q.run(`DELETE FROM sessions WHERE token=?`, token); return null; }
+  const u = q.get(`SELECT * FROM users WHERE id=? AND active=1`, s.user_id);
+  if (u && (!s.last_seen || Date.now() - Date.parse(s.last_seen) > 60000)) q.run(`UPDATE sessions SET last_seen=? WHERE token=?`, now(), token);
+  return u || null;
+}
+function setSession(req, res, userId) {
+  const token = crypto.randomBytes(32).toString('hex');
+  const exp = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
+  q.run(`INSERT INTO sessions (token,user_id,expires_at,created_at,ip,device,last_seen) VALUES (?,?,?,?,?,?,?)`, token, userId, exp, now(), clientIp(req), deviceOf(req.headers['user-agent']), now());
+  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
+  res.setHeader('Set-Cookie', `dfsession=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`);
+}
+function safeName(name) { return String(name || 'file').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 180) || 'file'; }
+// Stream a raw upload to disk. Abort/error: the partial file is removed. Over the limit: the 413 is sent first, then the
+// connection is closed; resolves null in that case (response already sent), otherwise the byte count.
+function saveUpload(ctx, dest, limit, tooBig) {
+  return new Promise((resolve, reject) => {
+    let n = 0, done = false; const ws = fs.createWriteStream(dest);
+    const drop = () => { done = true; ctx.req.unpipe(ws); ws.destroy(); fs.rm(dest, () => {}); };
+    ctx.req.on('data', (c) => { n += c.length; if (n > limit && !done) { drop(); ctx.res.on('finish', () => ctx.req.destroy()); send(ctx.res, 413, { error: tooBig }, { Connection: 'close' }); resolve(null); } });
+    ctx.req.on('error', () => { if (!done) { drop(); reject(new HttpError(499, 'Upload cancelled.')); } }); // client went away mid-upload
+    ctx.req.on('close', () => { if (!done && !ctx.req.complete) { drop(); reject(new HttpError(499, 'Upload cancelled.')); } });
+    ws.on('error', (e) => { if (!done) { drop(); reject(e); } });
+    ws.on('finish', () => { if (!done) { done = true; resolve(n); } });
+    ctx.req.pipe(ws);
+  });
+}
+
+const routes = [];
+const route = (method, pattern, handler, opts = {}) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, opts });
+
+// ---------------------------------------------------------------- branding (company name & logo)
+const BRAND_DIR = path.join(DATA_DIR, 'branding'); fs.mkdirSync(BRAND_DIR, { recursive: true });
+const setting = (k, d) => { const r = q.get(`SELECT value FROM settings WHERE key=?`, k); return r ? r.value : d; };
+const brandFile = (k) => { const f = setting(k + '_file', ''); return f && fs.existsSync(path.join(BRAND_DIR, f)) ? f : ''; };
+route('GET', '/api/branding', () => ({ name: setting('company_name', 'MK Roots'), tagline: setting('tagline', 'Medical turnkey projects'),
+  logo: brandFile('logo') ? '/api/branding/logo?v=' + encodeURIComponent(brandFile('logo')) : '', photo: brandFile('photo') ? '/api/branding/photo?v=' + encodeURIComponent(brandFile('photo')) : '' }), { public: true });
+route('GET', '/api/branding/:kind', (ctx) => {
+  const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound();
+  const f = brandFile(k); if (!f) notFound();
+  const ext = path.extname(f).toLowerCase();
+  ctx.res.writeHead(200, { 'Content-Type': MIME[ext] || 'image/png', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox', ...(ext === '.svg' ? { 'Content-Disposition': 'attachment' } : {}) });
+  streamTo(fs.createReadStream(path.join(BRAND_DIR, f)), ctx.res); return null;
+}, { public: true });
+route('PATCH', '/api/branding', (ctx) => {
+  requireAdmin(ctx.user);
+  if (ctx.body.name !== undefined) q.run(`INSERT INTO settings (key,value) VALUES ('company_name',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, str(ctx.body.name, 60) || 'MK Roots');
+  if (ctx.body.tagline !== undefined) q.run(`INSERT INTO settings (key,value) VALUES ('tagline',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, str(ctx.body.tagline, 80));
+  return { ok: true };
+});
+route('POST', '/api/branding/:kind', async (ctx) => {
+  requireAdmin(ctx.user); const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound();
+  const original = safeName(decodeURIComponent(ctx.req.headers['x-file-name'] || 'image.png'));
+  const ext = path.extname(original).toLowerCase(); if (!['.png', '.jpg', '.jpeg', '.svg', '.webp'].includes(ext)) bad('Use a PNG, JPG, SVG or WEBP image.');
+  const name = k + '-' + Date.now() + ext; const dest = path.join(BRAND_DIR, name);
+  const size = await saveUpload(ctx, dest, 8e6, 'Image must be under 8 MB.'); if (size === null) return null;
+  if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
+  const old = brandFile(k); q.run(`INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k + '_file', name);
+  if (old) fs.rm(path.join(BRAND_DIR, old), () => {});
+  return { ok: true };
+}, { raw: true });
+route('DELETE', '/api/branding/:kind', (ctx) => { requireAdmin(ctx.user); const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound(); const old = brandFile(k); q.run(`DELETE FROM settings WHERE key=?`, k + '_file'); if (old) fs.rm(path.join(BRAND_DIR, old), () => {}); return { ok: true }; });
+
+// ---------------------------------------------------------------- auth & profile
+route('POST', '/api/login', async (ctx) => {
+  const { email, password } = ctx.body;
+  const em = str(email, 200).toLowerCase(); const ip = clientIp(ctx.req), device = deviceOf(ctx.req.headers['user-agent']);
+  const since = new Date(Date.now() - 15 * 60000).toISOString();
+  const fails = q.get(`SELECT COUNT(*) n FROM logins WHERE email=? AND event='failed' AND created_at>?`, em, since).n;
+  if (fails >= 8) throw new HttpError(429, 'Too many failed attempts. Wait 15 minutes, or ask the coordinator to reset your password.');
+  const u = q.get(`SELECT * FROM users WHERE lower(email)=? AND active=1`, em);
+  if (!u || !verifyPassword(String(password || ''), u.password)) {
+    q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, u ? u.id : null, em, 'failed', ip, device, now());
+    if (fails + 1 === 8) notify(overviewIds(), 'security', `Account locked for 15 minutes: 8 failed sign-ins for ${em}`, `${device} · ${ip}`, '#/logins');
+    throw new HttpError(401, 'Email or password is incorrect.');
+  }
+  setSession(ctx.req, ctx.res, u.id);
+  q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, u.id, em, 'login', ip, device, now());
+  return { ok: true };
+}, { public: true });
+
+route('POST', '/api/logout', (ctx) => {
+  const token = cookies(ctx.req).dfsession;
+  if (token) {
+    const s = q.get(`SELECT s.user_id, u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE token=?`, token);
+    if (s) q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, s.user_id, s.email, 'logout', clientIp(ctx.req), deviceOf(ctx.req.headers['user-agent']), now());
+    q.run(`DELETE FROM sessions WHERE token=?`, token);
+  }
+  ctx.res.setHeader('Set-Cookie', 'dfsession=; HttpOnly; Path=/; Max-Age=0');
+  return { ok: true };
+}, { public: true });
+
+route('GET', '/api/me', (ctx) => {
+  const u = ctx.user;
+  const depts = q.all(`SELECT d.*, (SELECT COUNT(*) FROM projects p WHERE p.department_id=d.id AND p.archived=0) AS projects,
+      (SELECT COUNT(*) FROM escalations e WHERE (e.department_id=d.id OR e.escalated_to_department_id=d.id) AND e.status='open') AS open_issues,
+      (SELECT COUNT(*) FROM submissions s JOIN projects p ON p.id=s.project_id WHERE p.department_id=d.id AND p.archived=0 AND s.status='verified') AS done,
+      (SELECT COUNT(*) FROM submissions s JOIN projects p ON p.id=s.project_id WHERE p.department_id=d.id AND p.archived=0 AND s.status='submitted') AS added
+    FROM departments d WHERE d.active=1 ORDER BY sort`);
+  for (const d of depts) d.modules = (d.modules || DEFAULT_MODULES).split(',').filter(Boolean);
+  return {
+    user: { ...publicUser(u), sees_overview: seesOverview(u) },
+    departments: isOversight(u) ? depts : depts.filter(d => d.id === u.department_id),
+    all_departments: depts.map(d => ({ id: d.id, key: d.key, name: d.name, color: d.color, modules: d.modules })),
+    templates: q.all(`SELECT * FROM task_templates ORDER BY department_id, sort, id`),
+    unread: q.get(`SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read=0`, u.id).n,
+    media_limit_mb: MAX_MEDIA_MB,
+  };
+});
+
+route('PATCH', '/api/me', (ctx) => {
+  if (ctx.body.email_notify !== undefined) q.run(`UPDATE users SET email_notify=? WHERE id=?`, ctx.body.email_notify ? 1 : 0, ctx.user.id);
+  return { ok: true };
+});
+route('POST', '/api/me/password', (ctx) => {
+  const { current, next } = ctx.body;
+  if (!ctx.user.must_change_password && !verifyPassword(String(current || ''), ctx.user.password)) throw new HttpError(400, 'Current password is incorrect.');
+  if (String(next || '').length < 8) bad('New password must be at least 8 characters.');
+  q.run(`UPDATE users SET password=?, must_change_password=0 WHERE id=?`, hashPassword(String(next)), ctx.user.id);
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- overview (coordinator & CEO)
+function projectRows(where, ...params) {
+  return q.all(`SELECT p.*, d.name AS department_name, d.color AS department_color,
+      (SELECT COUNT(*) FROM submissions s WHERE s.project_id=p.id AND s.status='submitted') AS added,
+      (SELECT COUNT(*) FROM submissions s WHERE s.project_id=p.id AND s.status='verified') AS done,
+      (SELECT COUNT(*) FROM submissions s WHERE s.project_id=p.id AND s.status='returned') AS returned,
+      (SELECT COUNT(*) FROM escalations e WHERE e.project_id=p.id AND e.status='open') AS open_issues,
+      (SELECT COUNT(*) FROM project_members m WHERE m.project_id=p.id) AS members,
+      (SELECT ROUND(AVG(progress)) FROM levels l WHERE l.project_id=p.id) AS progress,
+      (SELECT signature FROM project_members m WHERE m.project_id=p.id ORDER BY m.signed_at LIMIT 1) AS first_signature
+    FROM projects p JOIN departments d ON d.id=p.department_id WHERE p.archived=0 AND d.active=1 AND (${where}) ORDER BY p.created_at DESC`, ...params);
+}
+route('GET', '/api/overview', (ctx) => {
+  if (!seesOverview(ctx.user)) forbid('Only the coordinator can see the overview.');
+  return {
+    stats: {
+      projects: q.get(`SELECT COUNT(*) n FROM projects p JOIN departments d ON d.id=p.department_id WHERE p.archived=0 AND d.active=1`).n,
+      added: q.get(`SELECT COUNT(*) n FROM submissions WHERE status='submitted'`).n,
+      done: q.get(`SELECT COUNT(*) n FROM submissions WHERE status='verified'`).n,
+      open_issues: q.get(`SELECT COUNT(*) n FROM escalations WHERE status='open'`).n,
+      open_requests: q.get(`SELECT COUNT(*) n FROM requests WHERE status IN ('open','accepted')`).n,
+    },
+    projects: projectRows('1=1'),
+    escalations: q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
+      FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
+      JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
+      WHERE e.status='open' ORDER BY e.urgency DESC, e.created_at DESC LIMIT 20`),
+    requests: q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name
+      FROM requests r JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id
+      LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id
+      WHERE r.status IN ('open','accepted') ORDER BY r.urgency DESC, r.created_at DESC LIMIT 20`),
+    activity: activityRows('1=1', 12),
+  };
+});
+
+// ---------------------------------------------------------------- department workspace
+route('GET', '/api/departments/:id/workspace', (ctx) => {
+  const id = int(ctx.params.id); const d = dept(id) || notFound('Department not found.');
+  assertDept(ctx.user, id);
+  return {
+    department: { ...d, modules: deptMods(id) },
+    shots_open: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE assigned_department_id=? AND status IN ('open','reshoot')`, id).n,
+    mkt_to_review: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE status='submitted'`).n,
+    logs: q.all(`SELECT l.*, u.name AS created_by_name FROM logs l JOIN users u ON u.id=l.created_by WHERE l.department_id=? ORDER BY l.created_at DESC LIMIT 300`, id),
+    projects: projectRows('p.department_id=?', id),
+    members: q.all(`SELECT id,name,role FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, id),
+    templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, id),
+    requests: q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name
+      FROM requests r JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id
+      LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id
+      WHERE r.from_department_id=? OR r.to_department_id=? ORDER BY (r.status IN ('open','accepted')) DESC, r.urgency DESC, r.created_at DESC LIMIT 100`, id, id),
+    escalations: q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
+      FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
+      JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
+      WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id),
+    papers: q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
+      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT 200`, id),
+    documents: documentRows(ctx.user, id),
+  };
+});
+function documentRows(user, deptId) {
+  const scope = isOversight(user) && deptId == null ? '1=1' : '(f.department_id IS NULL OR f.department_id=?)';
+  const params = isOversight(user) && deptId == null ? [] : [deptId ?? user.department_id];
+  return q.all(`SELECT f.*, u.name AS uploaded_by_name, d.name AS department_name FROM files f JOIN users u ON u.id=f.uploaded_by
+    LEFT JOIN departments d ON d.id=f.department_id WHERE f.kind='document' AND ${scope} ORDER BY f.created_at DESC`, ...params);
+}
+route('GET', '/api/documents', (ctx) => ({ documents: (!isOversight(ctx.user) && !deptMods(ctx.user.department_id).includes('documents')) ? [] : documentRows(ctx.user, isOversight(ctx.user) ? null : ctx.user.department_id) }));
+
+// ---------------------------------------------------------------- projects
+route('POST', '/api/projects', (ctx) => {
+  const { name, doctor, details, department_id } = ctx.body;
+  const did = int(department_id); if (!activeDept(did)) bad('Choose a department.');
+  if (!isOversight(ctx.user) && !(ctx.user.role === 'lead' && ctx.user.department_id === did)) forbid('Only the coordinator, CEO or the department lead can create projects.');
+  if (!str(name)) bad('Project name is required.');
+  const r = q.run(`INSERT INTO projects (name,doctor,details,department_id,created_by,created_at) VALUES (?,?,?,?,?,?)`,
+    str(name, 200), str(doctor, 200), str(details), did, ctx.user.id, now());
+  const pid = r.lastInsertRowid;
+  ensureProjectCostCenter(pid);
+  mktOnProjectCreated(project(pid), ctx.user);
+  log(ctx.user, 'project_created', { entity_type: 'project', entity_id: pid, department_id: did, project_id: pid, detail: str(name, 200) });
+  notify([...deptUserIds(did), ...oversightIds()], 'project', 'New project: ' + str(name, 200), `${deptName(did)} · ${str(doctor, 200)}`, `#/project/${pid}`, ctx.user.id);
+  return { id: pid };
+});
+
+route('GET', '/api/projects/:id', (ctx) => {
+  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
+  return {
+    modules: deptMods(p.department_id),
+    project: { ...p, department_name: deptName(p.department_id), department_color: dept(p.department_id).color, created_by_name: (q.get(`SELECT name FROM users WHERE id=?`, p.created_by) || {}).name },
+    members: q.all(`SELECT m.*, u.name, u.role FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.signed_at`, p.id),
+    templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, p.department_id),
+    submissions: q.all(`SELECT s.*, u.name AS submitted_by_name, v.name AS verified_by_name, f.original_name AS file_name, f.size AS file_size
+      FROM submissions s JOIN users u ON u.id=s.submitted_by LEFT JOIN users v ON v.id=s.verified_by LEFT JOIN files f ON f.id=s.file_id
+      WHERE s.project_id=? ORDER BY s.submitted_at DESC`, p.id),
+    levels: q.all(`SELECT l.*, u.name AS updated_by_name FROM levels l LEFT JOIN users u ON u.id=l.updated_by WHERE l.project_id=? ORDER BY l.sort, l.id`, p.id),
+    papers: q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id),
+    escalations: q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by
+      LEFT JOIN departments t ON t.id=e.escalated_to_department_id WHERE e.project_id=? ORDER BY (e.status='open') DESC, e.created_at DESC`, p.id),
+    requests: q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, u.name AS created_by_name, g.name AS tagged_name FROM requests r
+      JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id JOIN users u ON u.id=r.created_by
+      LEFT JOIN users g ON g.id=r.tagged_user_id WHERE r.project_id=? ORDER BY r.created_at DESC`, p.id),
+  };
+});
+
+const PHASES = ['brief', 'in_progress', 'review', 'delivered'];
+route('PATCH', '/api/projects/:id', (ctx) => {
+  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
+  const b = ctx.body; const canEdit = isOversight(ctx.user) || (ctx.user.role === 'lead' && ctx.user.department_id === p.department_id);
+  if (b.phase !== undefined) {
+    if (!PHASES.includes(b.phase)) bad('Unknown phase.');
+    q.run(`UPDATE projects SET phase=? WHERE id=?`, b.phase, p.id);
+    log(ctx.user, 'phase_changed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: ${p.phase} → ${b.phase}` });
+    notify(oversightIds(), 'phase', `${p.name} moved to ${b.phase.replace('_', ' ')}`, `by ${ctx.user.name}`, `#/project/${p.id}`, ctx.user.id);
+    mktOnPhase(p, b.phase, ctx.user);
+  }
+  if (b.name !== undefined || b.doctor !== undefined || b.details !== undefined) {
+    if (!canEdit) forbid('Only the coordinator, CEO or department lead can edit project details.');
+    const nm = str(b.name ?? p.name, 200) || p.name, doc = str(b.doctor ?? p.doctor, 200);
+    q.run(`UPDATE projects SET name=?, doctor=?, details=? WHERE id=?`, nm, doc, str(b.details ?? p.details), p.id);
+    q.run(`UPDATE acc_cost_centers SET name=? WHERE project_id=?`, nm + (doc ? ' — ' + doc : ''), p.id); // keep the project's cost center name in step
+    log(ctx.user, 'project_edited', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: p.name });
+  }
+  if (b.archived !== undefined) {
+    if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can archive projects.');
+    q.run(`UPDATE projects SET archived=? WHERE id=?`, b.archived ? 1 : 0, p.id);
+    log(ctx.user, b.archived ? 'project_archived' : 'project_restored', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: p.name });
+  }
+  return { ok: true };
+});
+
+route('POST', '/api/projects/:id/sign', (ctx) => {
+  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
+  const sig = String(ctx.body.signature || '');
+  if (!validSig(sig)) bad('Draw your signature first.');
+  q.run(`INSERT INTO project_members (project_id,user_id,signature,signed_at) VALUES (?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET signature=excluded.signature, signed_at=excluded.signed_at`, p.id, ctx.user.id, sig, now());
+  log(ctx.user, 'project_signed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: p.name });
+  notify([...oversightIds(), ...leadIds(p.department_id)], 'signed', `${ctx.user.name} signed onto ${p.name}`, deptName(p.department_id), `#/project/${p.id}`, ctx.user.id);
+  return { ok: true };
+});
+route('DELETE', '/api/projects/:id/sign', (ctx) => {
+  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
+  q.run(`DELETE FROM project_members WHERE project_id=? AND user_id=?`, p.id, ctx.user.id);
+  log(ctx.user, 'project_unsigned', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: p.name });
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- submissions (the verified checklist)
+route('POST', '/api/projects/:id/submissions', (ctx) => {
+  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id); requireModule(ctx.user, p.department_id, 'tasks');
+  const b = ctx.body; const tid = int(b.template_id);
+  let name = str(b.name, 200);
+  if (tid) { const t = q.get(`SELECT * FROM task_templates WHERE id=? AND department_id=?`, tid, p.department_id) || bad('Unknown task.'); name = t.name; }
+  if (!name) bad('Give the submission a name.');
+  const sig = String(b.signature || ''); if (!validSig(sig)) bad('Sign the submission before sending it.');
+  const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=?`, fid, ctx.user.id)) bad('Attached file not found.');
+  if (tid && q.get(`SELECT id FROM submissions WHERE project_id=? AND template_id=? AND status IN ('submitted','verified')`, p.id, tid)) bad('This task is already submitted or verified. Ask a lead to return it if it needs re-work.');
+  const r = q.run(`INSERT INTO submissions (project_id,template_id,name,details,file_id,signature,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?)`,
+    p.id, tid || null, name, str(b.details), fid || null, sig, ctx.user.id, now());
+  if (fid) q.run(`UPDATE files SET project_id=?, department_id=? WHERE id=?`, p.id, p.department_id, fid);
+  log(ctx.user, 'submission_added', { entity_type: 'submission', entity_id: r.lastInsertRowid, department_id: p.department_id, project_id: p.id, detail: `${name} — ${p.name}` });
+  notify([...oversightIds(), ...leadIds(p.department_id)], 'submission', `${name} submitted on ${p.name}`, `by ${ctx.user.name} · awaiting verification`, `#/project/${p.id}/tasks`, ctx.user.id);
+  return { id: r.lastInsertRowid };
+});
+function submissionCtx(ctx) {
+  const s = q.get(`SELECT * FROM submissions WHERE id=?`, int(ctx.params.id)) || notFound('Submission not found.');
+  const p = project(s.project_id); return { s, p };
+}
+const awaiting = (s) => { if (s.status !== 'submitted') throw new HttpError(409, s.status === 'verified' ? 'This submission is already verified.' : 'This submission was returned. It can be checked again once it is resubmitted.'); };
+route('POST', '/api/submissions/:id/verify', (ctx) => {
+  const { s, p } = submissionCtx(ctx);
+  if (!canVerify(ctx.user, p.department_id)) forbid('Only a department lead, the coordinator or the CEO can verify.');
+  if (s.submitted_by === ctx.user.id) forbid('You cannot verify your own submission.');
+  awaiting(s);
+  q.run(`UPDATE submissions SET status='verified', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), str(ctx.body.note, 500), s.id);
+  log(ctx.user, 'submission_verified', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
+  notify([s.submitted_by, ...oversightIds()], 'verified', `${s.name} verified on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id);
+  return { ok: true };
+});
+route('POST', '/api/submissions/:id/return', (ctx) => {
+  const { s, p } = submissionCtx(ctx);
+  if (!canVerify(ctx.user, p.department_id)) forbid('Only a department lead, the coordinator or the CEO can return work.');
+  awaiting(s); const note = str(ctx.body.note, 500); if (!note) bad('Say what needs to change.');
+  q.run(`UPDATE submissions SET status='returned', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), note, s.id);
+  log(ctx.user, 'submission_returned', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}: ${note}` });
+  notify([s.submitted_by, ...oversightIds()], 'returned', `${s.name} returned on ${p.name}`, note, `#/project/${p.id}/tasks`, ctx.user.id);
+  return { ok: true };
+});
+route('DELETE', '/api/submissions/:id', (ctx) => {
+  const { s, p } = submissionCtx(ctx);
+  if (!(isOversight(ctx.user) || (s.submitted_by === ctx.user.id && s.status !== 'verified'))) forbid();
+  q.run(`DELETE FROM submissions WHERE id=?`, s.id);
+  log(ctx.user, 'submission_deleted', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- levels (site progress & timelines)
+route('POST', '/api/projects/:id/levels', (ctx) => {
+  const p = project(int(ctx.params.id));
+  if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO add levels and set timelines.');
+  const name = str(ctx.body.name, 120); if (!name) bad('Level name is required.');
+  const sort = (q.get(`SELECT COALESCE(MAX(sort),-1) m FROM levels WHERE project_id=?`, p.id).m) + 1;
+  const r = q.run(`INSERT INTO levels (project_id,name,start_date,end_date,sort) VALUES (?,?,?,?,?)`, p.id, name, str(ctx.body.start_date, 10) || null, str(ctx.body.end_date, 10) || null, sort);
+  log(ctx.user, 'level_added', { entity_type: 'level', entity_id: r.lastInsertRowid, department_id: p.department_id, project_id: p.id, detail: `${name} — ${p.name}` });
+  mktOnLevelAdded({ id: r.lastInsertRowid, name }, p, ctx.user);
+  notify(deptUserIds(p.department_id), 'level', `New level on ${p.name}: ${name}`, 'Timeline set by ' + ctx.user.name, `#/project/${p.id}/levels`, ctx.user.id);
+  return { id: r.lastInsertRowid };
+});
+route('PATCH', '/api/levels/:id', (ctx) => {
+  const l = q.get(`SELECT * FROM levels WHERE id=?`, int(ctx.params.id)) || notFound('Level not found.');
+  const p = project(l.project_id); assertDept(ctx.user, p.department_id);
+  const b = ctx.body;
+  if (b.progress !== undefined) {
+    requireModule(ctx.user, p.department_id, 'levels');
+    const prog = Math.min(100, Math.max(0, int(b.progress) || 0));
+    q.run(`UPDATE levels SET progress=?, updated_by=?, updated_at=? WHERE id=?`, prog, ctx.user.id, now(), l.id);
+    log(ctx.user, 'progress_updated', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}: ${l.progress}% → ${prog}%` });
+    notify([...oversightIds(), ...leadIds(p.department_id)], 'progress', `${p.name}: ${l.name} at ${prog}%`, `updated by ${ctx.user.name}`, `#/project/${p.id}/levels`, ctx.user.id);
+    mktOnProgress(l, p, l.progress, prog, ctx.user);
+  }
+  if (b.name !== undefined || b.start_date !== undefined || b.end_date !== undefined) {
+    if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can change names and timelines.');
+    q.run(`UPDATE levels SET name=?, start_date=?, end_date=? WHERE id=?`, str(b.name ?? l.name, 120) || l.name, str(b.start_date ?? l.start_date, 10) || null, str(b.end_date ?? l.end_date, 10) || null, l.id);
+    log(ctx.user, 'timeline_changed', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}` });
+  }
+  return { ok: true };
+});
+route('DELETE', '/api/levels/:id', (ctx) => {
+  const l = q.get(`SELECT * FROM levels WHERE id=?`, int(ctx.params.id)) || notFound('Level not found.');
+  if (!isOversight(ctx.user)) forbid();
+  const p = project(l.project_id);
+  q.run(`DELETE FROM levels WHERE id=?`, l.id);
+  log(ctx.user, 'level_deleted', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}` });
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- files: papers, documents, attachments
+function fileAccess(user, f) {
+  if (isOversight(user)) return true;
+  if (f.kind === 'document') return f.department_id == null || f.department_id === user.department_id;
+  return f.department_id === user.department_id;
+}
+route('POST', '/api/upload', async (ctx) => {
+  const u = new URL(ctx.req.url, 'http://x'); const kind = u.searchParams.get('kind');
+  if (!['paper', 'document', 'submission'].includes(kind)) bad('Unknown upload kind.');
+  const pid = int(u.searchParams.get('project')); let did = u.searchParams.get('department');
+  did = did === 'all' || did === '' || did == null ? null : int(did);
+  const title = str(u.searchParams.get('title'), 200);
+  if (kind === 'document') { if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can upload shared documents.'); if (did != null && !dept(did)) bad('Unknown department.'); }
+  else if (kind === 'paper') {
+    if (pid) { const p = project(pid); assertDept(ctx.user, p.department_id); did = p.department_id; }
+    else { if (!did || !dept(did)) bad('Choose a department.'); assertDept(ctx.user, did); }
+    requireModule(ctx.user, did, 'papers');
+  }
+  else { did = pid ? project(pid).department_id : ctx.user.department_id; if (did != null) assertDept(ctx.user, did); }
+  const original = safeName(decodeURIComponent(ctx.req.headers['x-file-name'] || 'file'));
+  const mime = mimeOf(original); // never trust the browser's Content-Type
+  const stored = crypto.randomBytes(12).toString('hex') + path.extname(original).toLowerCase().slice(0, 12);
+  const dest = path.join(UPLOAD_DIR, stored);
+  const size = await saveUpload(ctx, dest, MAX_UPLOAD, 'File is larger than 200 MB.'); if (size === null) return null;
+  if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
+  const r = q.run(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    original, stored, mime, size, kind, title || original, did, kind === 'submission' ? null : pid || null, ctx.user.id, now());
+  const fid = r.lastInsertRowid;
+  if (kind === 'paper') {
+    const p = pid ? project(pid) : null;
+    log(ctx.user, 'paper_uploaded', { entity_type: 'file', entity_id: fid, department_id: did, project_id: pid || null, detail: `${title || original}${p ? ' — ' + p.name : ''}` });
+    notify([...oversightIds(), ...leadIds(did)], 'paper', `${ctx.user.name} uploaded ${title || original}`, `${p ? p.name + ' · ' : ''}${deptName(did)}`, p ? `#/project/${pid}/papers` : `#/dept/${did}/papers`, ctx.user.id);
+  } else if (kind === 'document') {
+    log(ctx.user, 'document_uploaded', { entity_type: 'file', entity_id: fid, department_id: did, detail: title || original });
+    notify(did == null ? q.all(`SELECT id FROM users WHERE active=1`).map(r => r.id) : [...deptUserIds(did), ...oversightIds()], 'document', `New document: ${title || original}`, did == null ? 'Shared with all departments' : `Shared with ${deptName(did)}`, `#/documents`, ctx.user.id);
+  }
+  return { id: fid, name: original, size };
+}, { raw: true });
+
+const recentAccess = new Map();
+setInterval(() => { try { const cut = Date.now() - 120000; for (const [k, t] of recentAccess) if (t < cut) recentAccess.delete(k); } catch (e) { console.error(e); } }, 300000).unref();
+function serveFile(ctx, mode) {
+  const f = q.get(`SELECT * FROM files WHERE id=?`, int(ctx.params.id)) || notFound('File not found.');
+  if (!fileAccess(ctx.user, f)) forbid();
+  const full = path.join(UPLOAD_DIR, f.stored_name);
+  if (!fs.existsSync(full)) notFound('The file is missing from disk.');
+  const akey = `${ctx.user.id}:${f.id}:${mode}`, last = recentAccess.get(akey) || 0;
+  if (Date.now() - last > 60000) {
+    recentAccess.set(akey, Date.now());
+    const label = f.title || f.original_name, pr = f.project_id ? q.get(`SELECT name FROM projects WHERE id=?`, f.project_id) : null;
+    const kindLabel = { document: 'Shared document', paper: 'Paper', submission: 'Submission file' }[f.kind];
+    log(ctx.user, mode === 'download' ? 'document_downloaded' : 'document_viewed', { entity_type: 'file', entity_id: f.id, department_id: f.department_id, project_id: f.project_id, detail: label });
+    notify(overviewIds(), 'file', `${ctx.user.name} ${mode === 'download' ? 'downloaded' : 'opened'} ${label}`,
+      [kindLabel, pr && pr.name, f.department_id ? deptName(f.department_id) : 'All departments'].filter(Boolean).join(' · '), '#/activity?documents=1', ctx.user.id);
+  }
+  // type from the stored original name (older rows may hold whatever the browser claimed), size from disk
+  ctx.res.writeHead(200, { ...fileHeaders(mimeOf(f.original_name), f.original_name, mode), 'Content-Length': fs.statSync(full).size, 'Cache-Control': 'private, no-store' });
+  streamTo(fs.createReadStream(full), ctx.res);
+  return null; // handled
+}
+route('GET', '/api/files/:id/view', (ctx) => serveFile(ctx, 'view'));
+route('GET', '/api/files/:id/download', (ctx) => serveFile(ctx, 'download'));
+route('DELETE', '/api/files/:id', (ctx) => {
+  const f = q.get(`SELECT * FROM files WHERE id=?`, int(ctx.params.id)) || notFound('File not found.');
+  if (!(isOversight(ctx.user) || f.uploaded_by === ctx.user.id)) forbid();
+  if (ctx.user.role !== 'admin' && q.get(`SELECT id FROM submissions WHERE file_id=? AND status='verified'`, f.id)) throw new HttpError(409, 'This file is evidence for a verified submission and cannot be deleted. Ask the coordinator if it really must go.');
+  q.run(`DELETE FROM files WHERE id=?`, f.id); fs.rm(path.join(UPLOAD_DIR, f.stored_name), () => {});
+  log(ctx.user, 'file_deleted', { entity_type: 'file', entity_id: f.id, department_id: f.department_id, project_id: f.project_id, detail: f.title || f.original_name });
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- cross-department requests
+route('POST', '/api/requests', (ctx) => {
+  const b = ctx.body; const to = int(b.to_department_id); if (!dept(to)) bad('Choose the department you need help from.');
+  const from = isOversight(ctx.user) ? (int(b.from_department_id) || null) : ctx.user.department_id;
+  if (!from || !dept(from)) bad('Choose the requesting department.');
+  if (from === to) bad('Send the request to a different department.');
+  requireModule(ctx.user, from, 'requests');
+  const title = str(b.title, 200); if (!title) bad('Give the request a title.');
+  const pid = int(b.project_id) || null; if (pid) project(pid);
+  const tag = int(b.tagged_user_id) || null;
+  if (tag && !q.get(`SELECT id FROM users WHERE id=? AND active=1 AND department_id=?`, tag, to)) bad('The tagged person is not in that department.');
+  const urgency = clampUrgency(b.urgency);
+  const r = q.run(`INSERT INTO requests (from_department_id,to_department_id,project_id,title,details,tagged_user_id,urgency,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    from, to, pid, title, str(b.details), tag, urgency, ctx.user.id, now());
+  log(ctx.user, 'request_sent', { entity_type: 'request', entity_id: r.lastInsertRowid, department_id: from, project_id: pid, detail: `${title} → ${deptName(to)}` });
+  notify([...oversightIds(), ...leadIds(to), tag], 'request', `Request from ${deptName(from)}: ${title}`, `Urgency ${urgency}/5 · ${ctx.user.name}`, `#/dept/${to}/requests`, ctx.user.id);
+  return { id: r.lastInsertRowid };
+});
+route('PATCH', '/api/requests/:id', (ctx) => {
+  const r = q.get(`SELECT * FROM requests WHERE id=?`, int(ctx.params.id)) || notFound('Request not found.');
+  const u = ctx.user; const status = ctx.body.status;
+  const canHandle = isOversight(u) || (u.role === 'lead' && u.department_id === r.to_department_id) || u.id === r.tagged_user_id;
+  if (!['accepted', 'done', 'declined', 'open'].includes(status)) bad('Unknown status.');
+  if (!canHandle) forbid('Only the receiving department lead, the tagged person, the coordinator or the CEO can respond to a request.');
+  const response = str(ctx.body.response, 1000);
+  if (status === 'declined' && !response) bad('Say why you are declining.');
+  q.run(`UPDATE requests SET status=?, response=?, resolved_by=?, resolved_at=? WHERE id=?`, status, response, u.id, now(), r.id);
+  log(u, 'request_' + status, { entity_type: 'request', entity_id: r.id, department_id: r.to_department_id, project_id: r.project_id, detail: r.title + (response ? ': ' + response : '') });
+  notify([r.created_by, ...leadIds(r.from_department_id), ...oversightIds()], 'request', `Request ${status}: ${r.title}`, `${u.name}${response ? ' — ' + response : ''}`, `#/dept/${r.from_department_id}/requests`, u.id);
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- problems & escalations
+route('POST', '/api/escalations', (ctx) => {
+  const b = ctx.body; const u = ctx.user;
+  const pid = int(b.project_id) || null; const p = pid ? project(pid) : null;
+  let did = p ? p.department_id : (isOversight(u) ? int(b.department_id) : u.department_id);
+  if (!did || !dept(did)) bad('Choose a department.'); assertDept(u, did); requireModule(u, did, 'problems');
+  const title = str(b.title, 200); if (!title) bad('Describe the problem in a title.');
+  const to = int(b.escalated_to_department_id) || null; if (to && !dept(to)) bad('Unknown department.');
+  const urgency = clampUrgency(b.urgency);
+  const r = q.run(`INSERT INTO escalations (department_id,project_id,title,details,urgency,escalated_to_department_id,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+    did, pid, title, str(b.details), urgency, to, u.id, now());
+  log(u, 'problem_reported', { entity_type: 'escalation', entity_id: r.lastInsertRowid, department_id: did, project_id: pid, detail: `${title} (urgency ${urgency}/5)` });
+  notify([...oversightIds(), ...leadIds(did), ...(to ? leadIds(to) : [])], 'problem', `Problem (${urgency}/5): ${title}`, `${deptName(did)}${p ? ' · ' + p.name : ''}${to ? ' · escalated to ' + deptName(to) : ''}`, pid ? `#/project/${pid}/problems` : `#/dept/${did}/problems`, u.id);
+  return { id: r.lastInsertRowid };
+});
+route('PATCH', '/api/escalations/:id', (ctx) => {
+  const e = q.get(`SELECT * FROM escalations WHERE id=?`, int(ctx.params.id)) || notFound('Problem not found.');
+  const u = ctx.user;
+  const can = isOversight(u) || (u.role === 'lead' && (u.department_id === e.department_id || u.department_id === e.escalated_to_department_id)) || u.id === e.created_by;
+  if (!can) forbid('Only a lead of the departments involved, the reporter, the coordinator or the CEO can resolve this.');
+  const status = ctx.body.status; if (!['open', 'resolved'].includes(status)) bad('Unknown status.');
+  const resolution = str(ctx.body.resolution, 1000);
+  if (status === 'resolved' && !resolution) bad('Write how it was resolved.');
+  q.run(`UPDATE escalations SET status=?, resolution=?, resolved_by=?, resolved_at=? WHERE id=?`, status, resolution, status === 'resolved' ? u.id : null, status === 'resolved' ? now() : null, e.id);
+  log(u, status === 'resolved' ? 'problem_resolved' : 'problem_reopened', { entity_type: 'escalation', entity_id: e.id, department_id: e.department_id, project_id: e.project_id, detail: e.title + (resolution ? ': ' + resolution : '') });
+  notify([e.created_by, ...oversightIds(), ...leadIds(e.department_id)], 'problem', `Problem ${status}: ${e.title}`, `${u.name}${resolution ? ' — ' + resolution : ''}`, e.project_id ? `#/project/${e.project_id}/problems` : `#/dept/${e.department_id}/problems`, u.id);
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- notifications & activity
+route('GET', '/api/notifications', (ctx) => ({
+  notifications: q.all(`SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 60`, ctx.user.id),
+  unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, ctx.user.id).n,
+}));
+route('POST', '/api/notifications/read', (ctx) => {
+  if (ctx.body.all) q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, ctx.user.id);
+  else for (const id of (ctx.body.ids || [])) q.run(`UPDATE notifications SET read=1 WHERE user_id=? AND id=?`, ctx.user.id, int(id));
+  return { ok: true };
+});
+function activityRows(where, limit, ...params) {
+  return q.all(`SELECT a.*, u.name AS user_name, u.role AS user_role, d.name AS department_name, p.name AS project_name
+    FROM activity a LEFT JOIN users u ON u.id=a.user_id LEFT JOIN departments d ON d.id=a.department_id LEFT JOIN projects p ON p.id=a.project_id
+    WHERE ${where} ORDER BY a.created_at DESC LIMIT ${Number(limit) || 100}`, ...params);
+}
+route('GET', '/api/activity', (ctx) => {
+  if (!seesOverview(ctx.user)) forbid('Only the coordinator can see the activity feed.');
+  const u = new URL(ctx.req.url, 'http://x'); const wh = []; const ps = [];
+  if (u.searchParams.get('department')) { wh.push('a.department_id=?'); ps.push(int(u.searchParams.get('department'))); }
+  if (u.searchParams.get('user')) { wh.push('a.user_id=?'); ps.push(int(u.searchParams.get('user'))); }
+  if (u.searchParams.get('project')) { wh.push('a.project_id=?'); ps.push(int(u.searchParams.get('project'))); }
+  if (u.searchParams.get('documents') === '1') wh.push(`a.action IN ('document_viewed','document_downloaded','document_uploaded','paper_uploaded')`);
+  return { activity: activityRows(wh.length ? wh.join(' AND ') : '1=1', Math.min(500, int(u.searchParams.get('limit')) || 200), ...ps) };
+});
+
+// ---------------------------------------------------------------- people, templates, departments (admin)
+route('GET', '/api/users', (ctx) => {
+  const u = new URL(ctx.req.url, 'http://x'); const did = int(u.searchParams.get('department'));
+  if (isOversight(ctx.user) && !did) return { users: q.all(`SELECT id,name,email,role,department_id,active,email_notify,created_at FROM users ORDER BY active DESC, role='admin' DESC, role='ceo' DESC, department_id, role='lead' DESC, name`) };
+  // Members may look up names in any department, so they can tag people on requests.
+  return { users: q.all(`SELECT id,name,role,department_id FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, did || ctx.user.department_id) };
+});
+route('POST', '/api/users', async (ctx) => {
+  requireAdmin(ctx.user); const b = ctx.body;
+  const name = str(b.name, 120), email = str(b.email, 200).toLowerCase(), role = b.role, did = int(b.department_id) || null;
+  if (!name || !email.includes('@')) bad('Name and a valid email are required.');
+  checkDomain(email);
+  if (!['admin', 'ceo', 'lead', 'member'].includes(role)) bad('Choose a role.');
+  if ((role === 'lead' || role === 'member') && !activeDept(did)) bad('Leads and members must belong to an active department.');
+  const password = String(b.password || '') || crypto.randomBytes(6).toString('base64url');
+  if (password.length < 8) bad('Password must be at least 8 characters.');
+  if (q.get(`SELECT id FROM users WHERE lower(email)=?`, email)) bad('That email is already in use.');
+  const r = q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at) VALUES (?,?,?,?,?,1,?)`, name, email, hashPassword(password), role, (role === 'admin' || role === 'ceo') ? null : did, now());
+  log(ctx.user, 'user_created', { entity_type: 'user', entity_id: r.lastInsertRowid, department_id: did, detail: `${name} (${role})` });
+  let emailed = false, emailError = null;
+  if (b.send_email) {
+    const base = getSet('public_url', '').replace(/\/+$/, '');
+    const text = `Hello ${name},\n\nAn account was created for you on DentFlow at MK Roots.\n\nSign in with:\nEmail: ${email}\nTemporary password: ${password}\n\nYou will be asked to choose your own password the first time you sign in.\n${base ? '\nOpen DentFlow: ' + base + '\n' : ''}\nMK Roots · DentFlow`;
+    const cfg = mailCfg();
+    if (!cfg.host || !cfg.from) emailError = 'Set up the mail server in Setup → Email first.';
+    else { try { await smtpSend(cfg, [email], 'Your DentFlow account', text); emailed = true; } catch (e) { emailError = e.message; } }
+  }
+  return { id: r.lastInsertRowid, password, emailed, emailError };
+});
+route('POST', '/api/users/:id/send-login', async (ctx) => {
+  requireAdmin(ctx.user); const u = q.get(`SELECT * FROM users WHERE id=?`, int(ctx.params.id)) || notFound('Person not found.');
+  const cfg = mailCfg(); if (!cfg.host || !cfg.from) bad('Set up the mail server in Setup → Email first.');
+  const password = String(ctx.body.password || '') || crypto.randomBytes(6).toString('base64url');
+  if (password.length < 8) bad('Password must be at least 8 characters.');
+  q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, hashPassword(password), u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
+  const base = getSet('public_url', '').replace(/\/+$/, '');
+  const text = `Hello ${u.name},\n\nHere is your DentFlow sign-in.\n\nEmail: ${u.email}\nTemporary password: ${password}\n\nYou will be asked to choose your own password the first time you sign in.\n${base ? '\nOpen DentFlow: ' + base + '\n' : ''}\nMK Roots · DentFlow`;
+  try { await smtpSend(cfg, [u.email], 'Your DentFlow sign-in', text); } catch (e) { bad('Could not send the email: ' + e.message); }
+  log(ctx.user, 'login_emailed', { entity_type: 'user', entity_id: u.id, detail: u.name });
+  return { ok: true, sent_to: u.email };
+});
+route('PATCH', '/api/users/:id', (ctx) => {
+  requireAdmin(ctx.user); const u = q.get(`SELECT * FROM users WHERE id=?`, int(ctx.params.id)) || notFound('User not found.'); const b = ctx.body;
+  const role = b.role ?? u.role; if (!['admin', 'ceo', 'lead', 'member'].includes(role)) bad('Choose a role.');
+  const did = (role === 'admin' || role === 'ceo') ? null : (int(b.department_id) ?? u.department_id);
+  if ((role === 'lead' || role === 'member') && !activeDept(did)) bad('Leads and members must belong to an active department.');
+  if (u.id === ctx.user.id && (role !== 'admin' || b.active === 0 || b.active === false)) bad('You cannot remove your own admin access.');
+  let email = u.email;
+  if (b.email !== undefined && str(b.email, 200).toLowerCase() !== u.email.toLowerCase()) {
+    email = str(b.email, 200).toLowerCase(); if (!email.includes('@')) bad('Enter a valid email.'); checkDomain(email);
+    if (q.get(`SELECT id FROM users WHERE lower(email)=? AND id<>?`, email, u.id)) bad('That email is already in use.');
+  }
+  q.run(`UPDATE users SET name=?, email=?, role=?, department_id=?, active=?, email_notify=? WHERE id=?`, str(b.name ?? u.name, 120) || u.name, email, role, did,
+    b.active === undefined ? u.active : (b.active ? 1 : 0), b.email_notify === undefined ? u.email_notify : (b.email_notify ? 1 : 0), u.id);
+  if (b.password) { if (String(b.password).length < 8) bad('Password must be at least 8 characters.'); q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, hashPassword(String(b.password)), u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id); }
+  if (b.active === 0 || b.active === false) q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
+  log(ctx.user, 'user_updated', { entity_type: 'user', entity_id: u.id, department_id: did, detail: `${u.name} → ${role}${b.active === 0 || b.active === false ? ', deactivated' : ''}` });
+  return { ok: true };
+});
+route('POST', '/api/templates', (ctx) => {
+  if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can define submission tasks.');
+  const did = int(ctx.body.department_id); if (!dept(did)) bad('Choose a department.');
+  const name = str(ctx.body.name, 120); if (!name) bad('Task name is required.');
+  const sort = (q.get(`SELECT COALESCE(MAX(sort),-1) m FROM task_templates WHERE department_id=?`, did).m) + 1;
+  const r = q.run(`INSERT INTO task_templates (department_id,name,sort) VALUES (?,?,?)`, did, name, sort);
+  log(ctx.user, 'task_defined', { entity_type: 'template', entity_id: r.lastInsertRowid, department_id: did, detail: name });
+  return { id: r.lastInsertRowid };
+});
+route('DELETE', '/api/templates/:id', (ctx) => {
+  if (!isOversight(ctx.user)) forbid();
+  const t = q.get(`SELECT * FROM task_templates WHERE id=?`, int(ctx.params.id)) || notFound('Task not found.');
+  q.run(`DELETE FROM task_templates WHERE id=?`, t.id);
+  log(ctx.user, 'task_removed', { entity_type: 'template', entity_id: t.id, department_id: t.department_id, detail: t.name });
+  return { ok: true };
+});
+route('PATCH', '/api/departments/:id', (ctx) => {
+  requireAdmin(ctx.user); const d = dept(int(ctx.params.id)) || notFound('Department not found.');
+  let mods = d.modules;
+  if (Array.isArray(ctx.body.modules)) { const m = ctx.body.modules.filter((x) => ALL_MODULES.includes(x)); if (!m.length) bad('Give the department at least one tool.'); mods = ALL_MODULES.filter((x) => m.includes(x)).join(','); }
+  q.run(`UPDATE departments SET name=?, color=?, modules=?, active=? WHERE id=?`, str(ctx.body.name ?? d.name, 80) || d.name,
+    /^#[0-9a-fA-F]{6}$/.test(ctx.body.color || '') ? ctx.body.color : d.color, mods, ctx.body.active === undefined ? d.active : (ctx.body.active ? 1 : 0), d.id);
+  log(ctx.user, 'department_updated', { entity_type: 'department', entity_id: d.id, department_id: d.id, detail: d.name });
+  return { ok: true };
+});
+route('DELETE', '/api/departments/:id', (ctx) => {
+  requireAdmin(ctx.user); const d = dept(int(ctx.params.id)) || notFound('Department not found.');
+  if (deptUsage(d.id)) { q.run(`UPDATE departments SET active=0 WHERE id=?`, d.id); log(ctx.user, 'department_removed', { entity_type: 'department', entity_id: d.id, detail: d.name + ' (hidden, its history is kept)' }); return { hidden: true }; }
+  tx(() => { q.run(`DELETE FROM task_templates WHERE department_id=?`, d.id); q.run(`DELETE FROM departments WHERE id=?`, d.id); });
+  log(ctx.user, 'department_removed', { entity_type: 'department', entity_id: d.id, detail: d.name });
+  return { deleted: true };
+});
+route('POST', '/api/departments', (ctx) => {
+  requireAdmin(ctx.user); const name = str(ctx.body.name, 80); if (!name) bad('Department name is required.');
+  const key = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || ('dept-' + Date.now());
+  if (q.get(`SELECT id FROM departments WHERE key=?`, key)) bad('A department with that name already exists.');
+  const sort = (q.get(`SELECT COALESCE(MAX(sort),-1) m FROM departments`).m) + 1;
+  const r = q.run(`INSERT INTO departments (key,name,color,sort,modules) VALUES (?,?,?,?,?)`, key, name, /^#[0-9a-fA-F]{6}$/.test(ctx.body.color || '') ? ctx.body.color : '#A89F8C', sort, DEFAULT_MODULES);
+  return { id: r.lastInsertRowid };
+});
+
+// ---------------------------------------------------------------- calls & visits log (reception)
+const LOG_KINDS = { call_in: 'Incoming call', call_out: 'Outgoing call', visit: 'Visit', paper: 'Paper received', other: 'Other' };
+route('POST', '/api/logs', (ctx) => {
+  const b = ctx.body; const did = isOversight(ctx.user) ? int(b.department_id) : ctx.user.department_id;
+  if (!did || !dept(did)) bad('Choose a department.'); assertDept(ctx.user, did); requireModule(ctx.user, did, 'log');
+  const subject = str(b.subject, 200); if (!subject) bad('Write what it was about.');
+  const kind = LOG_KINDS[b.kind] ? b.kind : 'other';
+  const r = q.run(`INSERT INTO logs (department_id,kind,contact,phone,subject,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`, did, kind, str(b.contact, 120), str(b.phone, 40), subject, str(b.notes), ctx.user.id, now());
+  log(ctx.user, 'log_added', { entity_type: 'log', entity_id: r.lastInsertRowid, department_id: did, detail: `${LOG_KINDS[kind]}: ${subject}${b.contact ? ' — ' + str(b.contact, 120) : ''}` });
+  return { id: r.lastInsertRowid };
+});
+route('DELETE', '/api/logs/:id', (ctx) => {
+  const l = q.get(`SELECT * FROM logs WHERE id=?`, int(ctx.params.id)) || notFound();
+  if (!(isOversight(ctx.user) || l.created_by === ctx.user.id)) forbid();
+  q.run(`DELETE FROM logs WHERE id=?`, l.id); return { ok: true };
+});
+
+// ---------------------------------------------------------------- login activity (coordinator)
+route('GET', '/api/logins', (ctx) => {
+  if (!seesOverview(ctx.user)) forbid('Only the coordinator can see login activity.');
+  const u = new URL(ctx.req.url, 'http://x'); const uid = int(u.searchParams.get('user'));
+  return {
+    logins: q.all(`SELECT l.*, us.name AS user_name, us.role AS user_role, d.name AS department_name FROM logins l LEFT JOIN users us ON us.id=l.user_id
+      LEFT JOIN departments d ON d.id=us.department_id ${uid ? 'WHERE l.user_id=?' : ''} ORDER BY l.created_at DESC LIMIT 500`, ...(uid ? [uid] : [])),
+    sessions: q.all(`SELECT s.rowid AS sid, s.created_at, s.last_seen, s.ip, s.device, s.user_id, u.name AS user_name, u.role AS user_role, d.name AS department_name
+      FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN departments d ON d.id=u.department_id WHERE s.expires_at > ? ORDER BY s.last_seen DESC`, now()),
+  };
+});
+route('DELETE', '/api/sessions/:sid', (ctx) => {
+  if (!seesOverview(ctx.user)) forbid();
+  const s = q.get(`SELECT s.rowid AS sid, s.user_id, u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.rowid=?`, int(ctx.params.sid)) || notFound('Session not found.');
+  q.run(`DELETE FROM sessions WHERE rowid=?`, s.sid);
+  q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, s.user_id, s.email, 'signed_out_by_admin', '', ctx.user.name, now());
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- email (company mail server, SMTP)
+const net = require('net'); const tls = require('tls');
+const EMAIL_CATS = { request: 'requests', problem: 'problems', security: 'problems', submission: 'submissions', verified: 'submissions', returned: 'submissions', file: 'file_access',
+  project: 'updates', signed: 'updates', phase: 'updates', level: 'updates', progress: 'updates', paper: 'updates', document: 'updates' };
+const mailCfg = () => ({ host: getSet('smtp_host'), port: int(getSet('smtp_port', '')) || (getSet('smtp_secure', 'starttls') === 'ssl' ? 465 : 587), secure: getSet('smtp_secure', 'starttls'), user: getSet('smtp_user'),
+  pass: getSet('smtp_pass'), from: getSet('smtp_from'), strict: getSet('smtp_strict', '1') === '1' });
+function smtpSend(cfg, to, subject, text) {
+  return new Promise((resolve, reject) => {
+    let sock, buf = '', waiting = [], replies = [], finished = false;
+    const fail = (e) => { if (finished) return; finished = true; clearTimeout(timer); try { sock.destroy(); } catch { /* */ } reject(e); };
+    const timer = setTimeout(() => fail(new Error('The mail server did not answer in time.')), 25000);
+    const onData = (d) => { buf += d.toString('utf8'); let m;
+      while ((m = buf.match(/^((?:\d{3}-[^\r\n]*\r?\n)*)(\d{3})(?: ([^\r\n]*))?\r?\n/))) { buf = buf.slice(m[0].length); const r = { code: +m[2], text: (m[3] || '').trim() }; if (waiting.length) waiting.shift()(r); else replies.push(r); } };
+    const read = () => new Promise((res) => (replies.length ? res(replies.shift()) : waiting.push(res)));
+    const hook = (so) => { so.on('data', onData); so.on('error', (e) => fail(new Error('Could not reach the mail server: ' + e.message))); };
+    const opts = { host: cfg.host, port: cfg.port, servername: cfg.host, rejectUnauthorized: cfg.strict };
+    sock = cfg.secure === 'ssl' ? tls.connect(opts) : net.connect({ host: cfg.host, port: cfg.port }); hook(sock);
+    const send = (l) => sock.write(l + '\r\n');
+    const expect = async (codes, what) => { const r = await read(); if (!codes.includes(r.code)) throw new Error(`The mail server refused ${what} (${r.code} ${r.text}).`); return r; };
+    const b64 = (x) => Buffer.from(String(x), 'utf8').toString('base64');
+    const fromAddr = (cfg.from.match(/<([^>]+)>/) || [null, cfg.from])[1].trim();
+    (async () => {
+      await expect([220], 'the connection'); send('EHLO dentflow'); await expect([250], 'the greeting');
+      if (cfg.secure === 'starttls') {
+        send('STARTTLS'); await expect([220], 'STARTTLS');
+        sock.removeListener('data', onData); sock = tls.connect({ socket: sock, servername: cfg.host, rejectUnauthorized: cfg.strict }); hook(sock);
+        await new Promise((res) => sock.once('secureConnect', res)); send('EHLO dentflow'); await expect([250], 'the greeting');
+      }
+      if (cfg.user) { send('AUTH LOGIN'); await expect([334], 'sign-in'); send(b64(cfg.user)); await expect([334], 'the user name'); send(b64(cfg.pass)); await expect([235], 'the password'); }
+      send(`MAIL FROM:<${fromAddr}>`); await expect([250], 'the sender address');
+      for (const t of to) { send(`RCPT TO:<${t}>`); await expect([250, 251], 'the address ' + t); }
+      send('DATA'); await expect([354], 'the message');
+      const body = b64(text).replace(/.{1,76}/g, '$&\r\n');
+      const msg = [`From: ${cfg.from.includes('<') ? cfg.from : `MK Roots DentFlow <${fromAddr}>`}`, `To: ${to.join(', ')}`, `Subject: =?UTF-8?B?${b64(subject)}?=`, `Date: ${new Date().toUTCString()}`,
+        `Message-ID: <${crypto.randomBytes(12).toString('hex')}@dentflow>`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', body].join('\r\n');
+      sock.write(msg + '\r\n.\r\n'); await expect([250], 'the message'); send('QUIT');
+      finished = true; clearTimeout(timer); try { sock.end(); } catch { /* */ } resolve();
+    })().catch(fail);
+  });
+}
+function queueEmail(userIds, type, title, body, link) {
+  const cfg = mailCfg(); if (!cfg.host || !cfg.from || !userIds.length) return;
+  const cats = getSet('email_types', 'requests,problems,submissions').split(','); if (!cats.includes(EMAIL_CATS[type] || 'updates')) return;
+  const rows = q.all(`SELECT email FROM users WHERE active=1 AND email_notify=1 AND id IN (${userIds.map(() => '?').join(',')})`, ...userIds).filter((r) => !/@dentflow\.local$/.test(r.email));
+  if (!rows.length) return;
+  const base = getSet('public_url', '').replace(/\/+$/, '');
+  const text = `${title}\n${body || ''}\n\n${base ? 'Open DentFlow: ' + base + '/' + (link || '') + '\n\n' : ''}MK Roots · DentFlow`;
+  (async () => { for (const r of rows) { try { await smtpSend(cfg, [r.email], 'DentFlow · ' + title, text); putSet('email_last_ok', now()); } catch (e) { putSet('email_last_error', now() + ' — ' + e.message); console.error('  Email failed:', e.message); } } })();
+}
+
+// ---------------------------------------------------------------- automatic backups
+async function copyDirNew(src, dst) { // async so the server keeps answering while gigabytes of uploads are copied
+  const fsp = fs.promises; let n = 0; if (!fs.existsSync(src)) return 0; await fsp.mkdir(dst, { recursive: true });
+  for (const f of await fsp.readdir(src)) { const a = path.join(src, f), b = path.join(dst, f); const st = await fsp.stat(a);
+    if (st.isDirectory()) n += await copyDirNew(a, b); else { const ex = await fsp.stat(b).catch(() => null); if (!ex || ex.size !== st.size) { await fsp.copyFile(a, b); n++; } } }
+  return n;
+}
+const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+let backupRunning = false;
+async function runBackup() {
+  if (backupRunning) throw new HttpError(409, 'A backup is already running. Try again in a minute.');
+  const dir = getSet('backup_dir', '').trim(); if (!dir) throw new HttpError(400, 'Choose a backup folder first.');
+  if (!fs.existsSync(dir)) throw new HttpError(400, 'That backup folder does not exist on the server computer.');
+  backupRunning = true;
+  try {
+    const target = path.join(dir, 'DentFlow-backup'); fs.mkdirSync(path.join(target, 'database'), { recursive: true });
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+    const dbOut = path.join(target, 'database', `dentflow-${stamp}.db`); if (fs.existsSync(dbOut)) fs.rmSync(dbOut);
+    db.exec(`VACUUM INTO '${dbOut.replace(/'/g, "''")}'`);
+    const files = await copyDirNew(UPLOAD_DIR, path.join(target, 'uploads')) + await copyDirNew(path.join(DATA_DIR, 'branding'), path.join(target, 'branding'));
+    const keep = Math.max(1, int(getSet('backup_keep', '30')) || 30);
+    const snaps = fs.readdirSync(path.join(target, 'database')).filter((f) => /^dentflow-.*\.db$/.test(f)).sort();
+    for (const old of snaps.slice(0, Math.max(0, snaps.length - keep))) fs.rmSync(path.join(target, 'database', old));
+    const msg = `${now()} — database saved, ${files} new file(s) copied`; putSet('backup_last', msg); putSet('backup_last_day', localDay());
+    return msg;
+  } finally { backupRunning = false; }
+}
+setInterval(() => {
+  try { const hs = String(getSet('backup_hour', '')).trim(); const hour = hs === '' ? null : int(hs); // '' (Off) must not mean midnight
+    if (hour == null || backupRunning || !getSet('backup_dir')) return;
+    const d = new Date(); if (d.getHours() === hour && getSet('backup_last_day') !== localDay(d)) runBackup().catch((e) => { putSet('backup_last', now() + ' — FAILED: ' + e.message); console.error('  Backup failed:', e.message); });
+  } catch (e) { putSet('backup_last', now() + ' — FAILED: ' + e.message); console.error('  Backup failed:', e.message); }
+}, 5 * 60000).unref();
+
+// ---------------------------------------------------------------- settings (coordinator)
+const SETTING_KEYS = ['ceo_overview', 'email_domain', 'public_url', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_from', 'smtp_strict', 'email_types', 'backup_dir', 'backup_hour', 'backup_keep'];
+route('GET', '/api/settings', (ctx) => {
+  requireAdmin(ctx.user);
+  const o = {}; for (const k of SETTING_KEYS) o[k] = getSet(k, '');
+  o.email_types = o.email_types || 'requests,problems,submissions'; o.smtp_secure = o.smtp_secure || 'starttls'; o.smtp_strict = o.smtp_strict || '1'; o.backup_keep = o.backup_keep || '30';
+  o.has_smtp_pass = !!getSet('smtp_pass'); o.email_last_ok = getSet('email_last_ok'); o.email_last_error = getSet('email_last_error'); o.backup_last = getSet('backup_last');
+  o.data_dir = DATA_DIR; o.hidden_departments = q.all(`SELECT id,name FROM departments WHERE active=0 ORDER BY sort`);
+  return o;
+});
+route('PATCH', '/api/settings', (ctx) => {
+  requireAdmin(ctx.user); const b = ctx.body;
+  for (const k of SETTING_KEYS) if (b[k] !== undefined) putSet(k, str(b[k], 500));
+  if (b.smtp_pass) putSet('smtp_pass', String(b.smtp_pass).slice(0, 200));
+  if (b.clear_smtp_pass) putSet('smtp_pass', '');
+  log(ctx.user, 'settings_changed', { detail: Object.keys(b).filter((k) => k !== 'smtp_pass').join(', ') });
+  return { ok: true };
+});
+route('POST', '/api/settings/test-email', async (ctx) => {
+  requireAdmin(ctx.user); const cfg = mailCfg(); if (!cfg.host || !cfg.from) bad('Fill in the mail server and the From address, then save.');
+  const to = str(ctx.body.to, 200) || ctx.user.email;
+  try { await smtpSend(cfg, [to], 'DentFlow · test email', 'This is a test from MK Roots DentFlow. Email notifications are working.'); putSet('email_last_ok', now()); }
+  catch (e) { putSet('email_last_error', now() + ' — ' + e.message); bad(e.message); }
+  return { ok: true, to };
+});
+route('POST', '/api/backup/run', async (ctx) => { requireAdmin(ctx.user); return { message: await runBackup() }; });
+
+
+// ================================================================ ACCOUNTING MODULE (Phase 1)
+// Chart of accounts, cost centers tied to DentFlow projects, double-entry journal with lead verification, reports.
+db.exec(`
+CREATE TABLE IF NOT EXISTS acc_accounts (id INTEGER PRIMARY KEY, number TEXT UNIQUE NOT NULL, name TEXT NOT NULL, name_en TEXT NOT NULL DEFAULT '',
+  parent_number TEXT, level TEXT NOT NULL CHECK(level IN ('main','sub','detail')), nature TEXT NOT NULL CHECK(nature IN ('debit','credit','both')),
+  cc_type TEXT NOT NULL DEFAULT 'none' CHECK(cc_type IN ('none','devices','project','any')), note TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS acc_cost_centers (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('sector','project')), name TEXT NOT NULL,
+  project_id INTEGER UNIQUE REFERENCES projects(id) ON DELETE SET NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS acc_entries (id INTEGER PRIMARY KEY, entry_no INTEGER, date TEXT NOT NULL, memo TEXT NOT NULL DEFAULT '',
+  source_type TEXT NOT NULL DEFAULT 'manual', source_id INTEGER, status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','posted','void')),
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, posted_by INTEGER REFERENCES users(id), posted_at TEXT, return_note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS acc_lines (id INTEGER PRIMARY KEY, entry_id INTEGER NOT NULL REFERENCES acc_entries(id) ON DELETE CASCADE,
+  account_id INTEGER NOT NULL REFERENCES acc_accounts(id), debit REAL NOT NULL DEFAULT 0, credit REAL NOT NULL DEFAULT 0,
+  cost_center_id INTEGER REFERENCES acc_cost_centers(id), memo TEXT NOT NULL DEFAULT '', sort INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS idx_acc_lines_entry ON acc_lines(entry_id);
+CREATE INDEX IF NOT EXISTS idx_acc_lines_acct ON acc_lines(account_id);
+`);
+addCol('acc_entries', 'edited_by', 'INTEGER REFERENCES users(id)'); // last person who changed a draft; they cannot post it either
+
+// Seeded exactly from the accountant's "شجرة الحسابات" sheet. Numbers, names and nature unchanged.
+const COA = [
+  ['1','الأصول (Assets)','Assets',null,'main','debit','none','إجمالي ممتلكات واستثمارات الشركة'],
+  ['11','الأصول غير المتداولة (Fixed Assets)','Fixed assets','1','sub','debit','none','الأصول طويلة الأجل للشركة'],
+  ['1111','السيارات ووسائل النقل','Vehicles','11','detail','debit','none','نقل الأجهزة الطبية ومعاينة مواقع التشطيب'],
+  ['1121','أعداد وعدد مهندسي التركيب والصيانة','Installation tools & equipment','11','detail','debit','none','أدوات ومعدات الفنيين'],
+  ['1131','أنظمة الحاسب الآلي وبرامج الـ ERP','IT systems & ERP software','11','detail','debit','none','البنية التكنولوجية للبرمجيات'],
+  ['12','الأصول المتداولة (Current Assets)','Current assets','1','sub','debit','none','الأصول قصيرة الأجل والحركة'],
+  ['121','المخزون (Inventory)','Inventory','12','sub','debit','none','حسابات مستودعات الشركة'],
+  ['1211','مخزون الأجهزة الطبية والمعدات','Medical devices inventory','121','detail','debit','devices','ارتباط الزامي بخاصية الأرقام المسلسلة (Serial Numbers)'],
+  ['1212','مخزون قطع غيار الأجهزة الطبية','Spare parts inventory','121','detail','debit','devices','مخصص لعقود الصيانة وخدمة ما بعد البيع'],
+  ['1213','مخزون مواد ومستلزمات التشطيبات','Finishing materials inventory','121','detail','debit','project','سيراميك، دهانات، خامات ديكور ومقاولات'],
+  ['122','العملاء والذمم المدينة','Customers & receivables','12','sub','debit','none','حسابات العملاء بالمشروعات والقطاعات'],
+  ['1221','عملاء الأجهزة الطبية والمستشفيات','Medical device customers','122','detail','debit','devices','ارتباط بمركز تكلفة: قطاع الأجهزة الطبية'],
+  ['1222','عملاء مشاريع التشطيبات والديكور','Finishing project customers','122','detail','debit','project','ارتباط بمركز تكلفة: مشروع التشطيب المخصص'],
+  ['123','النقدية وما في حكمها','Cash & equivalents','12','sub','debit','none','السيولة النقدية والبنكية'],
+  ['1231','الصندوق / الخزينة الرئيسية','Cash on hand','123','detail','debit','none','العهد النقدية اليومية للمصاريف النثرية'],
+  ['1232','البنوك (الحسابات الجارية والاعتمادات)','Banks','123','detail','debit','none','حسابات التحويلات والشيكات والاعتمادات البنكية'],
+  ['2','الخصوم والالتزامات (Liabilities)','Liabilities',null,'main','credit','none','التزامات الشركة تجاه الغير'],
+  ['21','الخصوم المتداولة','Current liabilities','2','sub','credit','none','الالتزامات قصيرة الأجل'],
+  ['2111','الموردون / الدائنون (محلي وخارجي)','Suppliers & creditors','21','detail','credit','none','موردي الأجهزة الطبية ومواد التشطيبات'],
+  ['2112','أوراق الدفع (الشيكات المسحوبة)','Notes payable','21','detail','credit','none','أوراق تجارية وشيكات آجلة للموردين'],
+  ['2113','دفعات مقدمة من العملاء (عربون وتعاقدات)','Customer advances','21','detail','credit','any','مقدمات عقود التشطيب وحجوزات الأجهزة'],
+  ['2114','مصلحة الضرائب (قيمة مضافة مستحقة)','VAT payable','21','detail','credit','none','حساب تسوية ضريبة القيمة المضافة مدين/دائن'],
+  ['3','حقوق الملكية (Equity)','Equity',null,'main','credit','none','رأس المال وأرباح الشركة'],
+  ['3111','رأس المال','Capital','3','detail','credit','none','رأس مال الشركاء والمساهمين'],
+  ['3112','الأرباح المحتجزة / المرحلة','Retained earnings','3','detail','credit','none','أرباح السنوات المالية السابقة'],
+  ['3113','جاري الشركاء','Partners current account','3','detail','both','none','سحوبات وإضافات الشركاء الشخصية'],
+  ['4','الإيرادات (Revenues)','Revenues',null,'main','credit','none','عوائد وأرباح الأنشطة'],
+  ['41','إيرادات المبيعات والخدمات','Sales & service revenue','4','sub','credit','none','إجمالي إيرادات الشركة'],
+  ['4111','إيرادات مبيعات الأجهزة الطبية','Medical device sales','41','detail','credit','devices','ارتباط بمركز تكلفة: قطاع الأجهزة الطبية'],
+  ['4112','إيرادات عقود ومشاريع التشطيبات','Finishing project revenue','41','detail','credit','project','ارتباط بمركز تكلفة: مشروع التشطيب المخصص'],
+  ['4113','إيرادات عقود الصيانة والخدمات الطبية','Maintenance & service revenue','41','detail','credit','devices','عقود الصيانة الدورية وخدمة ما بعد البيع'],
+  ['5','المصروفات وتكلفة البضاعة المباعة (Expenses)','Expenses & cost of sales',null,'main','debit','none','إجمالي التكاليف والمصروفات'],
+  ['51','تكلفة البضاعة المباعة والمشروعات','Cost of sales & projects','5','sub','debit','none','التكلفة المباشرة للإيراد'],
+  ['5111','تكلفة الأجهزة الطبية المباعة','Cost of devices sold','51','detail','debit','devices','تطفأ مخزونياً فور إذن خروج الجهاز للعميل'],
+  ['5112','تكلفة عقود ومشاريع التشطيبات','Cost of finishing projects','51','detail','debit','project','إجمالي الخامات والعمالة المباشرة للمشروع'],
+  ['52','المصروفات العمومية والإدارية','General & administrative','5','sub','debit','none','مصروفات التشغيل العامة'],
+  ['5211','رواتب وأجور الموظفين والمهندسين','Salaries & wages','52','detail','debit','none','المرتبات والأجور الشهرية'],
+  ['5212','الإيجارات ومصاريف المقار والمعارض','Rent & premises','52','detail','debit','none','إيجار المعرض والمخزن الرئيسي'],
+  ['5213','مصاريف التسويق والإعلانات الطبية','Marketing & advertising','52','detail','debit','none','الحملات الترويجية ومصاريف المؤتمرات'],
+  ['5214','مصاريف النقل والشحن والتركيب','Transport, shipping & installation','52','detail','debit','none','تكاليف لوجستيات نقل الأجهزة لمواقع التركيب'],
+];
+if (!q.get(`SELECT id FROM acc_accounts LIMIT 1`)) {
+  COA.forEach((a, i) => q.run(`INSERT INTO acc_accounts (number,name,name_en,parent_number,level,nature,cc_type,note,sort) VALUES (?,?,?,?,?,?,?,?,?)`, ...a, i));
+}
+if (!q.get(`SELECT id FROM acc_cost_centers WHERE kind='sector'`)) q.run(`INSERT INTO acc_cost_centers (kind,name,created_at) VALUES ('sector','قطاع الأجهزة الطبية — Medical Devices',?)`, now());
+function ensureProjectCostCenter(pid) {
+  const p = q.get(`SELECT id,name,doctor FROM projects WHERE id=?`, pid); if (!p) return null;
+  const ex = q.get(`SELECT id FROM acc_cost_centers WHERE project_id=?`, pid); if (ex) return ex.id;
+  return q.run(`INSERT INTO acc_cost_centers (kind,name,project_id,created_at) VALUES ('project',?,?,?)`, p.name + (p.doctor ? ' — ' + p.doctor : ''), pid, now()).lastInsertRowid;
+}
+q.all(`SELECT id FROM projects WHERE archived=0`).forEach((r) => ensureProjectCostCenter(r.id));
+
+const accDeptIds = () => q.all(`SELECT id FROM departments WHERE active=1 AND (','||modules||',') LIKE '%,accounting,%'`).map((r) => r.id);
+const canAcc = (u) => isOversight(u) || accDeptIds().includes(u.department_id);
+const canPost = (u) => isOversight(u) || (u.role === 'lead' && accDeptIds().includes(u.department_id));
+const requireAcc = (u) => { if (!canAcc(u)) forbid('Accounting is not switched on for your department.'); };
+const money = (v) => Math.round((Number(v) || 0) * 100) / 100;
+const accLeadIds = () => accDeptIds().flatMap(leadIds);
+
+route('GET', '/api/acc/accounts', (ctx) => { requireAcc(ctx.user); return { accounts: q.all(`SELECT * FROM acc_accounts ORDER BY number`), cost_centers: q.all(`SELECT c.*, p.department_id FROM acc_cost_centers c LEFT JOIN projects p ON p.id=c.project_id WHERE c.active=1 ORDER BY c.kind, c.name`) }; });
+route('POST', '/api/acc/accounts', (ctx) => {
+  if (!canPost(ctx.user)) forbid('Only the accounting lead or the coordinator can add accounts.');
+  const b = ctx.body; const number = str(b.number, 12).replace(/\D/g, ''); const name = str(b.name, 160);
+  if (!number || !name) bad('Account number and name are required.');
+  if (q.get(`SELECT id FROM acc_accounts WHERE number=?`, number)) bad('That account number already exists.');
+  const parent = number.length > 1 ? (q.get(`SELECT number FROM acc_accounts WHERE number=? `, number.slice(0, -1)) || q.get(`SELECT number FROM acc_accounts WHERE number=?`, number.slice(0, 2)) || q.get(`SELECT number FROM acc_accounts WHERE number=?`, number.slice(0, 1)) || {}).number || null : null;
+  const level = number.length === 1 ? 'main' : number.length >= 4 ? 'detail' : 'sub';
+  const nature = ['debit', 'credit', 'both'].includes(b.nature) ? b.nature : (q.get(`SELECT nature FROM acc_accounts WHERE number=?`, number[0]) || { nature: 'debit' }).nature;
+  const cc = ['none', 'devices', 'project', 'any'].includes(b.cc_type) ? b.cc_type : 'none';
+  const r = q.run(`INSERT INTO acc_accounts (number,name,name_en,parent_number,level,nature,cc_type,note,sort) VALUES (?,?,?,?,?,?,?,?,?)`, number, name, str(b.name_en, 160), parent, level, nature, cc, str(b.note, 300), 999);
+  log(ctx.user, 'account_added', { entity_type: 'account', entity_id: r.lastInsertRowid, detail: `${number} ${name}` });
+  return { id: r.lastInsertRowid };
+});
+route('PATCH', '/api/acc/accounts/:id', (ctx) => {
+  if (!canPost(ctx.user)) forbid();
+  const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, int(ctx.params.id)) || notFound('Account not found.'); const b = ctx.body;
+  if (b.active !== undefined && !b.active && a.active && q.get(`SELECT l.id FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id WHERE l.account_id=? AND e.status='posted' LIMIT 1`, a.id))
+    bad(`لا يمكن إيقاف الحساب ${a.number} لأن عليه قيود مرحّلة — Account ${a.number} has posted entries and cannot be deactivated.`);
+  q.run(`UPDATE acc_accounts SET name=?, name_en=?, note=?, cc_type=?, active=? WHERE id=?`, str(b.name ?? a.name, 160) || a.name, str(b.name_en ?? a.name_en, 160), str(b.note ?? a.note, 300),
+    ['none', 'devices', 'project', 'any'].includes(b.cc_type) ? b.cc_type : a.cc_type, b.active === undefined ? a.active : (b.active ? 1 : 0), a.id);
+  return { ok: true };
+});
+
+function entryRows(where, ...params) {
+  const entries = q.all(`SELECT e.*, u.name AS created_by_name, v.name AS posted_by_name FROM acc_entries e JOIN users u ON u.id=e.created_by LEFT JOIN users v ON v.id=e.posted_by WHERE ${where} ORDER BY e.date DESC, e.id DESC LIMIT 300`, ...params);
+  const lines = entries.length ? q.all(`SELECT l.*, a.number, a.name AS account_name, c.name AS cost_center_name FROM acc_lines l JOIN acc_accounts a ON a.id=l.account_id LEFT JOIN acc_cost_centers c ON c.id=l.cost_center_id WHERE l.entry_id IN (${entries.map(() => '?').join(',')}) ORDER BY l.sort, l.id`, ...entries.map((e) => e.id)) : [];
+  for (const e of entries) { e.lines = lines.filter((l) => l.entry_id === e.id); e.total = money(e.lines.reduce((s, l) => s + l.debit, 0)); }
+  return entries;
+}
+route('GET', '/api/acc/entries', (ctx) => { requireAcc(ctx.user); const u = new URL(ctx.req.url, 'http://x'); const st = u.searchParams.get('status');
+  const wh = []; const ps = []; if (st) { wh.push('e.status=?'); ps.push(st); }
+  if (u.searchParams.get('cost_center')) { wh.push('e.id IN (SELECT entry_id FROM acc_lines WHERE cost_center_id=?)'); ps.push(int(u.searchParams.get('cost_center'))); }
+  return { entries: entryRows(wh.length ? wh.join(' AND ') : '1=1', ...ps) }; });
+
+const entryDate = (v) => { const d = str(v, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) bad('Enter the entry date.'); return d; };
+function validateLines(rawLines) {
+  const lines = (Array.isArray(rawLines) ? rawLines : []).map((l, i) => ({ account_id: int(l.account_id), debit: money(l.debit), credit: money(l.credit), cost_center_id: int(l.cost_center_id) || null, memo: str(l.memo, 200), sort: i }))
+    .filter((l) => l.account_id || l.debit || l.credit); // blank form rows are ignored; anything half-filled is checked below
+  if (lines.length < 2) bad('An entry needs at least one debit line and one credit line.');
+  let dr = 0, cr = 0;
+  for (const l of lines) {
+    if (!l.account_id) bad('Choose an account for every line that has an amount.');
+    if (l.debit < 0 || l.credit < 0) bad('Amounts cannot be negative. Put the amount on the other side instead.');
+    if (l.debit > 0 && l.credit > 0) bad('A line is either a debit or a credit, not both.');
+    if (!(l.debit > 0) && !(l.credit > 0)) bad('Every line needs a debit or a credit amount.');
+    const a = q.get(`SELECT * FROM acc_accounts WHERE id=? AND active=1`, l.account_id) || bad('One of the accounts does not exist.');
+    if (a.level !== 'detail') bad(`Account ${a.number} is a heading. Post to a detail account under it.`);
+    const c = l.cost_center_id ? (q.get(`SELECT * FROM acc_cost_centers WHERE id=? AND active=1`, l.cost_center_id) || bad('Cost center not found.')) : null;
+    if (a.cc_type !== 'none') {
+      if (!c) bad(`Account ${a.number} ${a.name} must be tied to a cost center (${a.cc_type === 'devices' ? 'the Medical Devices sector' : a.cc_type === 'project' ? 'a project' : 'sector or project'}).`);
+      if (a.cc_type === 'devices' && c.kind !== 'sector') bad(`Account ${a.number} belongs to the Medical Devices sector, not a project.`);
+      if (a.cc_type === 'project' && c.kind !== 'project') bad(`Account ${a.number} must be tied to a specific project.`);
+    }
+    dr += l.debit; cr += l.credit;
+  }
+  if (money(dr) !== money(cr)) bad(`Entry does not balance: debits ${money(dr)} vs credits ${money(cr)}.`);
+  return { lines, total: money(dr) };
+}
+route('POST', '/api/acc/entries', (ctx) => {
+  requireAcc(ctx.user); const b = ctx.body; const date = entryDate(b.date);
+  const { lines, total } = validateLines(b.lines);
+  const { r, no } = tx(() => {
+    const no = (q.get(`SELECT COALESCE(MAX(entry_no),0) m FROM acc_entries`).m) + 1;
+    const r = q.run(`INSERT INTO acc_entries (entry_no,date,memo,created_by,created_at) VALUES (?,?,?,?,?)`, no, date, str(b.memo, 300), ctx.user.id, now());
+    const st = db.prepare(`INSERT INTO acc_lines (entry_id,account_id,debit,credit,cost_center_id,memo,sort) VALUES (?,?,?,?,?,?,?)`);
+    lines.forEach((l) => st.run(r.lastInsertRowid, l.account_id, l.debit, l.credit, l.cost_center_id, l.memo, l.sort));
+    return { r, no };
+  });
+  log(ctx.user, 'entry_drafted', { entity_type: 'entry', entity_id: r.lastInsertRowid, detail: `#${no} ${str(b.memo, 300)} (${total})` });
+  notify([...oversightIds(), ...accLeadIds()], 'entry', `Journal entry #${no} awaiting verification`, `${str(b.memo, 120)} · ${total}`, `#/dept/${ctx.user.department_id || accDeptIds()[0]}/accounting`, ctx.user.id);
+  return { id: r.lastInsertRowid, entry_no: no };
+});
+route('PATCH', '/api/acc/entries/:id', (ctx) => {
+  requireAcc(ctx.user); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound('Entry not found.');
+  if (e.status !== 'draft') bad('Posted entries cannot be edited. Void it and create a new one.');
+  if (e.created_by !== ctx.user.id && !canPost(ctx.user)) forbid();
+  const b = ctx.body; const date = entryDate(b.date ?? e.date); const { lines } = validateLines(b.lines);
+  tx(() => {
+    q.run(`UPDATE acc_entries SET date=?, memo=?, return_note='', edited_by=? WHERE id=?`, date, str(b.memo ?? e.memo, 300), ctx.user.id, e.id);
+    q.run(`DELETE FROM acc_lines WHERE entry_id=?`, e.id);
+    const st = db.prepare(`INSERT INTO acc_lines (entry_id,account_id,debit,credit,cost_center_id,memo,sort) VALUES (?,?,?,?,?,?,?)`);
+    lines.forEach((l) => st.run(e.id, l.account_id, l.debit, l.credit, l.cost_center_id, l.memo, l.sort));
+  });
+  return { ok: true };
+});
+route('POST', '/api/acc/entries/:id/post', (ctx) => {
+  if (!canPost(ctx.user)) forbid('Only the accounting lead or the coordinator can post an entry.');
+  const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound('Entry not found.');
+  if (e.status !== 'draft') bad('This entry is already ' + e.status + '.');
+  if (e.created_by === ctx.user.id || e.edited_by === ctx.user.id) forbid('You cannot post an entry you wrote or edited. Another accounting lead or the coordinator must verify it.');
+  validateLines(q.all(`SELECT * FROM acc_lines WHERE entry_id=?`, e.id));
+  q.run(`UPDATE acc_entries SET status='posted', posted_by=?, posted_at=? WHERE id=?`, ctx.user.id, now(), e.id);
+  log(ctx.user, 'entry_posted', { entity_type: 'entry', entity_id: e.id, detail: `#${e.entry_no} ${e.memo}` });
+  notify([e.created_by, ...oversightIds()], 'entry', `Journal entry #${e.entry_no} posted`, `verified by ${ctx.user.name}`, '', ctx.user.id);
+  return { ok: true };
+});
+route('POST', '/api/acc/entries/:id/return', (ctx) => {
+  if (!canPost(ctx.user)) forbid(); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound();
+  if (e.status !== 'draft') bad('Only draft entries can be returned.'); const note = str(ctx.body.note, 300); if (!note) bad('Say what needs to change.');
+  q.run(`UPDATE acc_entries SET return_note=? WHERE id=?`, note, e.id);
+  notify([e.created_by], 'entry', `Journal entry #${e.entry_no} needs changes`, note, '', ctx.user.id);
+  return { ok: true };
+});
+route('POST', '/api/acc/entries/:id/void', (ctx) => {
+  if (!canPost(ctx.user)) forbid(); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound();
+  if (e.status === 'void') bad('Already void.'); const note = str(ctx.body.note, 300); if (!note) bad('Give a reason for voiding.');
+  q.run(`UPDATE acc_entries SET status='void', return_note=? WHERE id=?`, note, e.id);
+  log(ctx.user, 'entry_voided', { entity_type: 'entry', entity_id: e.id, detail: `#${e.entry_no} ${e.memo}: ${note}` });
+  return { ok: true };
+});
+route('DELETE', '/api/acc/entries/:id', (ctx) => {
+  requireAcc(ctx.user); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound();
+  if (e.status !== 'draft') bad('Only drafts can be deleted; posted entries are voided instead.');
+  if (e.created_by !== ctx.user.id && !canPost(ctx.user)) forbid();
+  q.run(`DELETE FROM acc_entries WHERE id=?`, e.id); return { ok: true };
+});
+
+// reports — posted entries only
+function balances(from, to, cc) {
+  const wh = [`e.status='posted'`]; const ps = [];
+  if (from) { wh.push('e.date>=?'); ps.push(from); } if (to) { wh.push('e.date<=?'); ps.push(to); } if (cc) { wh.push('l.cost_center_id=?'); ps.push(cc); }
+  return q.all(`SELECT a.id, a.number, a.name, a.name_en, a.level, a.nature, a.parent_number, COALESCE(x.debit,0) AS debit, COALESCE(x.credit,0) AS credit
+    FROM acc_accounts a LEFT JOIN (SELECT l.account_id, SUM(l.debit) AS debit, SUM(l.credit) AS credit FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id WHERE ${wh.join(' AND ')} GROUP BY l.account_id) x ON x.account_id=a.id
+    WHERE a.active=1 OR a.level<>'detail' OR x.account_id IS NOT NULL ORDER BY a.number`, ...ps).map((r) => ({ ...r, debit: money(r.debit), credit: money(r.credit), balance: money(r.debit - r.credit) }));
+}
+function rollup(rows) { // add children's totals into their heading accounts
+  const byNum = Object.fromEntries(rows.map((r) => [r.number, r]));
+  for (const r of rows) if (r.level === 'detail') { let p = r.parent_number; while (p && byNum[p]) { byNum[p].debit = money(byNum[p].debit + r.debit); byNum[p].credit = money(byNum[p].credit + r.credit); byNum[p].balance = money(byNum[p].debit - byNum[p].credit); p = byNum[p].parent_number; } }
+  return rows;
+}
+route('GET', '/api/acc/reports/trial-balance', (ctx) => { requireAcc(ctx.user); const u = new URL(ctx.req.url, 'http://x');
+  const rows = rollup(balances(str(u.searchParams.get('from'), 10), str(u.searchParams.get('to'), 10), int(u.searchParams.get('cost_center'))));
+  const det = rows.filter((r) => r.level === 'detail');
+  return { rows, totals: { debit: money(det.reduce((s, r) => s + r.debit, 0)), credit: money(det.reduce((s, r) => s + r.credit, 0)) } }; });
+route('GET', '/api/acc/reports/pnl', (ctx) => { requireAcc(ctx.user); const u = new URL(ctx.req.url, 'http://x');
+  const rows = rollup(balances(str(u.searchParams.get('from'), 10), str(u.searchParams.get('to'), 10), int(u.searchParams.get('cost_center'))));
+  const rev = rows.filter((r) => r.number.startsWith('4') && r.level === 'detail').map((r) => ({ ...r, amount: money(r.credit - r.debit) }));
+  const exp = rows.filter((r) => r.number.startsWith('5') && r.level === 'detail').map((r) => ({ ...r, amount: money(r.debit - r.credit) }));
+  const revenue = money(rev.reduce((s, r) => s + r.amount, 0)), expenses = money(exp.reduce((s, r) => s + r.amount, 0));
+  return { revenue: rev, expenses: exp, totals: { revenue, expenses, net: money(revenue - expenses) } }; });
+route('GET', '/api/acc/accounts/:id/ledger', (ctx) => { requireAcc(ctx.user); const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, int(ctx.params.id)) || notFound();
+  const rows = q.all(`SELECT e.entry_no, e.date, e.memo AS entry_memo, l.debit, l.credit, l.memo, c.name AS cost_center_name FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id LEFT JOIN acc_cost_centers c ON c.id=l.cost_center_id
+    WHERE l.account_id=? AND e.status='posted' ORDER BY e.date, e.id`, a.id);
+  let run = 0; for (const r of rows) { run = money(run + r.debit - r.credit); r.running = run; }
+  return { account: a, rows }; });
+route('GET', '/api/projects/:id/finance', (ctx) => {
+  const p = project(int(ctx.params.id)); if (!canAcc(ctx.user)) forbid('Accounting is not switched on for your department.');
+  const ccid = ensureProjectCostCenter(p.id); const rows = balances(null, null, ccid).filter((r) => r.level === 'detail' && (r.debit || r.credit));
+  const revenue = money(rows.filter((r) => r.number.startsWith('4')).reduce((s, r) => s + r.credit - r.debit, 0));
+  const costs = money(rows.filter((r) => r.number.startsWith('5')).reduce((s, r) => s + r.debit - r.credit, 0));
+  return { cost_center_id: ccid, rows, revenue, costs, net: money(revenue - costs), entries: entryRows('e.id IN (SELECT entry_id FROM acc_lines WHERE cost_center_id=?)', ccid) };
+});
+
+
+// ================================================================ MARKETING MODULE
+// Content pipeline tied to DentFlow projects and site levels, shot requests to Design/Site/Installation with marketing review,
+// photo + video library with streaming playback, trading devices, podcast episodes.
+db.exec(`
+CREATE TABLE IF NOT EXISTS mkt_project (project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE, permission TEXT NOT NULL DEFAULT 'pending' CHECK(permission IN ('pending','granted','declined')), note TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS mkt_devices (id INTEGER PRIMARY KEY, name TEXT NOT NULL, brand TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', in_stock INTEGER NOT NULL DEFAULT 0,
+  stock_note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'planned' CHECK(status IN ('planned','shooting','live')), notes TEXT NOT NULL DEFAULT '', created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mkt_episodes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, guest TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'idea' CHECK(status IN ('idea','scheduled','recorded','editing','published')),
+  record_date TEXT, notes TEXT NOT NULL DEFAULT '', created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mkt_shots (id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, level_id INTEGER REFERENCES levels(id) ON DELETE CASCADE,
+  title TEXT NOT NULL, stage TEXT NOT NULL DEFAULT 'other', kind TEXT NOT NULL DEFAULT 'photo' CHECK(kind IN ('photo','video')), assigned_department_id INTEGER REFERENCES departments(id),
+  required INTEGER NOT NULL DEFAULT 1, status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','submitted','approved','reshoot')), note TEXT NOT NULL DEFAULT '', review_note TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, reviewed_by INTEGER REFERENCES users(id), reviewed_at TEXT);
+CREATE TABLE IF NOT EXISTS mkt_media (id INTEGER PRIMARY KEY, kind TEXT NOT NULL CHECK(kind IN ('photo','video','audio')), line TEXT NOT NULL CHECK(line IN ('turnkey','trading','podcast')),
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL, shot_id INTEGER REFERENCES mkt_shots(id) ON DELETE SET NULL, device_id INTEGER REFERENCES mkt_devices(id) ON DELETE CASCADE,
+  episode_id INTEGER REFERENCES mkt_episodes(id) ON DELETE CASCADE, title TEXT NOT NULL DEFAULT '', original_name TEXT NOT NULL, stored_name TEXT NOT NULL, thumb_name TEXT NOT NULL DEFAULT '',
+  mime TEXT NOT NULL, size INTEGER NOT NULL, uploaded_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_mkt_shots_project ON mkt_shots(project_id);
+CREATE INDEX IF NOT EXISTS idx_mkt_media_project ON mkt_media(project_id);
+`);
+
+const mktDeptIds = () => q.all(`SELECT id FROM departments WHERE active=1 AND (','||modules||',') LIKE '%,marketing,%'`).map((r) => r.id);
+const canMkt = (u) => isOversight(u) || mktDeptIds().includes(u.department_id);
+const requireMkt = (u) => { if (!canMkt(u)) forbid('Marketing content is not switched on for your department.'); };
+const mktIds = () => mktDeptIds().flatMap(deptUserIds);
+// departments that feed the content pipeline: those with the Photo requests tool (Design, Site, Installation by default) — never Sales or Accounting
+const mktFeedSql = () => { const ids = q.all(`SELECT id FROM departments WHERE active=1 AND (','||modules||',') LIKE '%,shots,%'`).map((r) => r.id).filter((id) => !mktDeptIds().includes(id)); return ids.length ? ids.join(',') : '0'; };
+const mktProject = (u, id) => { const p = project(id); if (!isOversight(u) && !mktFeedSql().split(',').map(Number).includes(p.department_id)) notFound('Project not found.'); return p; };
+const STAGES = ['before', 'during', 'after', 'vests', 'design', 'other'];
+
+function addShot(pid, o) {
+  if (q.get(`SELECT id FROM mkt_shots WHERE project_id=? AND title=? AND COALESCE(level_id,0)=COALESCE(?,0)`, pid, o.title, o.level_id || null)) return null;
+  return q.run(`INSERT INTO mkt_shots (project_id,level_id,title,stage,kind,assigned_department_id,required,note,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    pid, o.level_id || null, o.title, o.stage || 'other', o.kind || 'photo', o.assigned || null, o.required === 0 ? 0 : 1, o.note || '', o.by || null, now()).lastInsertRowid;
+}
+function defaultPlan(deptKey) {
+  return ({
+    design: [['As-is space before design work', 'before', 'photo', 1, 'Photograph the empty/existing space before any design changes.'], ['Approved 3D render or design board', 'design', 'photo', 1, 'Export the approved visual for marketing use.']],
+    site: [['Team in MK Roots vests on site', 'vests', 'photo', 0, 'Whole crew wearing the branded vests, in action. Ask before shooting faces close-up.']],
+    installation: [['Devices installed and running', 'after', 'photo', 1, 'Each device in place, powered on, screens showing.'], ['Team in MK Roots vests installing', 'vests', 'photo', 0, 'Crew in branded vests during installation.']],
+  })[deptKey] || [];
+}
+function levelPlan(lvl) { const started = Number(lvl.progress) > 0; return [[`${lvl.name} — before`, 'before', started ? 0 : 1, started ? 'Work had already started when this plan was created — upload an earlier photo if one exists.' : 'Take this BEFORE work starts — it cannot be retaken afterwards.'], [`${lvl.name} — during`, 'during', 0, 'Work in progress: crew, tools, process.'], [`${lvl.name} — after`, 'after', 1, 'Finished result, same angle as the before shot.']]; }
+function mktOnProjectCreated(p, user, silent) {
+  const d = dept(p.department_id); if (!d || mktDeptIds().includes(d.id)) return;
+  db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
+  let n = 0; for (const [title, stage, kind, req, note] of defaultPlan(d.key)) if (addShot(p.id, { title, stage, kind, assigned: d.id, required: req, note, by: user && user.id })) n++;
+  if (silent) return;
+  notify(mktIds(), 'project', `New project for content: ${p.name}`, `${d.name}${p.doctor ? ' · ' + p.doctor : ''}${n ? ` · ${n} shot${n === 1 ? '' : 's'} requested` : ''}`, `#/mkt/${p.id}`, user && user.id);
+  if (n) notify(deptUserIds(d.id), 'shots', `Marketing needs ${n} photo${n === 1 ? '' : 's'} for ${p.name}`, 'Open the Photos tab on the project', `#/project/${p.id}/shots`, user && user.id);
+}
+function mktOnLevelAdded(lvl, p, user, silent) {
+  if (mktDeptIds().includes(p.department_id)) return; db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
+  let n = 0; for (const [title, stage, req, note] of levelPlan(lvl)) if (addShot(p.id, { level_id: lvl.id, title, stage, kind: 'photo', assigned: p.department_id, required: req, note, by: user && user.id })) n++;
+  if (silent || !n) return;
+  notify([...mktIds(), ...deptUserIds(p.department_id)], 'shots', `Level added: ${lvl.name} — ${p.name}`, 'Before, during and after photos are now requested', `#/project/${p.id}/shots`, user && user.id);
+}
+function mktOnProgress(l, p, prev, next, user) {
+  if (mktDeptIds().includes(p.department_id)) return;
+  const before = q.get(`SELECT * FROM mkt_shots WHERE level_id=? AND stage='before'`, l.id);
+  if (prev === 0 && next > 0) {
+    if (before && ['open', 'reshoot'].includes(before.status)) notify([...mktIds(), ...deptUserIds(p.department_id)], 'shots', `BEFORE photo still missing — work started on ${l.name}`, `${p.name}: upload it now, the original state is being lost`, `#/project/${p.id}/shots`, user.id);
+    else notify(mktIds(), 'shots', `Work started: ${l.name} — ${p.name}`, 'Time for the "during" shots', `#/mkt/${p.id}`, user.id);
+  }
+  if (prev < 100 && next >= 100) {
+    const after = q.get(`SELECT * FROM mkt_shots WHERE level_id=? AND stage='after'`, l.id);
+    notify([...mktIds(), ...deptUserIds(p.department_id)], 'shots', `AFTER photo due — ${l.name} is complete`, `${p.name}${after && ['open', 'reshoot'].includes(after.status) ? ': please upload it' : ''}`, `#/project/${p.id}/shots`, user.id);
+  }
+}
+function mktOnPhase(p, phase, user) {
+  if (mktDeptIds().includes(p.department_id)) return;
+  const label = phase.replace('_', ' '); notify(mktIds(), 'project', `${p.name} moved to ${label}`, dept(p.department_id).name, `#/mkt/${p.id}`, user.id);
+  if (phase === 'delivered') {
+    const md = mktDeptIds()[0];
+    if (md && addShot(p.id, { title: 'Handover walkthrough video', stage: 'after', kind: 'video', assigned: md, required: 1, note: 'Final walkthrough of the finished clinic.', by: user.id })) notify(mktIds(), 'shots', `Delivered: ${p.name}`, 'Handover walkthrough video added to your capture plan', `#/mkt/${p.id}`, user.id);
+  }
+}
+// existing projects get their capture plan once, silently (no notification flood)
+if (!getSet('mkt_backfill_v1')) {
+  for (const p of q.all(`SELECT * FROM projects WHERE archived=0`)) { mktOnProjectCreated(p, null, true); for (const l of q.all(`SELECT * FROM levels WHERE project_id=?`, p.id)) mktOnLevelAdded(l, p, null, true); }
+  putSet('mkt_backfill_v1', '1');
+}
+
+// ---- pipeline & project content page
+const shotStats = `(SELECT COUNT(*) FROM mkt_shots s WHERE s.project_id=p.id AND s.required=1) AS shots_required,
+  (SELECT COUNT(*) FROM mkt_shots s WHERE s.project_id=p.id AND s.required=1 AND s.status='approved') AS shots_done,
+  (SELECT COUNT(*) FROM mkt_shots s WHERE s.project_id=p.id AND s.status='submitted') AS to_review,
+  (SELECT COUNT(*) FROM mkt_shots s WHERE s.project_id=p.id AND s.status IN ('open','reshoot')) AS open_shots,
+  (SELECT COUNT(*) FROM mkt_shots s JOIN levels l ON l.id=s.level_id WHERE s.project_id=p.id AND s.stage='before' AND s.required=1 AND s.status IN ('open','reshoot') AND l.progress>0) AS missed_before,
+  (SELECT COUNT(*) FROM mkt_media m WHERE m.project_id=p.id AND m.kind='photo') AS photos, (SELECT COUNT(*) FROM mkt_media m WHERE m.project_id=p.id AND m.kind='video') AS videos`;
+route('GET', '/api/mkt/pipeline', (ctx) => {
+  requireMkt(ctx.user);
+  const projects = q.all(`SELECT p.id, p.name, p.doctor, p.phase, p.created_at, d.id AS department_id, d.name AS department_name, d.color AS department_color, COALESCE(m.permission,'pending') AS permission,
+    (SELECT ROUND(AVG(progress)) FROM levels WHERE project_id=p.id) AS progress, (SELECT COUNT(*) FROM levels WHERE project_id=p.id) AS levels, ${shotStats}
+    FROM projects p JOIN departments d ON d.id=p.department_id LEFT JOIN mkt_project m ON m.project_id=p.id
+    WHERE p.archived=0 AND d.active=1 AND p.department_id IN (${mktFeedSql()}) ORDER BY missed_before DESC, to_review DESC, p.created_at DESC`);
+  return { projects, totals: { projects: projects.length, to_review: projects.reduce((a, r) => a + r.to_review, 0), missed_before: projects.reduce((a, r) => a + r.missed_before, 0), permission_pending: projects.filter((r) => r.permission === 'pending').length, media_bytes: q.get(`SELECT COALESCE(SUM(size),0) n FROM mkt_media`).n } };
+});
+const mediaOut = (rows) => rows.map((m) => ({ id: m.id, uploaded_by: m.uploaded_by, kind: m.kind, title: m.title, original_name: m.original_name, size: m.size, has_thumb: !!m.thumb_name, shot_id: m.shot_id, created_at: m.created_at, uploaded_by_name: m.uploaded_by_name }));
+function shotsWithMedia(pid) {
+  const shots = q.all(`SELECT s.*, d.name AS department_name, l.name AS level_name, l.progress AS level_progress FROM mkt_shots s LEFT JOIN departments d ON d.id=s.assigned_department_id LEFT JOIN levels l ON l.id=s.level_id
+    WHERE s.project_id=? ORDER BY COALESCE(l.sort, -1), s.level_id, CASE s.stage WHEN 'before' THEN 1 WHEN 'during' THEN 2 WHEN 'after' THEN 3 ELSE 0 END, s.id`, pid);
+  const media = shots.length ? q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.shot_id IN (${shots.map(() => '?').join(',')}) ORDER BY m.created_at`, ...shots.map((x) => x.id)) : [];
+  for (const sh of shots) sh.media = mediaOut(media.filter((m) => m.shot_id === sh.id));
+  return shots;
+}
+route('GET', '/api/mkt/projects/:id', (ctx) => {
+  requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
+  return {
+    project: { id: p.id, name: p.name, doctor: p.doctor, phase: p.phase, department_id: p.department_id, department_name: deptName(p.department_id), department_color: dept(p.department_id).color },
+    permission: q.get(`SELECT permission, note FROM mkt_project WHERE project_id=?`, p.id),
+    levels: q.all(`SELECT id,name,progress,start_date,end_date,updated_at FROM levels WHERE project_id=? ORDER BY sort,id`, p.id), // read-only view of the site phases
+    deliverables: q.all(`SELECT t.name, (SELECT s.status FROM submissions s WHERE s.project_id=? AND s.template_id=t.id ORDER BY s.submitted_at DESC LIMIT 1) AS status FROM task_templates t WHERE t.department_id=? ORDER BY t.sort,t.id`, p.id, p.department_id), // names + status only
+    shots: shotsWithMedia(p.id),
+    library: mediaOut(q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.project_id=? AND m.shot_id IS NULL ORDER BY m.created_at DESC`, p.id)),
+    departments: q.all(`SELECT id,name FROM departments WHERE active=1 ORDER BY sort`),
+  };
+});
+route('GET', '/api/projects/:id/shots', (ctx) => { // the owning department's view: what marketing asked them to capture
+  const p = project(int(ctx.params.id)); if (!canMkt(ctx.user)) { assertDept(ctx.user, p.department_id); requireModule(ctx.user, p.department_id, 'shots'); }
+  return { project: { id: p.id, name: p.name, phase: p.phase }, shots: shotsWithMedia(p.id), library: mediaOut(q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.project_id=? AND m.shot_id IS NULL ORDER BY m.created_at DESC`, p.id)) };
+});
+route('GET', '/api/mkt/my-shots', (ctx) => {
+  const did = int(new URL(ctx.req.url, 'http://x').searchParams.get('department')) || ctx.user.department_id; assertDept(ctx.user, did); requireModule(ctx.user, did, 'shots');
+  return { shots: q.all(`SELECT s.*, p.name AS project_name, p.doctor, l.name AS level_name FROM mkt_shots s JOIN projects p ON p.id=s.project_id LEFT JOIN levels l ON l.id=s.level_id
+    WHERE s.assigned_department_id=? AND p.archived=0 ORDER BY CASE s.status WHEN 'reshoot' THEN 0 WHEN 'open' THEN 1 WHEN 'submitted' THEN 2 ELSE 3 END, s.created_at DESC LIMIT 300`, did) };
+});
+route('POST', '/api/mkt/projects/:id/shots', (ctx) => {
+  requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); const b = ctx.body; const title = str(b.title, 160); if (!title) bad('Name the shot.');
+  const did = int(b.assigned_department_id) || null; if (did && !activeDept(did)) bad('Choose a department.');
+  const id = addShot(p.id, { title, stage: STAGES.includes(b.stage) ? b.stage : 'other', kind: b.kind === 'video' ? 'video' : 'photo', assigned: did, required: b.required ? 1 : 0, note: str(b.note, 300), by: ctx.user.id });
+  if (!id) bad('A shot with that name already exists on this project.');
+  if (did) notify(deptUserIds(did), 'shots', `Marketing asks for: ${title}`, p.name, `#/project/${p.id}/shots`, ctx.user.id);
+  log(ctx.user, 'shot_added', { entity_type: 'shot', entity_id: id, department_id: p.department_id, project_id: p.id, detail: title });
+  return { id };
+});
+route('DELETE', '/api/mkt/shots/:id', (ctx) => { requireMkt(ctx.user); const sh = q.get(`SELECT * FROM mkt_shots WHERE id=?`, int(ctx.params.id)) || notFound(); q.run(`UPDATE mkt_media SET shot_id=NULL WHERE shot_id=?`, sh.id); q.run(`DELETE FROM mkt_shots WHERE id=?`, sh.id); return { ok: true }; });
+route('PATCH', '/api/mkt/projects/:id/permission', (ctx) => {
+  requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); const perm = ['pending', 'granted', 'declined'].includes(ctx.body.permission) ? ctx.body.permission : bad('Choose pending, granted or declined.');
+  db.prepare(`INSERT INTO mkt_project (project_id,permission,note) VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET permission=excluded.permission, note=excluded.note`).run(p.id, perm, str(ctx.body.note, 300));
+  log(ctx.user, 'permission_set', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: publishing permission ${perm}` });
+  return { ok: true };
+});
+route('POST', '/api/mkt/shots/:id/review', (ctx) => {
+  requireMkt(ctx.user); const sh = q.get(`SELECT * FROM mkt_shots WHERE id=?`, int(ctx.params.id)) || notFound(); const p = project(sh.project_id);
+  if (sh.status !== 'submitted') bad('Nothing to review on this shot.'); const dec = ctx.body.decision; const note = str(ctx.body.note, 300);
+  if (!['approve', 'reshoot'].includes(dec)) bad('Choose approve or reshoot.'); if (dec === 'reshoot' && !note) bad('Say what to fix (lighting, angle, missing area…).');
+  q.run(`UPDATE mkt_shots SET status=?, review_note=?, reviewed_by=?, reviewed_at=? WHERE id=?`, dec === 'approve' ? 'approved' : 'reshoot', note, ctx.user.id, now(), sh.id);
+  const last = q.get(`SELECT uploaded_by FROM mkt_media WHERE shot_id=? ORDER BY created_at DESC LIMIT 1`, sh.id);
+  log(ctx.user, dec === 'approve' ? 'shot_approved' : 'shot_reshoot', { entity_type: 'shot', entity_id: sh.id, department_id: p.department_id, project_id: p.id, detail: `${sh.title} — ${p.name}${note ? ': ' + note : ''}` });
+  notify([last && last.uploaded_by, ...(dec === 'reshoot' ? deptUserIds(sh.assigned_department_id) : [])], 'shots', dec === 'approve' ? `Approved: ${sh.title}` : `Reshoot needed: ${sh.title}`, `${p.name}${note ? ' — ' + note : ''}`, `#/project/${p.id}/shots`, ctx.user.id);
+  return { ok: true };
+});
+
+// ---- media: upload (streamed to disk), thumbnails, playback with Range support, download
+const IMG_EXT = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif'], VID_EXT = ['.mp4', '.mov', '.m4v', '.webm', '.mkv'], AUD_EXT = ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'];
+const mediaKindOf = (name) => { const e = path.extname(name).toLowerCase(); return IMG_EXT.includes(e) ? 'photo' : VID_EXT.includes(e) ? 'video' : AUD_EXT.includes(e) ? 'audio' : null; };
+const MEDIA_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.heic': 'image/heic', '.heif': 'image/heif', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
+function mediaAccess(u, m) {
+  if (canMkt(u) || m.uploaded_by === u.id) return true;
+  if (m.project_id) { const p = q.get(`SELECT department_id FROM projects WHERE id=?`, m.project_id); return !!p && canAccessDept(u, p.department_id); }
+  return false;
+}
+function dropMediaFiles(rows) { for (const m of rows) { fs.rm(path.join(UPLOAD_DIR, m.stored_name), () => {}); if (m.thumb_name) fs.rm(path.join(UPLOAD_DIR, m.thumb_name), () => {}); } }
+route('POST', '/api/mkt/upload', async (ctx) => {
+  const u = new URL(ctx.req.url, 'http://x'); const sp = u.searchParams; const line = ['turnkey', 'trading', 'podcast'].includes(sp.get('line')) ? sp.get('line') : bad('Unknown content line.');
+  const original = safeName(decodeURIComponent(ctx.req.headers['x-file-name'] || 'file')); const kind = mediaKindOf(original) || bad('Upload a photo, video or audio file (jpg, png, mp4, mov, webm, mp3, wav, m4a…).');
+  const ext = path.extname(original).toLowerCase(); let pid = int(sp.get('project')) || null, shot = null, did = int(sp.get('device')) || null, eid = int(sp.get('episode')) || null;
+  const declared = int(ctx.req.headers['content-length']); if (declared && declared > MAX_MEDIA) throw new HttpError(413, `This file is ${(declared / 1048576).toFixed(0)} MB; the limit is ${MAX_MEDIA_MB} MB. Export a smaller version and try again.`);
+  if (line === 'turnkey') {
+    const sid = int(sp.get('shot')); if (sid) { shot = q.get(`SELECT * FROM mkt_shots WHERE id=?`, sid) || notFound('Shot not found.'); pid = shot.project_id; }
+    const p = pid ? project(pid) : bad('Choose a project.');
+    if (!(canMkt(ctx.user) || canAccessDept(ctx.user, p.department_id) || (shot && canAccessDept(ctx.user, shot.assigned_department_id)))) forbid('This project belongs to another department.');
+    if (!canMkt(ctx.user)) requireModule(ctx.user, p.department_id, 'shots');
+    if (shot && shot.kind !== kind) bad(`This shot needs a ${shot.kind}, not a ${kind}.`); if (kind === 'audio') bad('Audio belongs to the podcast.');
+  } else { requireMkt(ctx.user); if (line === 'trading' && !q.get(`SELECT id FROM mkt_devices WHERE id=?`, did)) bad('Choose a device.'); if (line === 'podcast' && !q.get(`SELECT id FROM mkt_episodes WHERE id=?`, eid)) bad('Choose an episode.'); pid = null; if (line === 'trading') eid = null; else did = null; }
+  const stored = crypto.randomBytes(14).toString('hex') + ext; const dest = path.join(UPLOAD_DIR, stored);
+  const size = await saveUpload(ctx, dest, MAX_MEDIA, `File is larger than ${MAX_MEDIA_MB} MB.`); if (size === null) return null;
+  if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
+  const title = str(sp.get('title'), 200);
+  const r = q.run(`INSERT INTO mkt_media (kind,line,project_id,shot_id,device_id,episode_id,title,original_name,stored_name,mime,size,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    kind, line, pid, shot ? shot.id : null, did, eid, title || original, original, stored, MEDIA_MIME[ext] || 'application/octet-stream', size, ctx.user.id, now());
+  const mine = canMkt(ctx.user);
+  if (shot) {
+    q.run(`UPDATE mkt_shots SET status=?, review_note=CASE WHEN ?=1 THEN '' ELSE review_note END WHERE id=?`, mine ? 'approved' : 'submitted', mine ? 1 : 0, shot.id);
+    if (!mine) notify(mktIds(), 'shots', `${ctx.user.name} uploaded: ${shot.title}`, `${project(pid).name} · awaiting your review`, `#/mkt/${pid}`, ctx.user.id);
+  } else if (pid && !mine) notify(mktIds(), 'shots', `${ctx.user.name} added ${kind === 'video' ? 'a video' : 'a photo'} to ${project(pid).name}`, 'Extra upload — see the library', `#/mkt/${pid}`, ctx.user.id);
+  log(ctx.user, 'media_uploaded', { entity_type: 'media', entity_id: r.lastInsertRowid, department_id: pid ? project(pid).department_id : null, project_id: pid, detail: `${original}${shot ? ' → ' + shot.title : ''} (${(size / 1048576).toFixed(1)} MB)` });
+  return { id: r.lastInsertRowid, kind, size };
+}, { raw: true });
+route('POST', '/api/mkt/media/:id/thumb', async (ctx) => {
+  const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!(m.uploaded_by === ctx.user.id || canMkt(ctx.user))) forbid();
+  const buf = await readBody(ctx.req, 3 * 1024 * 1024); if (!buf.length || !(buf[0] === 0xff && buf[1] === 0xd8)) bad('Thumbnail must be a JPEG.');
+  const name = 'th-' + m.stored_name.replace(/\.[^.]+$/, '') + '.jpg'; fs.writeFileSync(path.join(UPLOAD_DIR, name), buf); q.run(`UPDATE mkt_media SET thumb_name=? WHERE id=?`, name, m.id); return { ok: true };
+}, { raw: true });
+function serveMedia(ctx, mode) {
+  const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!mediaAccess(ctx.user, m)) forbid('This belongs to another department.');
+  const isThumb = mode === 'thumb'; const file = isThumb ? m.thumb_name : m.stored_name; if (!file) notFound('No preview.');
+  const full = path.join(UPLOAD_DIR, file); if (!fs.existsSync(full)) notFound('The file is missing from disk.'); const st = fs.statSync(full);
+  if (!isThumb) {
+    const akey = `m:${ctx.user.id}:${m.id}:${mode}`, last = recentAccess.get(akey) || 0;
+    if (Date.now() - last > 60000) { recentAccess.set(akey, Date.now());
+      log(ctx.user, mode === 'download' ? 'media_downloaded' : 'media_viewed', { entity_type: 'media', entity_id: m.id, project_id: m.project_id, detail: m.title || m.original_name });
+      // previews are the marketing team's daily work, so only downloads notify the coordinator (every view is still in the activity feed)
+      if (mode === 'download') notify(overviewIds(), 'file', `${ctx.user.name} downloaded ${m.title || m.original_name}`, `Marketing ${m.kind}${m.project_id ? ' · ' + project(m.project_id).name : ''}`, '#/activity?documents=1', ctx.user.id); }
+  }
+  let start = 0, end = st.size - 1, status = 200; const rg = ctx.req.headers.range && /^bytes=(\d*)-(\d*)$/.exec(ctx.req.headers.range);
+  if (rg && !isThumb) { if (rg[1] !== '') { start = Number(rg[1]); if (rg[2] !== '') end = Math.min(Number(rg[2]), st.size - 1); } else if (rg[2] !== '') start = Math.max(0, st.size - Number(rg[2]));
+    if (start > end || start >= st.size) { ctx.res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); ctx.res.end(); return null; } status = 206; }
+  const h = { ...(isThumb ? fileHeaders('image/jpeg', 'preview.jpg', 'view') : fileHeaders(MEDIA_MIME[path.extname(m.original_name).toLowerCase()] || 'application/octet-stream', m.original_name, mode)),
+    'Content-Length': end - start + 1, 'Accept-Ranges': 'bytes', 'Cache-Control': isThumb ? 'private, max-age=86400' : 'private, no-store' };
+  if (status === 206) h['Content-Range'] = `bytes ${start}-${end}/${st.size}`; ctx.res.writeHead(status, h); streamTo(fs.createReadStream(full, { start, end }), ctx.res); return null;
+}
+route('GET', '/api/mkt/media/:id/thumb', (ctx) => serveMedia(ctx, 'thumb')); route('GET', '/api/mkt/media/:id/view', (ctx) => serveMedia(ctx, 'view')); route('GET', '/api/mkt/media/:id/download', (ctx) => serveMedia(ctx, 'download'));
+route('DELETE', '/api/mkt/media/:id', (ctx) => {
+  const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!(canMkt(ctx.user) || m.uploaded_by === ctx.user.id)) forbid();
+  q.run(`DELETE FROM mkt_media WHERE id=?`, m.id); dropMediaFiles([m]);
+  if (m.shot_id && !q.get(`SELECT id FROM mkt_media WHERE shot_id=?`, m.shot_id)) q.run(`UPDATE mkt_shots SET status='open' WHERE id=? AND status!='open'`, m.shot_id);
+  log(ctx.user, 'media_deleted', { entity_type: 'media', entity_id: m.id, project_id: m.project_id, detail: m.title || m.original_name }); return { ok: true };
+});
+
+// ---- trading devices & podcast
+const DEV_STATUS = ['planned', 'shooting', 'live'], EP_STATUS = ['idea', 'scheduled', 'recorded', 'editing', 'published'];
+route('GET', '/api/mkt/devices', (ctx) => { requireMkt(ctx.user);
+  const devices = q.all(`SELECT * FROM mkt_devices ORDER BY in_stock DESC, name`); const media = q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.device_id IS NOT NULL ORDER BY m.created_at`);
+  for (const d of devices) d.media = mediaOut(media.filter((m) => m.device_id === d.id)); return { devices }; });
+route('POST', '/api/mkt/devices', (ctx) => { requireMkt(ctx.user); const b = ctx.body; const name = str(b.name, 160); if (!name) bad('Device name is required.');
+  const r = q.run(`INSERT INTO mkt_devices (name,brand,model,category,in_stock,stock_note,status,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`, name, str(b.brand, 80), str(b.model, 80), str(b.category, 80), b.in_stock ? 1 : 0, str(b.stock_note, 120), DEV_STATUS.includes(b.status) ? b.status : 'planned', str(b.notes, 600), ctx.user.id, now());
+  log(ctx.user, 'device_added', { entity_type: 'device', entity_id: r.lastInsertRowid, detail: name }); return { id: r.lastInsertRowid }; });
+route('PATCH', '/api/mkt/devices/:id', (ctx) => { requireMkt(ctx.user); const d = q.get(`SELECT * FROM mkt_devices WHERE id=?`, int(ctx.params.id)) || notFound(); const b = ctx.body;
+  q.run(`UPDATE mkt_devices SET name=?,brand=?,model=?,category=?,in_stock=?,stock_note=?,status=?,notes=? WHERE id=?`, str(b.name ?? d.name, 160) || d.name, str(b.brand ?? d.brand, 80), str(b.model ?? d.model, 80), str(b.category ?? d.category, 80),
+    b.in_stock === undefined ? d.in_stock : (b.in_stock ? 1 : 0), str(b.stock_note ?? d.stock_note, 120), DEV_STATUS.includes(b.status) ? b.status : d.status, str(b.notes ?? d.notes, 600), d.id); return { ok: true }; });
+route('DELETE', '/api/mkt/devices/:id', (ctx) => { requireMkt(ctx.user); const d = q.get(`SELECT * FROM mkt_devices WHERE id=?`, int(ctx.params.id)) || notFound(); dropMediaFiles(q.all(`SELECT * FROM mkt_media WHERE device_id=?`, d.id)); q.run(`DELETE FROM mkt_devices WHERE id=?`, d.id); return { ok: true }; });
+route('GET', '/api/mkt/episodes', (ctx) => { requireMkt(ctx.user);
+  const eps = q.all(`SELECT * FROM mkt_episodes ORDER BY CASE status WHEN 'published' THEN 1 ELSE 0 END, COALESCE(record_date,'9999') , id DESC`); const media = q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.episode_id IS NOT NULL ORDER BY m.created_at`);
+  for (const e of eps) e.media = mediaOut(media.filter((m) => m.episode_id === e.id)); return { episodes: eps }; });
+route('POST', '/api/mkt/episodes', (ctx) => { requireMkt(ctx.user); const b = ctx.body; const title = str(b.title, 200); if (!title) bad('Episode title is required.');
+  const r = q.run(`INSERT INTO mkt_episodes (title,guest,status,record_date,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?)`, title, str(b.guest, 120), EP_STATUS.includes(b.status) ? b.status : 'idea', str(b.record_date, 10) || null, str(b.notes, 600), ctx.user.id, now());
+  log(ctx.user, 'episode_added', { entity_type: 'episode', entity_id: r.lastInsertRowid, detail: title }); return { id: r.lastInsertRowid }; });
+route('PATCH', '/api/mkt/episodes/:id', (ctx) => { requireMkt(ctx.user); const e = q.get(`SELECT * FROM mkt_episodes WHERE id=?`, int(ctx.params.id)) || notFound(); const b = ctx.body;
+  q.run(`UPDATE mkt_episodes SET title=?,guest=?,status=?,record_date=?,notes=? WHERE id=?`, str(b.title ?? e.title, 200) || e.title, str(b.guest ?? e.guest, 120), EP_STATUS.includes(b.status) ? b.status : e.status, b.record_date === undefined ? e.record_date : (str(b.record_date, 10) || null), str(b.notes ?? e.notes, 600), e.id); return { ok: true }; });
+route('DELETE', '/api/mkt/episodes/:id', (ctx) => { requireMkt(ctx.user); const e = q.get(`SELECT * FROM mkt_episodes WHERE id=?`, int(ctx.params.id)) || notFound(); dropMediaFiles(q.all(`SELECT * FROM mkt_media WHERE episode_id=?`, e.id)); q.run(`DELETE FROM mkt_episodes WHERE id=?`, e.id); return { ok: true }; });
+
+
+// ================================================================ FINANCE BOARD (animated dashboard on top of the ledger)
+addCol('acc_cost_centers', 'budget', 'REAL NOT NULL DEFAULT 0');
+const fPad = (n) => String(n).padStart(2, '0');
+const fYmd = (d) => `${d.getFullYear()}-${fPad(d.getMonth() + 1)}-${fPad(d.getDate())}`;
+const fAdd = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+function finPeriod(range, now) {
+  const t = new Date(now.getFullYear(), now.getMonth(), now.getDate()); const buckets = []; let prevFrom, prevTo;
+  if (range === '12m') {
+    for (let i = 11; i >= 0; i--) { const st = new Date(t.getFullYear(), t.getMonth() - i, 1), en = new Date(t.getFullYear(), t.getMonth() - i + 1, 0); buckets.push({ from: fYmd(st), to: fYmd(en > t ? t : en), kind: 'month' }); }
+    // same span one year earlier: from the 1st of the month 23 months back to today's date last year (29 Feb → 28 Feb)
+    prevFrom = fYmd(new Date(t.getFullYear(), t.getMonth() - 23, 1)); prevTo = fYmd(new Date(t.getFullYear() - 1, t.getMonth(), Math.min(t.getDate(), new Date(t.getFullYear() - 1, t.getMonth() + 1, 0).getDate())));
+  } else {
+    const n = range === '7d' ? 7 : range === '12w' ? 12 : 4, size = range === '7d' ? 1 : 7;
+    for (let i = 0; i < n; i++) { const en = fAdd(t, -(n - 1 - i) * size); buckets.push({ from: fYmd(fAdd(en, -(size - 1))), to: fYmd(en), kind: size === 1 ? 'day' : 'week' }); }
+    prevTo = fYmd(fAdd(t, -n * size)); prevFrom = fYmd(fAdd(t, -2 * n * size + 1));
+  }
+  return { from: buckets[0].from, to: buckets[buckets.length - 1].to, prevFrom, prevTo, buckets, today: fYmd(t) };
+}
+function finProjects() {
+  q.all(`SELECT id FROM projects WHERE archived=0`).forEach((r) => ensureProjectCostCenter(r.id));
+  const projs = q.all(`SELECT p.id, p.name, p.doctor, p.phase, p.created_at, d.name AS department_name, d.color AS department_color, c.id AS cc_id, c.budget, (SELECT ROUND(AVG(progress)) FROM levels WHERE project_id=p.id) AS progress
+    FROM projects p JOIN departments d ON d.id=p.department_id JOIN acc_cost_centers c ON c.project_id=p.id WHERE p.archived=0 AND d.active=1 ORDER BY p.created_at DESC, p.id DESC`);
+  const rows = q.all(`SELECT l.cost_center_id AS cc, a.number, SUM(l.debit) d, SUM(l.credit) c FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id JOIN acc_accounts a ON a.id=l.account_id WHERE e.status='posted' AND l.cost_center_id IS NOT NULL GROUP BY l.cost_center_id, a.number`);
+  for (const pr of projs) {
+    let revenue = 0, costs = 0, deposits = 0, receivable = 0;
+    for (const r of rows) if (r.cc === pr.cc_id) { if (r.number[0] === '4') revenue += r.c - r.d; else if (r.number[0] === '5') costs += r.d - r.c; else if (r.number === '2113') deposits += r.c - r.d; else if (r.number === '1222') receivable += r.d - r.c; }
+    Object.assign(pr, { revenue: money(revenue), costs: money(costs), net: money(revenue - costs), deposits: money(deposits), receivable: money(receivable), budget: money(pr.budget),
+      used_pct: pr.budget > 0 ? Math.round(costs / pr.budget * 100) : null, margin: revenue > 0 ? Math.round((revenue - costs) / revenue * 1000) / 10 : null });
+  }
+  return projs;
+}
+route('GET', '/api/fin/overview', (ctx) => {
+  requireAcc(ctx.user); const u = new URL(ctx.req.url, 'http://x'); const range = ['7d', '4w', '12w', '12m'].includes(u.searchParams.get('range')) ? u.searchParams.get('range') : '12w';
+  const cc = int(u.searchParams.get('cost_center')) || null; const P = finPeriod(range, new Date());
+  const wh = [`e.status='posted'`, 'e.date>=?', 'e.date<=?']; const ps = [P.prevFrom, P.to]; if (cc) { wh.push('l.cost_center_id=?'); ps.push(cc); }
+  const rows = q.all(`SELECT e.date, a.number, a.name, a.name_en, SUM(l.debit) d, SUM(l.credit) c FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id JOIN acc_accounts a ON a.id=l.account_id
+    WHERE ${wh.join(' AND ')} AND (a.number LIKE '4%' OR a.number LIKE '5%') GROUP BY e.date, a.number, a.name, a.name_en`, ...ps);
+  const sum = (from, to) => { let income = 0, expenses = 0, cogs = 0; const rev = {}, exp = {};
+    for (const r of rows) if (r.date >= from && r.date <= to) {
+      if (r.number[0] === '4') { const v = r.c - r.d; income += v; (rev[r.number] = rev[r.number] || { number: r.number, name: r.name, name_en: r.name_en, amount: 0 }).amount += v; }
+      else { const v = r.d - r.c; expenses += v; if (r.number.startsWith('51')) cogs += v; (exp[r.number] = exp[r.number] || { number: r.number, name: r.name, name_en: r.name_en, amount: 0 }).amount += v; } }
+    return { income: money(income), expenses: money(expenses), net: money(income - expenses), cogs: money(cogs), rev, exp }; };
+  const series = P.buckets.map((b) => { const t = sum(b.from, b.to); return { ...b, income: t.income, expenses: t.expenses, net: t.net }; });
+  const cur = sum(P.from, P.to), prev = sum(P.prevFrom, P.prevTo);
+  const mix = (o, total) => { const list = Object.values(o).filter((x) => x.amount > 0).sort((a, b) => b.amount - a.amount).map((x) => ({ ...x, amount: money(x.amount), pct: total > 0 ? Math.round(x.amount / total * 1000) / 10 : 0 }));
+    if (list.length <= 5) return list; const rest = list.slice(4); return [...list.slice(0, 4), { number: '', name: '', other: true, amount: money(rest.reduce((a, x) => a + x.amount, 0)), pct: Math.round(rest.reduce((a, x) => a + x.pct, 0) * 10) / 10 }]; };
+  const balAt = (op, date) => { const m = {}; for (const r of q.all(`SELECT a.number, COALESCE(SUM(l.debit),0) d, COALESCE(SUM(l.credit),0) c FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id JOIN acc_accounts a ON a.id=l.account_id WHERE e.status='posted' AND e.date${op}? GROUP BY a.number`, date)) m[r.number] = r.d - r.c; return m; };
+  const nowB = balAt('<=', P.today), startB = balAt('<', P.from); const dr = (m, ...ns) => money(ns.reduce((a, n) => a + (m[n] || 0), 0)); const cr = (m, ...ns) => money(-ns.reduce((a, n) => a + (m[n] || 0), 0));
+  const balances = { bank: dr(nowB, '1232'), cash: dr(nowB, '1231'), receivables: dr(nowB, '1221', '1222'), payables: cr(nowB, '2111', '2112'), advances: cr(nowB, '2113'), vat: cr(nowB, '2114') };
+  const heatFrom = fYmd(fAdd(new Date(P.today + 'T00:00:00'), -83)); const hc = {}; for (const r of q.all(`SELECT date, COUNT(*) n FROM acc_entries WHERE status='posted' AND date>=? GROUP BY date`, heatFrom)) hc[r.date] = r.n;
+  const heat = Array.from({ length: 84 }, (_, i) => { const d = fYmd(fAdd(new Date(heatFrom + 'T00:00:00'), i)); return { date: d, count: hc[d] || 0 }; });
+  const projects = finProjects();
+  const budgeted = projects.filter((x) => x.budget > 0).sort((a, b) => b.used_pct - a.used_pct);
+  const drafts = q.get(`SELECT COUNT(*) n FROM acc_entries WHERE status='draft' AND return_note=''`).n, returned = q.get(`SELECT COUNT(*) n FROM acc_entries WHERE status='draft' AND return_note<>''`).n;
+  const tb = q.get(`SELECT COALESCE(SUM(l.debit),0) d, COALESCE(SUM(l.credit),0) c FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id WHERE e.status='posted'`);
+  const attention = [];
+  if (returned) attention.push({ type: 'returned', n: returned, to: 'journal' }); if (drafts) attention.push({ type: 'verify', n: drafts, to: 'journal' });
+  if (money(tb.d) !== money(tb.c)) attention.push({ type: 'imbalance', to: 'trial' });
+  for (const x of budgeted) { if (x.used_pct >= 90) attention.push({ type: 'budget', name: x.name, pct: x.used_pct, id: x.id, to: 'projects' }); else if (x.progress != null && x.used_pct - x.progress >= 25) attention.push({ type: 'burn', name: x.name, used: x.used_pct, progress: x.progress, id: x.id, to: 'projects' }); }
+  for (const x of projects) if (x.costs > 0 && x.revenue === 0 && x.phase !== 'brief') attention.push({ type: 'norevenue', name: x.name, id: x.id, to: 'projects' });
+  if (balances.vat > 0) attention.push({ type: 'vat', amount: balances.vat, to: 'trial' });
+  const recent = q.all(`SELECT e.id, e.entry_no, e.date, e.memo, (SELECT SUM(debit) FROM acc_lines WHERE entry_id=e.id) AS total, (SELECT c.name FROM acc_lines l JOIN acc_cost_centers c ON c.id=l.cost_center_id WHERE l.entry_id=e.id LIMIT 1) AS cost_center FROM acc_entries e WHERE e.status='posted' ORDER BY e.date DESC, e.id DESC LIMIT 8`).map((r) => ({ ...r, total: money(r.total) }));
+  return { currency: getSet('currency', 'EGP'), range, from: P.from, to: P.to, prev: { from: P.prevFrom, to: P.prevTo }, scope: cc, series,
+    totals: { income: cur.income, expenses: cur.expenses, net: cur.net, prev_income: prev.income, prev_expenses: prev.expenses, prev_net: prev.net, margin: cur.income > 0 ? Math.round((cur.income - cur.cogs) / cur.income * 1000) / 10 : null },
+    cash: { now: money(balances.bank + balances.cash), start: money(dr(startB, '1231', '1232')) }, balances: { ...balances, as_of: P.today },
+    mix: { revenue: mix(cur.rev, cur.income), expenses: mix(cur.exp, cur.expenses) }, heat, drafts, attention, recent, budgets: budgeted.slice(0, 5), unbudgeted: projects.length - budgeted.length, projects: projects.slice(0, 8) };
+});
+route('GET', '/api/fin/projects', (ctx) => { requireAcc(ctx.user); const projects = finProjects();
+  const sec = q.get(`SELECT id FROM acc_cost_centers WHERE kind='sector'`); const rows = sec ? balances(null, null, sec.id).filter((r) => r.level === 'detail') : [];
+  return { currency: getSet('currency', 'EGP'), projects, sector: { revenue: money(rows.filter((r) => r.number[0] === '4').reduce((s, r) => s + r.credit - r.debit, 0)), costs: money(rows.filter((r) => r.number[0] === '5').reduce((s, r) => s + r.debit - r.credit, 0)) },
+    totals: { budget: money(projects.reduce((a, x) => a + x.budget, 0)), revenue: money(projects.reduce((a, x) => a + x.revenue, 0)), costs: money(projects.reduce((a, x) => a + x.costs, 0)) } }; });
+route('PATCH', '/api/fin/projects/:id/budget', (ctx) => {
+  if (!canPost(ctx.user)) forbid('Only the accounting lead or the coordinator can set budgets.'); const p = project(int(ctx.params.id)); const b = Number(ctx.body.budget);
+  if (!Number.isFinite(b) || b < 0) bad('Enter the budget as a number (0 clears it).'); const cc = ensureProjectCostCenter(p.id); q.run(`UPDATE acc_cost_centers SET budget=? WHERE id=?`, money(b), cc);
+  log(ctx.user, 'budget_set', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: budget ${money(b)}` }); return { ok: true }; });
+
+// demo data so try-demo shows a living board (only when started with --demo on an empty ledger)
+function seedDemoAccounting() {
+  const uid = (em) => (q.get(`SELECT id FROM users WHERE email=?`, em) || {}).id; const by = uid('accounting@dentflow.local') || 1, poster = uid('admin@dentflow.local') || 1;
+  const acc = Object.fromEntries(q.all(`SELECT id, number FROM acc_accounts`).map((a) => [a.number, a.id])); const sector = q.get(`SELECT id FROM acc_cost_centers WHERE kind='sector'`).id;
+  const projCC = q.all(`SELECT c.id, p.name FROM acc_cost_centers c JOIN projects p ON p.id=c.project_id WHERE c.kind='project' ORDER BY p.id`); let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const day = (ago) => fYmd(fAdd(new Date(), -ago)); const post = (ago, memo, lines, st = 'posted', note = '') => {
+    const no = (q.get(`SELECT COALESCE(MAX(entry_no),0) m FROM acc_entries`).m) + 1;
+    const r = q.run(`INSERT INTO acc_entries (entry_no,date,memo,status,created_by,created_at,posted_by,posted_at,return_note) VALUES (?,?,?,?,?,?,?,?,?)`, no, day(ago), memo, st, by, now(), st === 'posted' ? poster : null, st === 'posted' ? now() : null, note);
+    lines.forEach(([n, d, c, cc], i) => q.run(`INSERT INTO acc_lines (entry_id,account_id,debit,credit,cost_center_id,sort) VALUES (?,?,?,?,?,?)`, r.lastInsertRowid, acc[n], money(d), money(c), cc || null, i)); };
+  post(125, 'Opening capital', [['1232', 2000000, 0], ['3111', 0, 2000000]]);
+  for (let w = 17; w >= 0; w--) {
+    const A = Math.round((120000 + rnd() * 420000) / 100) * 100, vat = money(A * 0.14), cg = money(A * (0.6 + rnd() * 0.08));
+    post(w * 7 + 5, `Device sale — clinic order W${18 - w}`, [['1221', A + vat, 0, sector], ['4111', 0, A, sector], ['2114', 0, vat]]);
+    post(w * 7 + 5, 'Cost of devices sold', [['5111', cg, 0, sector], ['1211', 0, cg, sector]]);
+    if (w < 17) { const B = Math.round(A * 0.9 / 100) * 100; post(w * 7 + 1, 'Customer collection', [['1232', B, 0], ['1221', 0, B, sector]]); }
+    if (w % 3 === 0) { const M = Math.round((20000 + rnd() * 60000) / 100) * 100; post(w * 7 + 3, 'Maintenance contract billing', [['1232', M, 0], ['4113', 0, M, sector]]); }
+    post(w * 7 + 2, 'Transport and installation logistics', [['5214', Math.round((12000 + rnd() * 20000) / 100) * 100, 0], ['1232', 0, Math.round((12000 + rnd() * 20000) / 100) * 100]].map((l, i, a) => i ? [l[0], 0, a[0][1]] : l));
+    if (w % 2 === 0) { const K = Math.round((15000 + rnd() * 35000) / 100) * 100; post(w * 7 + 4, 'Marketing campaign and social media', [['5213', K, 0], ['1232', 0, K]]); }
+    if (w % 4 === 0) { post(w * 7 + 6, 'Monthly salaries', [['5211', 215000, 0], ['1232', 0, 215000]]); post(w * 7 + 6, 'Showroom and warehouse rent', [['5212', 68000, 0], ['1232', 0, 68000]]); }
+  }
+  projCC.forEach((pc, i) => { const budget = [1200000, 640000, 900000, 520000, 780000][i % 5]; q.run(`UPDATE acc_cost_centers SET budget=? WHERE id=?`, budget, pc.id);
+    const target = budget * [0.86, 0.5, 0.35, 0.2, 0.62][i % 5]; const inv = Math.round(budget * [1.1, 0.7, 0.55, 0.3, 0.9][i % 5] / 100) * 100, dep = Math.round(inv * 0.35 / 100) * 100, vat = money(inv * 0.14);
+    post(100 - i * 6, `Deposit — ${pc.name}`, [['1232', dep, 0], ['2113', 0, dep, pc.id]]);
+    for (let k = 0; k < 4; k++) { const c = Math.round(target / 4 / 100) * 100; post(85 - i * 5 - k * 14, `Materials and labour — ${pc.name}`, [['5112', c, 0, pc.id], ['2111', 0, c]]); if (k % 2) post(80 - i * 5 - k * 14, 'Supplier payment', [['2111', c, 0], ['1232', 0, c]]); }
+    if (i !== 3) post(30 - i * 3, `Tax invoice — ${pc.name}`, [['1222', inv - dep + vat, 0, pc.id], ['2113', dep, 0, pc.id], ['4112', 0, inv, pc.id], ['2114', 0, vat]]); });
+  post(1, 'Site survey vendor invoice (awaiting)', [['5112', 18500, 0, (projCC[0] || {}).id], ['2111', 0, 18500]], 'draft'); post(0, 'Trade show booth deposit', [['5213', 42000, 0], ['1232', 0, 42000]], 'draft');
+  post(2, 'Fuel and delivery van repairs', [['5214', 9800, 0], ['1231', 0, 9800]], 'draft', 'Please split fuel and repairs into two lines');
+}
+if (DEMO && !q.get(`SELECT id FROM acc_entries LIMIT 1`) && q.get(`SELECT id FROM projects LIMIT 1`)) seedDemoAccounting();
+
+// ---------------------------------------------------------------- server
+function serveStatic(req, res) {
+  let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  if (p === '/' || !path.extname(p)) p = '/index.html';
+  const full = path.normalize(path.join(PUBLIC_DIR, p));
+  if ((full !== PUBLIC_DIR && !full.startsWith(PUBLIC_DIR + path.sep)) || !fs.existsSync(full)) return send(res, 404, 'Not found');
+  const ext = path.extname(full);
+  // App code is always re-checked so updates show immediately; only images/fonts are cached.
+  const cache = (p === '/index.html' || ext === '.css' || ext === '.js') ? 'no-cache' : 'max-age=86400';
+  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
+  streamTo(fs.createReadStream(full), res);
+}
+// while a temporary password is in use, only these work (plus public routes such as sign-in and branding)
+const PW_CHANGE_OK = ['GET /api/me', 'POST /api/me/password', 'POST /api/logout'];
+const server = http.createServer(async (req, res) => {
+  try {
+    const url = new URL(req.url, 'http://x');
+    if (!url.pathname.startsWith('/api/')) return serveStatic(req, res);
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin) { // CSRF: a write from another site's page is refused
+      let oh = ''; try { oh = new URL(req.headers.origin).host.toLowerCase(); } catch { /* "null" or garbage */ }
+      const host = String((TRUST_PROXY && String(req.headers['x-forwarded-host'] || '').split(',')[0].trim()) || req.headers.host || '').toLowerCase();
+      if (!oh || oh !== host) return send(res, 403, { error: 'This request came from another website and was blocked.' });
+    }
+    const r = routes.find((rt) => rt.method === req.method && rt.re.test(url.pathname));
+    if (!r) return send(res, 404, { error: 'Unknown endpoint.' });
+    const params = url.pathname.match(r.re).groups || {};
+    const user = currentUser(req);
+    if (!r.opts.public && !user) return send(res, 401, { error: 'Please sign in.' });
+    if (user && user.must_change_password && !r.opts.public && !PW_CHANGE_OK.includes(`${req.method} ${url.pathname}`)) return send(res, 403, { error: 'Choose a new password first.' });
+    const body = r.opts.raw ? null : (req.method === 'GET' ? {} : await readJson(req));
+    const out = await r.handler({ req, res, params, user, body });
+    if (out !== null) send(res, 200, out);
+  } catch (e) {
+    if (res.headersSent) { if (!(e instanceof HttpError)) console.error(e); return res.destroy(); }
+    if (e instanceof HttpError) return send(res, e.status, { error: e.message });
+    console.error(e);
+    send(res, 500, { error: 'Something went wrong on the server.' });
+  }
+});
+setInterval(() => { try { q.run(`DELETE FROM sessions WHERE expires_at < ?`, now()); } catch (e) { console.error('  Session cleanup failed:', e.message); } }, 3600e3).unref();
+// one bad request must never take the server down for everyone: log and keep running (installed after start-up, so a broken start still exits)
+process.on('uncaughtException', (e) => console.error('  Unexpected error (DentFlow keeps running):', e));
+process.on('unhandledRejection', (e) => console.error('  Unexpected error (DentFlow keeps running):', e));
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE') console.error(`\n  Port ${PORT} is already in use. DentFlow may already be running, or another program uses this port.\n  Close it, or start with a different port, e.g.  PORT=8090 node server.js\n`);
+  else console.error(e);
+  process.exit(1);
+});
+server.requestTimeout = 45 * 60 * 1000; // large videos over mobile data need far longer than Node's 5-minute default
+server.headersTimeout = 60 * 1000;
+server.listen(PORT, HOST, () => {
+  const nets = require('os').networkInterfaces();
+  const lan = Object.values(nets).flat().find((n) => n && n.family === 'IPv4' && !n.internal);
+  console.log(`  DentFlow is running.`);
+  console.log(`  On this computer:  http://localhost:${PORT}`);
+  if (lan) console.log(`  On your network:   http://${lan.address}:${PORT}   (share this with your team)`);
+  console.log(`  Data folder:       ${DATA_DIR}   (back this folder up)\n`);
+});

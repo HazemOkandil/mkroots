@@ -1,0 +1,15 @@
+HOW TO UPDATE DENTFLOW TO A NEW VERSION
+=======================================
+1. Close the black DentFlow window first (DentFlow stops for everyone for a minute;
+   do it when nobody is working).
+2. Extract the new dentflow.zip somewhere else (for example your Downloads folder).
+   You get a folder called "dentflow" with server.js, start.bat, a "public" folder, etc.
+3. Open that new folder, press Ctrl+A to select everything, Ctrl+C to copy.
+4. Open your installed DentFlow folder (for example C:\DentFlow), press Ctrl+V,
+   and choose "Replace the files in the destination" when Windows asks.
+   Your "data" folder is not in the zip, so it is never touched.
+5. Double-click start.bat.
+6. In the browser, press Ctrl+F5 once to reload.
+
+Do NOT extract the zip *into* the installed folder - that creates dentflow\dentflow and nothing changes.
+Cloud server? See server-setup\README.txt, "Updating DentFlow on the server".

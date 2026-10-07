@@ -1,0 +1,13 @@
+{
+ "ids": {
+  "long": 15,
+  "arabic": 16,
+  "emoji": 17,
+  "html": 18,
+  "sqlish": 19,
+  "nul": 20,
+  "obj": 21
+ },
+ "qd": 8,
+ "qdp": 23
+}
