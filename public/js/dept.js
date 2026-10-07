@@ -3,7 +3,7 @@ import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, af
 import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, ROLE } from './format.js';
 import { reqRow, escRow, projectOptions } from './requests.js';
 import { accountingView } from './accounting.js';
-import { marketingView, shotsTabView } from './marketing.js';
+import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
 import { dropzone, withFile } from './upload.js';
 
 export const goAttrs = (to, label) => `data-act="go" data-to="${esc(to)}" tabindex="0" role="link" aria-label="${esc(label)}"`; // clickable cards/rows: focusable, Enter/Space open them

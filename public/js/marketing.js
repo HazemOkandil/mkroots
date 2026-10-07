@@ -1,7 +1,7 @@
 /* DentFlow marketing: the content pipeline, the marketing project page, the media library, trading devices, the podcast and photo requests. */
 import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, canMktUI } from './core.js';
 import { esc, ago, fmtDate, fmtSize } from './format.js';
-import { goAttrs, projSearch } from './dept.js';
+import { goAttrs, projSearch } from './dept.js'; // import cycle with dept.js, accepted: neither module uses the other's exports at load time
 import { pickFiles, makeThumb, xhrUpload, upShow, upHide } from './upload.js';
 
 const regMedia = (list) => { S.media = S.media || {}; (list || []).forEach((m) => { S.media[m.id] = m; }); };
