@@ -23,7 +23,7 @@ export class Client {
 
   async req(method, path, body, opts = {}) {
     const headers = { ...(opts.headers || {}) };
-    if (this.cookie) headers.cookie = this.cookie;
+    if (this.cookie && headers.cookie === undefined) headers.cookie = this.cookie; // a cookie header given in opts is sent exactly as written
     let payload;
     if (opts.raw !== undefined) payload = opts.raw;
     else if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }

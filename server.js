@@ -22,6 +22,8 @@ const MAX_MEDIA_MB = Math.max(50, Number(process.env.MAX_MEDIA_MB || 1024));
 const MAX_MEDIA = MAX_MEDIA_MB * 1024 * 1024; // marketing photos, videos, audio
 const SESSION_DAYS = 14;
 const DEMO = process.argv.includes('--demo');
+// The session cookie's name. Live keeps `dfsession`; a --demo instance has its own name so it cannot sign the owner out of live in the same browser.
+const COOKIE = process.env.SESSION_COOKIE || (process.env.COOKIE_SECURE === '1' ? '__Host-dfsession' : (DEMO ? 'dfsession_demo' : 'dfsession'));
 const TEST_COPY = process.env.DENTFLOW_TEST === '1'; // a test copy of the real data: no email goes out and no backup runs (see the messages below)
 const TEST_COPY_NO_EMAIL = 'Email is switched off on a test copy.';
 const TEST_COPY_NO_BACKUP = 'Backups are switched off on a test copy.';
@@ -179,7 +181,14 @@ class HttpError extends Error { constructor(status, message) { super(message); t
 const bad = (m) => { throw new HttpError(400, m); };
 const forbid = (m = 'You do not have access to this.') => { throw new HttpError(403, m); };
 const notFound = (m = 'Not found.') => { throw new HttpError(404, m); };
-const str = (v, max = 4000) => (v == null ? '' : String(v)).trim().slice(0, max);
+const str = (v, max = 4000) => (v == null || typeof v === 'object' ? '' : String(v)).trim().slice(0, max); // objects and arrays are not text (they would become "[object Object]")
+const safeDecode = (s) => { try { return decodeURIComponent(s); } catch { return s; } };
+// The file name an upload announces in its x-file-name header (percent-encoded by the app). A garbled escape is refused up front.
+function uploadName(req, fallback) {
+  const raw = String(req.headers['x-file-name'] || fallback);
+  let name; try { name = decodeURIComponent(raw); } catch { bad('The file name is not valid. Rename the file and try again.'); }
+  return safeName(name);
+}
 const int = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.trunc(n) : null; };
 const clampUrgency = (v) => Math.min(5, Math.max(1, int(v) || 2));
 const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
@@ -389,15 +398,18 @@ function readBody(req, limit = 2 * 1024 * 1024) {
 async function readJson(req) {
   const raw = await readBody(req);
   if (!raw.length) return {};
-  try { return JSON.parse(raw.toString('utf8')); } catch { bad('Invalid JSON body.'); }
+  let v; try { v = JSON.parse(raw.toString('utf8')); } catch { bad('Invalid JSON body.'); }
+  if (v === null || typeof v !== 'object' || Array.isArray(v)) bad('Request body must be a JSON object.');
+  return v;
 }
+// Only DentFlow's own cookie is ever looked at. A cookie that cannot be decoded (any app's) keeps its raw text instead of failing the request.
 function cookies(req) {
   const out = {};
-  (req.headers.cookie || '').split(';').forEach((p) => { const i = p.indexOf('='); if (i > 0) out[p.slice(0, i).trim()] = decodeURIComponent(p.slice(i + 1).trim()); });
+  (req.headers.cookie || '').split(';').forEach((p) => { const i = p.indexOf('='); if (i > 0 && p.slice(0, i).trim() === COOKIE) out[COOKIE] = safeDecode(p.slice(i + 1).trim()); });
   return out;
 }
 function currentUser(req) {
-  const token = cookies(req).dfsession;
+  const token = cookies(req)[COOKIE];
   if (!token) return null;
   const s = q.get(`SELECT * FROM sessions WHERE token=?`, token);
   if (!s) return null;
@@ -410,8 +422,8 @@ function setSession(req, res, userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const exp = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
   q.run(`INSERT INTO sessions (token,user_id,expires_at,created_at,ip,device,last_seen) VALUES (?,?,?,?,?,?,?)`, token, userId, exp, now(), clientIp(req), deviceOf(req.headers['user-agent']), now());
-  const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `dfsession=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`);
+  const secure = process.env.COOKIE_SECURE === '1' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''; // a __Host- cookie is only accepted by browsers when it is Secure
+  res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`);
 }
 function safeName(name) { return String(name || 'file').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 180) || 'file'; }
 // Stream a raw upload to disk. Abort/error: the partial file is removed. Over the limit: the 413 is sent first, then the
@@ -453,7 +465,7 @@ route('PATCH', '/api/branding', (ctx) => {
 });
 route('POST', '/api/branding/:kind', async (ctx) => {
   requireAdmin(ctx.user); const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound();
-  const original = safeName(decodeURIComponent(ctx.req.headers['x-file-name'] || 'image.png'));
+  const original = uploadName(ctx.req, 'image.png');
   const ext = path.extname(original).toLowerCase(); if (!['.png', '.jpg', '.jpeg', '.svg', '.webp'].includes(ext)) bad('Use a PNG, JPG, SVG or WEBP image.');
   const name = k + '-' + Date.now() + ext; const dest = path.join(BRAND_DIR, name);
   const size = await saveUpload(ctx, dest, 8e6, 'Image must be under 8 MB.'); if (size === null) return null;
@@ -483,13 +495,13 @@ route('POST', '/api/login', async (ctx) => {
 }, { public: true });
 
 route('POST', '/api/logout', (ctx) => {
-  const token = cookies(ctx.req).dfsession;
+  const token = cookies(ctx.req)[COOKIE];
   if (token) {
     const s = q.get(`SELECT s.user_id, u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE token=?`, token);
     if (s) q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, s.user_id, s.email, 'logout', clientIp(ctx.req), deviceOf(ctx.req.headers['user-agent']), now());
     q.run(`DELETE FROM sessions WHERE token=?`, token);
   }
-  ctx.res.setHeader('Set-Cookie', 'dfsession=; HttpOnly; Path=/; Max-Age=0');
+  ctx.res.setHeader('Set-Cookie', COOKIE + '=; HttpOnly; Path=/; Max-Age=0');
   return { ok: true };
 }, { public: true });
 
@@ -778,7 +790,7 @@ route('POST', '/api/upload', async (ctx) => {
     requireModule(ctx.user, did, 'papers');
   }
   else { did = pid ? project(pid).department_id : ctx.user.department_id; if (did != null) assertDept(ctx.user, did); }
-  const original = safeName(decodeURIComponent(ctx.req.headers['x-file-name'] || 'file'));
+  const original = uploadName(ctx.req, 'file');
   const mime = mimeOf(original); // never trust the browser's Content-Type
   const stored = crypto.randomBytes(12).toString('hex') + path.extname(original).toLowerCase().slice(0, 12);
   const dest = path.join(UPLOAD_DIR, stored);
@@ -898,7 +910,8 @@ route('GET', '/api/notifications', (ctx) => ({
 }));
 route('POST', '/api/notifications/read', (ctx) => {
   if (ctx.body.all) q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, ctx.user.id);
-  else for (const id of (ctx.body.ids || [])) q.run(`UPDATE notifications SET read=1 WHERE user_id=? AND id=?`, ctx.user.id, int(id));
+  else if (Array.isArray(ctx.body.ids)) for (const id of ctx.body.ids) q.run(`UPDATE notifications SET read=1 WHERE user_id=? AND id=?`, ctx.user.id, int(id));
+  else if (ctx.body.ids !== undefined) bad('ids must be a list.');
   return { ok: true };
 });
 function activityRows(where, limit, ...params) {
@@ -1290,7 +1303,7 @@ route('GET', '/api/acc/entries', (ctx) => { requireAcc(ctx.user); const u = new 
 
 const entryDate = (v) => { const d = str(v, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) bad('Enter the entry date.'); return d; };
 function validateLines(rawLines) {
-  const lines = (Array.isArray(rawLines) ? rawLines : []).map((l, i) => ({ account_id: int(l.account_id), debit: money(l.debit), credit: money(l.credit), cost_center_id: int(l.cost_center_id) || null, memo: str(l.memo, 200), sort: i }))
+  const lines = (Array.isArray(rawLines) ? rawLines : []).filter((l) => l && typeof l === 'object').map((l, i) => ({ account_id: int(l.account_id), debit: money(l.debit), credit: money(l.credit), cost_center_id: int(l.cost_center_id) || null, memo: str(l.memo, 200), sort: i }))
     .filter((l) => l.account_id || l.debit || l.credit); // blank form rows are ignored; anything half-filled is checked below
   if (lines.length < 2) bad('An entry needs at least one debit line and one credit line.');
   let dr = 0, cr = 0;
@@ -1575,7 +1588,7 @@ function mediaAccess(u, m) {
 function dropMediaFiles(rows) { for (const m of rows) { fs.rm(path.join(UPLOAD_DIR, m.stored_name), () => {}); if (m.thumb_name) fs.rm(path.join(UPLOAD_DIR, m.thumb_name), () => {}); } }
 route('POST', '/api/mkt/upload', async (ctx) => {
   const u = new URL(ctx.req.url, 'http://x'); const sp = u.searchParams; const line = ['turnkey', 'trading', 'podcast'].includes(sp.get('line')) ? sp.get('line') : bad('Unknown content line.');
-  const original = safeName(decodeURIComponent(ctx.req.headers['x-file-name'] || 'file')); const kind = mediaKindOf(original) || bad('Upload a photo, video or audio file (jpg, png, mp4, mov, webm, mp3, wav, m4a…).');
+  const original = uploadName(ctx.req, 'file'); const kind = mediaKindOf(original) || bad('Upload a photo, video or audio file (jpg, png, mp4, mov, webm, mp3, wav, m4a…).');
   const ext = path.extname(original).toLowerCase(); let pid = int(sp.get('project')) || null, shot = null, did = int(sp.get('device')) || null, eid = int(sp.get('episode')) || null;
   const declared = int(ctx.req.headers['content-length']); if (declared && declared > MAX_MEDIA) throw new HttpError(413, `This file is ${(declared / 1048576).toFixed(0)} MB; the limit is ${MAX_MEDIA_MB} MB. Export a smaller version and try again.`);
   if (line === 'turnkey') {
@@ -1761,7 +1774,7 @@ if (DEMO && !q.get(`SELECT id FROM acc_entries LIMIT 1`) && q.get(`SELECT id FRO
 
 // ---------------------------------------------------------------- server
 function serveStatic(req, res) {
-  let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+  let p; try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { return send(res, 400, 'Bad request'); }
   if (p === '/' || !path.extname(p)) p = '/index.html';
   const full = path.normalize(path.join(PUBLIC_DIR, p));
   if ((full !== PUBLIC_DIR && !full.startsWith(PUBLIC_DIR + path.sep)) || !fs.existsSync(full)) return send(res, 404, 'Not found');
@@ -1788,6 +1801,8 @@ const server = http.createServer(async (req, res) => {
     const user = currentUser(req);
     if (!r.opts.public && !user) return send(res, 401, { error: 'Please sign in.' });
     if (user && user.must_change_password && !r.opts.public && !PW_CHANGE_OK.includes(`${req.method} ${url.pathname}`)) return send(res, 403, { error: 'Choose a new password first.' });
+    // ids in a route are whole positive numbers (1.5, 1e2, -1, 01 are no such record); checked after sign-in so strangers still get 401
+    for (const k of ['id', 'sid']) if (k in params && !/^[1-9]\d{0,14}$/.test(params[k])) return send(res, 404, { error: 'Not found.' });
     const body = r.opts.raw ? null : (req.method === 'GET' ? {} : await readJson(req));
     const out = await r.handler({ req, res, params, user, body });
     if (out !== null) send(res, 200, out);

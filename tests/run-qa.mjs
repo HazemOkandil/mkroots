@@ -58,14 +58,14 @@ const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8').replace(/^﻿/, ''
 async function main() {
   const opts = parseArgs(process.argv.slice(2));
   const baseline = opts.expect ? readJson(opts.expect) : null;
-  const cookie = process.env.SESSION_COOKIE || '';
+  const cookie = process.env.SESSION_COOKIE || 'dfsession_qa'; // the QA scripts and the server must agree on the cookie name
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-qa-'));
   for (const f of fs.readdirSync(QA_SRC)) if (f.endsWith('.mjs')) fs.copyFileSync(path.join(QA_SRC, f), path.join(workDir, f));
   fs.cpSync(path.join(QA_SRC, 'verify'), path.join(workDir, 'verify'), { recursive: true });
 
-  const demo = await startDemo({ port: opts.port, env: cookie ? { SESSION_COOKIE: cookie } : {} });
+  const demo = await startDemo({ port: opts.port, env: { SESSION_COOKIE: cookie } });
   const scriptEnv = { ...process.env, QA_BASE: demo.base };
-  if (cookie) scriptEnv.SESSION_COOKIE = cookie; else delete scriptEnv.SESSION_COOKIE;
+  scriptEnv.SESSION_COOKIE = cookie;
 
   const scripts = listScripts(workDir);
   const fails = new Map(); // label -> { script, detail }
