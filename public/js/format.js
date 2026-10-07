@@ -1,0 +1,41 @@
+/* DentFlow: pure helpers (text, dates, money, labels). No DOM here, so every one of them can be tested in Node. */
+
+export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+export const safeHref = (u) => (/^(#|\/(?!\/))/.test(String(u || '')) ? esc(u) : '#'); // in-app links only (no javascript:, no other sites)
+export const cssUrl = (u) => esc(String(u || '').replace(/["'()\\\s<>]/g, encodeURIComponent)); // safe inside style="…url('…')"
+export const sigSrc = (s) => (/^data:image\/(png|jpeg|webp|svg\+xml)[;,]/.test(String(s || '')) ? esc(s) : ''); // signatures are image data URLs (drawn PNGs; SVG in demo data); anything else is dropped
+export const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const fmtDate = (iso) => (iso ? new Date(iso.length === 10 ? iso + 'T00:00:00' : iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+// Accounting dates: DD/MM/YYYY with Western digits, isolated so the slashes keep their order inside Arabic text (U10). accDate(iso) -> html string; ''/null/not a date -> ''.
+export const accDate = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? '')); return m ? `<bdi dir="ltr">${m[3]}/${m[2]}/${m[1]}</bdi>` : ''; };
+// stripBidi(s) -> s without the left-to-right and right-to-left marks (U+200E, U+200F). Arabic day/month dates carry an RLM that scrambles 22/7 inside the left-to-right axis (U6).
+export const stripBidi = (s) => String(s ?? '').replace(/[\u200E\u200F]/g, '');
+// Accounting messages from the server are "<Arabic> — <English>". pickLang(msg, ar) -> the part for the screen: split on the FIRST " — " that has Arabic letters on its left
+// (the English part, or a name inside it, may contain more separators). A message with no such separator is returned whole.
+export const pickLang = (msg, ar) => { const s = String(msg ?? ''); for (let i = s.indexOf(' — '); i !== -1; i = s.indexOf(' — ', i + 3)) { if (/[؀-ۿ]/.test(s.slice(0, i))) return ar ? s.slice(0, i) : s.slice(i + 3); } return s; };
+export const ago = (iso) => { const s = (Date.now() - new Date(iso)) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago'; if (s < 86400) return Math.floor(s / 3600) + ' h ago'; if (s < 7 * 86400) return Math.floor(s / 86400) + ' d ago'; return fmtDate(iso); };
+export const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
+export const ext = (name) => ((name || '').split('.').pop() || 'file').slice(0, 4).toUpperCase();
+export const fmtMoney = (n) => (Number(n) || 0).toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+export const PHASES = [['brief', 'Brief'], ['in_progress', 'In progress'], ['review', 'Review'], ['delivered', 'Delivered']];
+export const phaseLabel = (p) => (PHASES.find((x) => x[0] === p) || [])[1] || p;
+export const URGENCY = ['', 'Low', 'Moderate', 'High', 'Urgent', 'Critical'];
+export const urgencyMeter = (u) => `<span class="urgency" data-u="${u}" title="${URGENCY[u]}"><i></i><i></i><i></i><i></i><i></i></span>`;
+export const ROLE = { admin: 'Coordinator', ceo: 'CEO', lead: 'Department lead', member: 'Member' };
+export const STATUS = { open: 'Open', accepted: 'Accepted', done: 'Done', declined: 'Declined', resolved: 'Resolved', submitted: 'Awaiting verification', verified: 'Verified', returned: 'Returned' };
+export const ACTION = {
+  login: 'signed in', project_created: 'created project', project_edited: 'edited project', project_archived: 'archived project', project_restored: 'restored project',
+  phase_changed: 'changed phase', project_signed: 'signed onto project', project_unsigned: 'removed signature from', submission_added: 'submitted', submission_verified: 'verified',
+  submission_returned: 'returned', submission_deleted: 'removed submission', level_added: 'added level', progress_updated: 'updated progress', timeline_changed: 'changed timeline',
+  level_deleted: 'removed level', paper_uploaded: 'uploaded paper', document_uploaded: 'uploaded document', document_viewed: 'opened file', document_downloaded: 'downloaded file',
+  file_deleted: 'deleted file', request_sent: 'sent request', request_accepted: 'accepted request', request_done: 'completed request', request_declined: 'declined request', request_open: 'reopened request',
+  problem_reported: 'reported problem', problem_resolved: 'resolved problem', problem_reopened: 'reopened problem', user_created: 'added person', user_updated: 'updated person', login_emailed: 'emailed a new password', login_reset: 'made a new password',
+  task_defined: 'defined submission task', task_removed: 'removed submission task', log_added: 'logged', media_uploaded: 'uploaded media', media_viewed: 'opened media', media_downloaded: 'downloaded media', media_deleted: 'deleted media', shot_added: 'requested a shot', shot_approved: 'approved a shot', shot_reshoot: 'asked for a reshoot', permission_set: 'set publishing permission', device_added: 'added a device', episode_added: 'added an episode', entry_drafted: 'drafted journal entry', entry_posted: 'posted journal entry', entry_voided: 'voided journal entry', account_added: 'added account', department_updated: 'changed department', department_removed: 'removed department', settings_changed: 'changed settings',
+};
+// One meaning of "verified" everywhere (U4). With checklist items: "N of M checklist items verified · K waiting for verification · X extra verified" (zero parts hidden).
+// Without them: "N verified submissions" (or "1 verified submission"), plus the waiting part.
+export function progressLine({ templates = 0, verifiedTemplates = 0, waiting = 0, extraVerified = 0, verifiedSubmissions = 0 } = {}) {
+  const wait = waiting > 0 ? ` · ${waiting} waiting for verification` : '';
+  if (templates > 0) return `${verifiedTemplates} of ${templates} checklist items verified${wait}${extraVerified > 0 ? ` · ${extraVerified} extra verified` : ''}`;
+  return `${verifiedSubmissions} verified submission${verifiedSubmissions === 1 ? '' : 's'}${wait}`;
+}

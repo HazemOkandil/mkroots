@@ -1,0 +1,186 @@
+/* DentFlow core: shared state, the server API, routing, the registries every area fills in, modal/toast/drawer helpers,
+   the global delegated event wiring and boot(). core.js never imports an area module: areas register into
+   VIEWS (pages), ACT (data-act buttons), FORM (data-form submits), UI (shell and drawer builders) and HOOKS. */
+import { esc, pickLang } from './format.js';
+
+export const APP_VERSION = '1.2.0';
+
+// ---------------------------------------------------------------- registries
+export const VIEWS = {}; // VIEWS[name] = async (a, b) => ({ title, html, actions?, after?, fullPage?, eyebrow?, sub?, topClass? })
+export const ACT = {}; // ACT[name] = (el, ev) => …   for [data-act=name]
+export const FORM = {}; // FORM[name] = async (form, data) => …   for form[data-form=name]
+export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), passwordView() (shell.js); openProject(id, tab, silent), initSigPads(root) (projects.js)
+export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js)
+
+// ---------------------------------------------------------------- utilities
+export const $ = (s, r = document) => r.querySelector(s);
+export const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const TOOTH = `<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M20 10 C 12 10, 8 18, 9 27 C 10 36, 16 40, 17 50 C 17.5 56, 22 58, 24 52 L 27 40 C 28 36, 36 36, 37 40 L 40 52 C 42 58, 46.5 56, 47 50 C 48 40, 54 36, 55 27 C 56 18, 52 10, 44 10 C 38 10, 36 13, 32 13 C 28 13, 26 10, 20 10 Z"/></svg>`;
+export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="serif">${title}</div>${sub ? `<div>${sub}</div>` : ''}</div>`;
+
+// ---------------------------------------------------------------- state
+// Shared mutable state lives here and only here (modules never reassign an imported binding).
+export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '', photo: '' }, me: null, depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
+export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
+export const seesOv = () => !!S.me && !!S.me.sees_overview;
+export const isAdmin = () => !!S.me && S.me.role === 'admin';
+export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team signs on to each one'], tasks: ['Submissions', 'The verified checklist inside each project'], levels: ['Levels & timelines', 'Progress % per stage, with dates you set'],
+  papers: ['Papers', 'Upload PDFs, photos and site papers'], requests: ['Requests', 'Ask other departments for things, with urgency'], problems: ['Problems', 'Report and escalate blockers'],
+  log: ['Calls & visits', 'Log phone calls, visits and papers received'], documents: ['Documents', 'Vendor lists and files you share'], team: ['Team', 'Who is in the department'],
+  accounting: ['Accounting', 'Chart of accounts, journal entries with verification, trial balance and P&L per project'],
+  marketing: ['Content', 'Project pipeline, capture plans with review, photo and video library, trading devices and podcast'],
+  shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'] };
+export const TAB_ORDER = ['projects', 'accounting', 'marketing', 'shots', 'log', 'requests', 'problems', 'papers', 'documents', 'team'];
+export const modsOf = (id) => (S.allDepts.find((d) => d.id === Number(id)) || {}).modules || [];
+export const deptOf = (id) => S.allDepts.find((d) => d.id === id) || { name: 'Unknown', color: '#888' };
+export const canFinUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('accounting'));
+export const canMktUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('marketing'));
+export const homeParts = () => seesOv() ? ['overview'] : ['dept', String(isOversight() ? (S.depts[0] || {}).id : S.me.department_id)];
+export const parseHash = () => (location.hash || '').split('?')[0].replace(/^#\/?/, '').split('/').filter(Boolean);
+export const hashQuery = () => (location.hash || '').split('?')[1] || '';
+export const basePath = () => '#/' + (S.baseParts || []).join('/') + (S.baseQ ? '?' + S.baseQ : '');
+export const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
+// True when the screen in front of the person is an Arabic accounting screen (journal, accounts, reports, the Finance page in Arabic, the project Finance tab, or an accounting dialog).
+export const onAccountingScreen = () => parseHash()[0] === 'finance' || !!document.querySelector('.ar, .fin[dir="rtl"]');
+
+// ---------------------------------------------------------------- api (api.upload is added by upload.js)
+export const api = {
+  async req(method, url, body) {
+    const opt = { method, headers: {} };
+    if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    const r = await fetch(url, opt);
+    let data = null; try { data = await r.json(); } catch { /* not json */ }
+    if (r.status === 401 && !url.endsWith('/login')) { S.me = null; render(); throw new Error('Please sign in.'); }
+    if (!r.ok) { const e = new Error(data && data.error ? pickLang(data.error, !S.accEn && onAccountingScreen()) : 'Something went wrong.'); e.status = r.status; throw e; }
+    return data;
+  },
+  get: (u) => api.req('GET', u), post: (u, b) => api.req('POST', u, b ?? {}), patch: (u, b) => api.req('PATCH', u, b), del: (u) => api.req('DELETE', u),
+};
+
+const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, d.user.sees_overview, d.user.active, d.departments.map((x) => [x.id, x.modules.join(',')])]);
+export async function syncMe() { try { const d = await api.get('/api/me'); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator'); render(); } } catch { /* offline, or signed out */ } }
+export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.mediaLimitMB = d.media_limit_mb || 1024; }
+export async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /* ignore */ } }
+
+// ---------------------------------------------------------------- routing
+export async function render() {
+  const app = $('#app');
+  const popped = S.popNav; S.popNav = false; // Back/Forward restores the scroll position saved for that page; a link or a typed address starts at the top
+  if (!S.me) { closeDrawer(); closeModal(); app.innerHTML = UI.signinView(); $('#app input')?.focus(); return; }
+  if (S.me.must_change_password) { app.innerHTML = UI.passwordView(); return; }
+  const parts = parseHash();
+  const home = homeParts();
+  if (parts[0] === 'project') {
+    if (!$('#app .shell')) await renderView(S.baseParts || home);
+    UI.openProject(Number(parts[1]), parts[2] || 'overview');
+    return;
+  }
+  closeDrawer();
+  let p = parts.length ? parts : home;
+  if (!isOversight()) {
+    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'documents' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI());
+    if (!ok) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
+  } else if (!seesOv() && ['overview', 'activity', 'logins'].includes(p[0])) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
+  else if (p[0] === 'setup' && !isAdmin() && p[1] && p[1] !== 'tasks') p = ['setup'];
+  const moved = (S.baseParts || []).join('/') !== p.join('/'); // a different page or tab; opening or closing the drawer keeps the place
+  S.baseParts = p; S.baseQ = parts.length ? hashQuery() : '';
+  await renderView(p);
+  if (popped) window.scrollTo(0, S.scrollMap[location.hash] || 0); else if (moved) window.scrollTo(0, 0);
+  tagEntry(); // a redirect above replaced the entry's state
+}
+export async function renderView(parts) {
+  const [view, a, b] = parts;
+  let out;
+  const meP = api.get('/api/me').catch(() => null); // fresh department counts for the rail and the Overview strip, fetched alongside the page
+  if (view !== 'finance') HOOKS.leaveFinance?.();
+  try {
+    out = Object.hasOwn(VIEWS, view) ? await VIEWS[view](a, b) : { title: 'Not found', html: empty('That page does not exist.') };
+  } catch (e) { out = { title: 'Could not load', html: empty('Could not load this page.', esc(e.message)) }; }
+  const md = await meP; if (!S.me) return;
+  if (md) { if (S.meSig && meSig(md) !== S.meSig) { setMe(md); toast('Your access was updated by the coordinator'); return render(); } setMe(md); }
+  $('#app').innerHTML = out.fullPage ? UI.testStripHtml() + out.html : UI.shellHtml(out, parts);
+  if (out.after) out.after();
+  HOOKS.afterRender?.();
+  if (S.refocusTo) { $(`#app [data-to="${CSS.escape(S.refocusTo)}"]`)?.focus(); S.refocusTo = null; } // back to the card the drawer was opened from
+}
+export async function reload() { if (S.me && !$('#modal-root').firstChild) { S.dirty = false; refreshNote(false); if ($('#drawer-root').firstChild && S.proj) UI.openProject(S.proj.project.id, S.projTab, true); if (S.baseParts) renderView(S.baseParts); } }
+try { history.scrollRestoration = 'manual'; } catch { /* older browsers keep their own restoring */ }
+// Browsers fire popstate for Back/Forward and also for a followed link or a typed #address. Every history entry we have shown carries a tag
+// in its state, so only a return to a tagged entry counts as Back/Forward.
+export const tagEntry = () => { try { if (!(history.state && history.state.df)) history.replaceState({ df: ++S.navSeq }, ''); } catch { /* the address bar is not ours to tag */ } };
+window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state.df); });
+window.addEventListener('hashchange', (ev) => { try { S.scrollMap[new URL(ev.oldURL).hash] = window.scrollY; } catch { /* no old address to remember */ }
+  tagEntry(); S.dirty = false; refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); });
+// "New updates" note shown instead of re-rendering while someone is typing in a form
+export function refreshNote(show) { let el = $('#refresh-note'); if (!show) { if (el) el.remove(); return; } if (el) return; el = document.createElement('div'); el.id = 'refresh-note'; el.className = 'toast action';
+  el.innerHTML = '<span>New updates</span><button type="button" class="btn sm" data-act="apply-refresh">Refresh</button><button type="button" class="btn sm ghost" data-act="dismiss-refresh" aria-label="Dismiss">✕</button>'; $('#toast-root').appendChild(el); }
+// someone is mid-edit: a typed-in form inside the page or the drawer, or the cursor sits in a field
+export const busyEditing = () => S.dirty || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName);
+
+// ---------------------------------------------------------------- modal, toast, drawer
+const FOCUSABLE = 'a[href],button:not([disabled]),input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+const focusBack = (el) => { if (el && el.isConnected && el.focus) try { el.focus(); } catch { /* gone */ } };
+export function modal(html, wide) {
+  const root = $('#modal-root'); if (!root.firstChild) S.modalOpener = document.activeElement;
+  root.innerHTML = `<div class="modal-back" data-act="modal-back"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
+  const m = $('.modal', root), h = $('h2', m); if (h) { h.id = 'modal-title'; m.setAttribute('aria-labelledby', 'modal-title'); }
+  UI.initSigPads?.(root); setTimeout(() => ($('input:not([type=hidden]),textarea,select', m) || $(FOCUSABLE, m) || m).focus(), 30);
+}
+export function closeModal() { const was = !!$('#modal-root').firstChild; $('#modal-root').innerHTML = ''; if (was) { focusBack(S.modalOpener); S.modalOpener = null; } }
+export function closeDrawer() { const was = !!$('#drawer-root').firstChild; $('#drawer-root').innerHTML = ''; S.proj = null; if (was) { const o = S.drawerOpener; S.refocusTo = o && o.dataset ? o.dataset.to : null; focusBack(o); S.drawerOpener = null; } }
+export function toast(msg, kind = 'ok') { const el = document.createElement('div'); el.className = 'toast ' + kind; if (kind === 'err') el.setAttribute('role', 'alert'); el.textContent = msg; $('#toast-root').appendChild(el); setTimeout(() => el.remove(), kind === 'err' ? 5000 : 2800); }
+// keep Tab inside the open dialog (modal first, then the project drawer)
+function trapTab(ev) { const box = $('#modal-root .modal') || $('#drawer-root .drawer'); if (!box) return; const f = $$(FOCUSABLE, box).filter((x) => x.offsetParent !== null); if (!f.length) { ev.preventDefault(); box.focus(); return; }
+  const first = f[0], last = f[f.length - 1], a = document.activeElement;
+  if (!box.contains(a)) { ev.preventDefault(); first.focus(); } else if (ev.shiftKey && (a === first || a === box)) { ev.preventDefault(); last.focus(); } else if (!ev.shiftKey && a === last) { ev.preventDefault(); first.focus(); } }
+// title and lead are HTML: callers esc() anything a person typed. opts: { cancel: label, wrap: (html) => html } (accounting passes its rtl wrapper)
+export function confirmModal(title, lead, okLabel, onOk, danger, opts = {}) {
+  const body = `<h2>${title}</h2><p class="lead">${lead}</p><div class="form-actions"><button class="btn" data-act="modal-close">${opts.cancel || 'Cancel'}</button><button class="btn ${danger ? 'danger' : 'primary'}" id="confirm-ok">${okLabel}</button></div>`;
+  modal(opts.wrap ? opts.wrap(body) : body);
+  $('#confirm-ok').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await onOk(); closeModal(); reload(); } catch (e) { toast(e.message, 'err'); const b = $('#confirm-ok'); if (b) b.disabled = false; } }; // reload after closing: reload() is a no-op while a modal is open
+}
+// after a form: close the dialog, say what happened, then refresh (or run `extra` instead)
+export const after = (msg, extra) => { closeModal(); if (msg) toast(msg); return extra ? extra() : reload(); };
+export const fd = (form) => Object.fromEntries(new FormData(form).entries());
+
+Object.assign(ACT, {
+  go: (el) => go(el.dataset.to),
+  'apply-refresh': () => { refreshNote(false); S.dirty = false; reload(); }, 'dismiss-refresh': () => refreshNote(false),
+  'modal-close': () => closeModal(),
+  'modal-back': (el, ev) => { if (ev.target === el) closeModal(); },
+  'drawer-close': () => go(basePath()),
+});
+
+// ---------------------------------------------------------------- global event wiring (areas add their own change/input listeners)
+document.addEventListener('click', (ev) => {
+  const el = ev.target.closest('[data-act]'); if (!el) return;
+  // A click on a button, link or field inside a clickable container (card, backdrop) belongs to that control, not the container.
+  if (el !== ev.target && !el.matches('button,a') && ev.target.closest('button,a,input,select,textarea,label,form')) return;
+  const fn = ACT[el.dataset.act]; if (!fn) return;
+  if (el.tagName !== 'A') ev.preventDefault();
+  fn(el, ev);
+});
+document.addEventListener('submit', async (ev) => {
+  const f = ev.target; const name = f.dataset.form; if (!name || !FORM[name]) return; ev.preventDefault();
+  const btn = f.querySelector('[type=submit]'), err = f.querySelector('.form-error'); if (err) err.textContent = '';
+  try { if (btn) btn.disabled = true; await FORM[name](f, fd(f)); S.dirty = false; } catch (e) { if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else toast(e.message, 'err'); } finally { if (btn) btn.disabled = false; }
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Tab') return trapTab(ev);
+  // clickable cards and rows (role=link) open with Enter or Space, like a link
+  if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('[data-act][role=link]')) { ev.preventDefault(); const fn = ACT[ev.target.dataset.act]; if (fn) fn(ev.target, ev); return; }
+  if (ev.key === 'Escape') { if ($('#modal-root').firstChild) closeModal(); else if ($('#notif-panel') && !$('#notif-panel').classList.contains('hide')) { ACT['notif-close'](); $('.bell')?.focus(); } else if (S.railOpen) { ACT['rail-close'](); $('.menu-btn')?.focus(); } else if ($('#drawer-root').firstChild) go(basePath()); }
+});
+// edits not yet saved: auto-refresh waits (see startPolling) instead of wiping them
+const markDirty = (ev) => { const t = ev.target; if (t.closest && (t.closest('#app form, #drawer-root form') || t.matches('input[data-level]'))) S.dirty = true; };
+document.addEventListener('input', markDirty); document.addEventListener('change', markDirty);
+
+// ---------------------------------------------------------------- boot
+// On a test copy the server says so (test: true). The page then carries a fixed TEST COPY strip and "TEST · " before the title.
+export async function loadBranding() { try { S.branding = await api.get('/api/branding'); S.test = !!S.branding.test; document.title = `${S.test ? 'TEST · ' : ''}${S.branding.name} · DentFlow`; document.body.classList.toggle('has-test-strip', S.test); } catch { /* keep defaults */ } }
+export async function boot() {
+  window.DF_BOOTED = true; // every module loaded; /js/boot-guard.js stays quiet
+  await loadBranding();
+  try { setMe(await api.get('/api/me')); S.lastUnread = S.unread; } catch { S.me = null; }
+  tagEntry(); render();
+}

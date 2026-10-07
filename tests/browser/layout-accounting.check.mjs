@@ -28,8 +28,8 @@ async function projectId(client, name) {
 
 // The phase stepper in openProject keeps a space before aria-current (Task 13 left it glued to data-phase).
 test('stepper template: a space before aria-current', () => {
-  const src = fs.readFileSync(new URL('../../public/app.js', import.meta.url), 'utf8');
-  const i = src.indexOf('data-phase="${k}"'); assert.ok(i > 0, 'the stepper template is in app.js');
+  const src = fs.readFileSync(new URL('../../public/js/projects.js', import.meta.url), 'utf8');
+  const i = src.indexOf('data-phase="${k}"'); assert.ok(i > 0, 'the stepper template is in projects.js');
   assert.ok(src.slice(i, i + 80).includes(`\${k === p.phase ? ' aria-current="step"' : ''}`), 'a space comes before aria-current');
 });
 
@@ -39,8 +39,9 @@ test('helpers: accDate, stripBidi and pickLang', async () => {
   try {
     const page = await newPage();
     await page.goto(d.base + '/');
-    await page.waitFor(`typeof accDate === 'function' && typeof stripBidi === 'function' && typeof pickLang === 'function'`);
-    const r = await page.eval(`(() => { const m = 'المبلغ كبير جدًا — Amount is too large.', many = 'الحساب 12 غير موجود — Account 12 — Cash — not found.';
+    // the helpers live in the format.js module since Task 15: the page imports the same module instance the app uses
+    await page.waitFor(`window.DF_BOOTED === true`);
+    const r = await page.eval(`(async () => { const { accDate, stripBidi, pickLang } = await import('/js/format.js'); const m = 'المبلغ كبير جدًا — Amount is too large.', many = 'الحساب 12 غير موجود — Account 12 — Cash — not found.';
       return { d: accDate('2026-10-06'), e1: accDate(''), e2: accDate(null), e3: accDate(undefined), jan: accDate('2026-01-02'), ts: accDate('2026-10-06T08:30:00Z'),
         sb: stripBidi('2\\u200F2\\u200E/7'), sbNone: stripBidi('22/7'),
         ar: pickLang(m, true), en: pickLang(m, false), plain: pickLang('Plain — English', true), plainEn: pickLang('Plain — English', false), none: pickLang('Nothing special', true), empty: pickLang('', true),

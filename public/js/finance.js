@@ -1,7 +1,10 @@
-'use strict';
-/* MK Roots Finance — the animated finance board. It runs inside DentFlow (same login, same database)
-   and reads the posted ledger. Uses helpers from app.js: S, api, esc, fmtMoney, toast, modal, ACT, FORM, accountingView, after. */
-const FIN = { range: '12w', scope: '', chart: 'bar', card: 0, data: null, prevNet: 0, ccs: null, focus: null, seq: 0 };
+/* MK Roots Finance: the animated finance board. It runs inside DentFlow (same sign-in, same database) and reads the posted ledger.
+   It registers VIEWS.finance and HOOKS.leaveFinance (DentFlow's own accounting screens go back to Arabic when you leave Finance). */
+import { S, VIEWS, HOOKS, ACT, FORM, api, $, $$, modal, reload, after, empty, isOversight, homeParts } from './core.js';
+import { esc, fmtMoney, stripBidi } from './format.js';
+import { accountingView, accLang, rtl, canAccPost } from './accounting.js';
+
+const FIN ={ range: '12w', scope: '', chart: 'bar', card: 0, data: null, prevNet: 0, ccs: null, focus: null, seq: 0 };
 const FIN_T = {
   en: { brandSub: 'Finance', nav_overview: 'Overview', nav_projects: 'Project board', nav_journal: 'Journal', nav_accounts: 'Chart of accounts', nav_trial: 'Trial balance', nav_pnl: 'Profit & loss',
     back: 'Back to DentFlow', theme: 'Theme', gold: 'Gold', neon: 'Neon', newEntry: 'New entry', queue: 'awaiting verification', open: 'Open', loading: 'Loading…',
@@ -32,24 +35,6 @@ const FIN_T = {
     setBudget: 'تحديد الموازنة', editBudget: 'تعديل الموازنة', budgetLead: 'المبلغ الذي تتوقع إنفاقه على هذا المشروع. تُقارَن به التكاليف المسجلة وتقدّم العمل بالموقع.', save: 'حفظ', cancel: 'إلغاء', sector: 'قطاع الأجهزة الطبية', noProjects: 'لا توجد مشروعات بعد',
     costAhead: 'التكاليف تسبق تقدّم العمل', onTrack: 'ضمن المسار', over: 'تجاوز الموازنة', noBudget: 'بلا موازنة', phase: { brief: 'التمهيد', in_progress: 'قيد التنفيذ', review: 'المراجعة', delivered: 'تم التسليم' }, totalBudget: 'إجمالي الموازنات' },
 };
-// English labels for the ledger screens (journal, chart of accounts, trial balance, P&L). Arabic stays the default in DentFlow itself.
-const AR_SAVED = { ...AR };
-const AR_EN = { journal: 'Journal', accounts: 'Chart of accounts', trial: 'Trial balance', pnl: 'Profit & loss', newEntry: 'New entry', addAccount: 'Add account', ledger: 'Ledger', edit: 'Edit', deleteW: 'Delete', cancel: 'Cancel', close: 'Close',
-  verifyPost: 'Verify & post', returnW: 'Return', voidW: 'Void', addLine: 'Add line', submit: 'Submit for verification', saveChanges: 'Save changes', save: 'Save', date: 'Date', desc: 'Description', account: 'Account', costCenter: 'Cost center',
-  debit: 'Debit', credit: 'Credit', balance: 'Balance', awaiting: 'Awaiting verification', posted: 'Posted', voidStatus: 'Void', wholeCompany: 'Whole company', from: 'From', to: 'To', totalDetail: 'Total (detail accounts)', balanced: 'Balanced', outOfBalance: 'OUT OF BALANCE',
-  revenue: 'Revenue', expenses: 'Expenses & cost of sales', net: 'Net', netProfit: 'Net profit', netLoss: 'Net loss', noCC: '— no cost center —', verifiedBy: 'verified by', by: 'by', awaitingSection: 'Awaiting verification', postedSection: 'Posted entries',
-  noEntries: 'No entries yet', noEntriesSub: 'Every deposit, invoice, cost and payment starts as a journal entry here. A lead verifies it before it counts.', seededNote: 'The accountant\u2019s chart of accounts. Entries can only be posted to detail accounts.', number: 'No.', nature: 'Nature',
-  entryTitle: (e) => (e ? `Edit entry #${e.entry_no}` : 'New journal entry'), entryLead: 'Debits must equal credits. Accounts marked for a sector or project need a cost center. A lead verifies before it counts.', offBy: (n) => `Off by ${n}`,
-  nothingRange: 'Nothing posted in this range.', nothingBooked: 'Nothing booked to this project yet', nothingBookedSub: 'Journal entries that name this project as their cost center appear here.', revenueBooked: 'Revenue booked', costsBooked: 'Costs booked',
-  netProject: 'Net for this project', entriesTitle: 'Entries', costCenterNote: (id) => `This project is cost center #${id}. Only posted (verified) entries count.`, ledgerLead: 'Posted movements, oldest first.', entryCol: 'Entry', running: 'Running', noMovements: 'No movements.',
-  addAcctLead: 'The number decides where it sits: 1 digit = main, 2–3 = sub, 4+ = detail (postable).', numberLbl: 'Number', natureLbl: 'Nature', sameAsGroup: 'Same as its group', nameAr: 'Name (Arabic)', nameEn: 'Name (English, optional)', ccRule: 'Cost center rule',
-  ccNone: 'None', ccDevices: 'Medical Devices sector', ccProject: 'Per project', ccAny: 'Sector or project', add: 'Add', returnTitle: 'Return this entry', whatChange: 'What needs to change?', voidTitle: 'Void this posted entry',
-  voidLead: 'It stays in the record marked void and stops counting in reports.', reason: 'Reason', postConfirmTitle: 'Verify and post this entry?', postConfirmLead: 'Once posted it counts in every report and can only be voided, not edited.',
-  deleteDraftTitle: 'Delete this draft?', deleteDraftLead: 'It was never posted, so nothing else changes.', memoPh: 'e.g. Deposit — Nile Dental Center contract', numPh: 'e.g. 5215' };
-const AR_MEMO = { memoPh: 'مثال: دفعة مقدمة — عقد Nile Dental Center', numPh: 'مثال: 5215' };
-function finApplyAccLang(lang) { Object.assign(AR, lang === 'en' ? AR_EN : { ...AR_SAVED, ...AR_MEMO }); S.accEn = lang === 'en'; }
-finApplyAccLang('ar');
-
 const finLang = () => localStorage.getItem('df_fin_lang') || (S.me && !isOversight() ? 'ar' : 'en');
 const finTheme = () => localStorage.getItem('df_fin_theme') || 'gold';
 const finT = () => FIN_T[finLang()];
@@ -65,8 +50,6 @@ const finScale = (v) => {
 };
 const finLoc = () => (finLang() === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB');
 const finDate = (s, o) => new Date(s + 'T00:00:00').toLocaleDateString(finLoc(), o || { day: 'numeric', month: 'short' });
-// stripBidi(s) -> s without the left-to-right and right-to-left marks (U+200E, U+200F). Arabic day/month dates carry an RLM that scrambles 22/7 inside the left-to-right axis (U6).
-const stripBidi = (s) => String(s ?? '').replace(/[\u200E\u200F]/g, '');
 const finBucketLabel = (b, n) => (b.kind === 'day' ? finDate(b.from, { weekday: 'short' }) : b.kind === 'month' ? finDate(b.from, { month: 'short' }) : n > 6 ? stripBidi(finDate(b.from, { day: 'numeric', month: 'numeric' })) : finDate(b.from));
 const finInitials = (n) => ([...(String(n).match(/[\p{L}\p{N}]+/gu) || ['?'])].slice(0, 2).map((w) => [...w][0]).join('') || '?').toUpperCase();
 const ICO = { ov: '<rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/>', pj: '<path d="M3 7h6l2 2h10v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z"/>',
@@ -79,7 +62,7 @@ const finSkeleton = () => `<div class="fgrid no-enter"><div class="fp fhero fsk"
 
 // ---------- shell
 async function viewFinance(sub) {
-  const lang = finLang(), T = FIN_T[lang]; document.documentElement.dataset.fin = finTheme(); finApplyAccLang(lang);
+  const lang = finLang(), T = FIN_T[lang]; document.documentElement.dataset.fin = finTheme(); accLang(lang);
   const legacy = ['journal', 'accounts', 'trial', 'pnl']; let body, job = null, title = T['nav_' + sub] || T.nav_overview, subline = '';
   if (sub === 'projects') { body = `<div id="fin-body">${finSkeleton()}</div>`; job = finLoadBoard; subline = T.boardSub; }
   else if (legacy.includes(sub)) { S.accSub = sub; body = `<div class="fin-legacy">${await accountingView({}, sub)}</div>`; }
@@ -197,8 +180,8 @@ function finDrawLines(animate) {
   $$('.ln', svg).forEach((p) => { const L = p.getTotalLength(); p.style.strokeDasharray = L; p.style.strokeDashoffset = animate ? L : 0; if (animate) { p.getBoundingClientRect(); requestAnimationFrame(() => { p.style.transition = 'stroke-dashoffset 1.2s var(--ease)'; p.style.strokeDashoffset = 0; }); } });
   svg.classList.toggle('draw', !!animate);
 }
-addEventListener('resize', (() => { let t; return () => { finHideTip(); clearTimeout(t); t = setTimeout(() => { if (!$('.fchart')) return; finThinAxis(); if (FIN.chart === 'line') finDrawLines(false); }, 150); }; })());
-addEventListener('scroll', finHideTip, { passive: true, capture: true });
+window.addEventListener('resize', (() => { let t; return () => { finHideTip(); clearTimeout(t); t = setTimeout(() => { if (!$('.fchart')) return; finThinAxis(); if (FIN.chart === 'line') finDrawLines(false); }, 150); }; })());
+window.addEventListener('scroll', finHideTip, { passive: true, capture: true });
 document.addEventListener('change', async (ev) => {
   const t = ev.target;
   if (t.matches('[data-fin-range]')) { finHideTip(); FIN.range = t.value; await finLoadOverview(false); }
@@ -229,3 +212,6 @@ ACT['fin-budget'] = (el) => { const T = finT(), h = `<h2>${T.setBudget}</h2><p c
   <label class="field"><span>${T.tBudget}</span><input class="input num" name="budget" type="number" min="0" step="any" inputmode="decimal" value="${Number(el.dataset.v) || ''}" placeholder="0" autofocus required></label><div class="form-error"></div>
   <div class="form-actions"><button class="btn" type="button" data-act="modal-close">${T.cancel}</button><button class="btn primary" type="submit">${T.save}</button></div></form>`; modal(finLang() === 'ar' ? rtl(h) : h); };
 FORM['fin-budget'] = async (f, d) => { await api.patch(`/api/fin/projects/${d.id}/budget`, { budget: d.budget }); after(finT().save + ' ✓'); };
+
+VIEWS.finance = viewFinance;
+HOOKS.leaveFinance = () => { delete document.documentElement.dataset.fin; accLang('ar'); };

@@ -1,0 +1,182 @@
+/* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
+import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI } from './core.js';
+import { esc, sigSrc, fmtDate, ago, fmtSize, PHASES, phaseLabel, progressLine, STATUS, ROLE } from './format.js';
+import { tabFades } from './shell.js';
+import { fileRow } from './dept.js';
+import { reqRow, escRow } from './requests.js';
+import { loadFinance } from './accounting.js';
+import { loadShots } from './marketing.js';
+import { dropzone, withFile } from './upload.js';
+
+// the verified counts of the open project (GET /api/projects/:id)
+function projectProgress(d) {
+  const latest = (t) => d.submissions.find((s) => s.template_id === t.id); // submissions arrive newest first
+  return progressLine({ templates: d.templates.length, verifiedTemplates: d.templates.filter((t) => (latest(t) || {}).status === 'verified').length,
+    waiting: d.submissions.filter((s) => s.status === 'submitted').length, verifiedSubmissions: d.submissions.filter((s) => s.status === 'verified').length,
+    extraVerified: d.submissions.filter((s) => s.status === 'verified' && !d.templates.some((t) => t.id === s.template_id)).length });
+}
+const sigPad = () => `<div class="sigpad"><canvas></canvas><div class="placeholder">Draw your signature here</div><button type="button" class="btn sm ghost clear">Clear</button></div>`;
+
+export async function openProject(id, tab, silent) {
+  let d;
+  try { d = await api.get(`/api/projects/${id}`); } catch (e) {
+    if (e.status === 403 && !silent) { // a link to another department's project (e.g. a photo request Marketing assigned to us)
+      if (canMktUI()) { history.replaceState(null, '', `#/mkt/${id}`); return render(); }
+      if (tab === 'shots' && modsOf(S.me.department_id).includes('shots')) { toast('That project belongs to another department — your photo requests are here.'); history.replaceState(null, '', `#/dept/${S.me.department_id}/shots`); return render(); }
+    }
+    toast(e.message, 'err'); go(basePath()); return;
+  }
+  const wasOpen = !!$('#drawer-root').firstChild; if (!wasOpen) S.drawerOpener = document.activeElement;
+  S.proj = d; S.projTab = tab || 'overview';
+  const p = d.project, inDept = S.me.department_id === p.department_id, canVer = isOversight() || (S.me.role === 'lead' && inDept), canEdit = canVer;
+  const archived = !!p.archived; // an archived project takes no new work: no Sign, Submit or phase stepper (A6)
+  const progress = projectProgress(d);
+  const pm = d.modules || [];
+  const tabsAll = [['overview', 'Overview'], ['tasks', 'Checklist', progress], ['levels', 'Levels', d.levels.length || ''], ['papers', 'Papers', d.papers.length || ''], ['problems', 'Problems', d.escalations.filter((e) => e.status === 'open').length || ''], ['requests', 'Requests', d.requests.filter((r) => r.status === 'open' || r.status === 'accepted').length || ''], ['shots', 'Photos'], ['finance', 'Finance']];
+  const tabs = tabsAll.filter(([k]) => k === 'overview' || pm.includes(k) || (k === 'finance' && (isOversight() || modsOf(S.me.department_id).includes('accounting'))));
+  if (!tabs.some((t) => t[0] === S.projTab)) S.projTab = 'overview';
+  const phaseIdx = PHASES.findIndex((x) => x[0] === p.phase);
+  const root = $('#drawer-root'); const prevScroll = silent && root.querySelector('.drawer-body') ? root.querySelector('.drawer-body').scrollTop : 0;
+  root.innerHTML = `<div class="drawer-back" data-act="drawer-close"></div><aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
+    <button class="btn ghost close" data-act="drawer-close" aria-label="Close">✕</button>
+    <div class="drawer-head"><div class="row"><i class="dot" style="background:${esc(p.department_color)}"></i><span class="muted small">${esc(p.department_name)}</span></div>
+      <h1 id="drawer-title">${esc(p.name)}</h1><div class="doctor">${esc(p.doctor)}</div>
+      <div class="progress-text muted small">${esc(progress)}</div>
+      ${archived ? `<div class="archived-banner" role="status">Archived</div>` : `<div class="stepper" style="margin-top:16px" role="group" aria-label="Phase">${PHASES.map(([k, l], i) => {
+        // Delivered is guarded both ways (into it and back out of it): only the lead, coordinator or CEO. The step the project is on does nothing.
+        const off = k === p.phase || !(inDept || isOversight()) || ((k === 'delivered' || p.phase === 'delivered') && !canEdit);
+        return `<button class="step ${i < phaseIdx ? 'done' : ''} ${k === p.phase ? 'current' : ''}" ${off ? 'aria-disabled="true"' : 'data-act="set-phase"'} data-phase="${k}"${k === p.phase ? ' aria-current="step"' : ''}>${l}</button>`; }).join('')}</div>`}
+      <div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${S.projTab === k ? 'active' : ''}" href="#/project/${p.id}/${k}" ${S.projTab === k ? 'aria-current="page"' : ''}>${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div></div>
+    <div class="drawer-body">${drawerBody(d, S.projTab, { inDept, canVer, canEdit, archived })}</div></aside>`;
+  if (silent) root.querySelector('.drawer-body').scrollTop = prevScroll;
+  else if (wasOpen) $('.drawer .tab.active', root)?.focus(); else $('.drawer', root).focus();
+  tabFades();
+  if (S.projTab === 'finance') loadFinance(p.id);
+  if (S.projTab === 'shots') loadShots(p.id);
+}
+function drawerBody(d, tab, o) {
+  const p = d.project;
+  if (tab === 'overview') {
+    const mine = d.members.find((m) => m.user_id === S.me.id);
+    return `<div class="kv"><div><div class="n gold">${d.submissions.filter((s) => s.status === 'submitted').length}</div><div class="l">Awaiting verification</div></div><div><div class="n">${d.submissions.filter((s) => s.status === 'verified').length}</div><div class="l">Verified submissions</div></div><div><div class="n ${d.escalations.some((e) => e.status === 'open') ? 'red' : ''}">${d.escalations.filter((e) => e.status === 'open').length}</div><div class="l">Open problems</div></div></div>
+    <div class="section-title"><h2>Project details</h2>${o.canEdit ? `<button class="btn sm" data-act="edit-project">Edit</button>` : ''}</div>
+    <div class="detail-box"><dl><dt>Doctor</dt><dd>${esc(p.doctor) || '—'}</dd><dt>Department</dt><dd>${esc(p.department_name)}</dd><dt>Phase</dt><dd>${phaseLabel(p.phase)}</dd><dt>Created</dt><dd>${fmtDate(p.created_at)}${p.created_by_name ? ' by ' + esc(p.created_by_name) : ''}</dd><dt>Details</dt><dd>${esc(p.details) || '<span class="muted">No details yet.</span>'}</dd></dl></div>
+    <div class="section-title" style="margin-top:26px"><h2>Working on this project</h2>${o.inDept || isOversight() ? `<div class="row">${mine ? `<button class="btn sm ghost" data-act="unsign">Remove my signature</button>` : ''}${o.archived ? '' : `<button class="btn sm ${mine ? '' : 'primary'}" data-act="sign">${mine ? 'Sign again' : 'Sign onto this project'}</button>`}</div>` : ''}</div>
+    <div class="panel" style="padding:4px 18px">${d.members.length ? d.members.map((m) => `<div class="member"><img class="sig-img" src="${sigSrc(m.signature)}" alt="Signature of ${esc(m.name)}"><div><div>${esc(m.name)}</div><div class="muted small">${ROLE[m.role]} · signed on ${fmtDate(m.signed_at)}</div></div></div>`).join('') : `<div class="empty">No one has signed on yet.${o.inDept ? ' Your signature here tells the coordinator you are working on it.' : ''}</div>`}</div>`;
+  }
+  if (tab === 'tasks') {
+    const latest = (t) => d.submissions.find((s) => s.template_id === t.id);
+    const custom = d.submissions.filter((s) => !s.template_id || !d.templates.some((t) => t.id === s.template_id));
+    const total = d.templates.length, done = d.templates.filter((t) => (latest(t) || {}).status === 'verified').length;
+    const pct = total ? Math.round(done / total * 100) : 0;
+    return `${total ? `<div class="progress-line"><div class="progress"><i style="width:${pct}%"></i></div><div class="pct">${pct}%</div></div><p class="muted small" style="margin-bottom:14px">${esc(projectProgress(d))}. A box only fills once a lead, the coordinator or the CEO has checked the work.</p>` : `<p class="muted small" style="margin-bottom:14px">${esc(projectProgress(d))}. No checklist items are defined for ${esc(p.department_name)} yet${isOversight() ? ' — add them in Setup' : ''}. You can still add submissions below.</p>`}
+      <div class="panel" style="padding:2px 18px">${d.templates.map((t) => checkRow(t.name, latest(t), t.id, o)).join('')}${custom.map((s) => checkRow(s.name, s, null, o)).join('')}</div>
+      ${(o.inDept || isOversight()) && !o.archived ? `<div style="margin-top:14px"><button class="btn" data-act="submit-task" data-name="">Add another submission</button></div>` : ''}`;
+  }
+  if (tab === 'levels') {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const rows = d.levels.map((l) => {
+      const s = l.start_date ? new Date(l.start_date + 'T00:00:00') : null, e = l.end_date ? new Date(l.end_date + 'T00:00:00') : null;
+      const late = e && l.progress < 100 && e < today; let todayPos = null;
+      if (s && e && e > s) todayPos = Math.min(100, Math.max(0, (today - s) / (e - s) * 100));
+      return `<div class="level ${late ? 'late' : ''}"><div class="row between wrap"><div class="grow"><h3>${esc(l.name)}</h3><div class="muted small">${l.updated_by_name ? `Updated by ${esc(l.updated_by_name)}, ${ago(l.updated_at)}` : (l.progress ? 'Progress set by the coordinator' : 'Not started')}${late ? ` · <span class="late-tag">past its end date</span>` : ''}</div></div><div class="pct serif" style="font-size:24px">${l.progress}%</div></div>
+        <div class="timeline"><div class="span" style="left:0;right:0"></div><div class="fill" style="width:${l.progress}%"></div>${todayPos != null ? `<div class="today" style="left:${todayPos}%" title="Today"></div>` : ''}</div>
+        <div class="timeline-dates"><span>${s ? 'Start ' + fmtDate(l.start_date) : 'No start date'}</span><span>${e ? 'End ' + fmtDate(l.end_date) : 'No end date'}</span></div>
+        ${o.inDept || isOversight() ? `<div class="row" style="margin-top:10px"><input class="slider grow" type="range" min="0" max="100" step="5" value="${l.progress}" data-level="${l.id}" aria-label="Progress"><button class="btn sm primary hide" data-act="save-progress" data-id="${l.id}">Save</button></div>` : ''}
+        ${isOversight() ? `<div class="row" style="margin-top:8px"><button class="btn sm ghost" data-act="edit-level" data-id="${l.id}">Edit timeline</button><button class="btn sm ghost danger" data-act="del-level" data-id="${l.id}">Remove</button></div>` : ''}</div>`;
+    }).join('');
+    return `${d.levels.length ? `<div class="panel" style="padding:2px 18px">${rows}</div>` : `<div class="panel">${empty('No levels yet', isOversight() ? 'Add the stages of this project with a start and end date. Engineers will update the progress of each one.' : 'The coordinator or CEO will set the levels and timelines for this project.')}</div>`}
+      ${isOversight() ? `<div style="margin-top:14px"><button class="btn primary" data-act="add-level">Add level</button></div>` : ''}`;
+  }
+  if (tab === 'papers') return `${o.inDept || isOversight() ? `<div style="margin-bottom:14px"><button class="btn primary" data-act="upload-paper" data-project="${p.id}">Upload paper</button></div>` : ''}<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f)).join('') : empty('No papers on this project', 'PDFs, photos and site papers uploaded here are visible to your department, the coordinator and the CEO.')}</div>`;
+  if (tab === 'problems') return `${o.inDept || isOversight() ? `<div style="margin-bottom:14px"><button class="btn primary" data-act="new-problem" data-project="${p.id}" data-dept="${p.department_id}">Report a problem</button></div>` : ''}<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems on this project')}</div>`;
+  if (tab === 'shots') return `<div id="shots-tab">${empty('Loading…')}</div>`;
+  if (tab === 'finance') return `<div id="fin-tab">${empty('Loading…')}</div>`;
+  if (tab === 'requests') return `${o.inDept || isOversight() ? `<div style="margin-bottom:14px"><button class="btn primary" data-act="new-request" data-project="${p.id}" data-from="${p.department_id}">New request</button></div>` : ''}<div class="panel list">${d.requests.length ? d.requests.map(reqRow).join('') : empty('No requests on this project')}</div>`;
+  return '';
+}
+function checkRow(name, s, templateId, o) {
+  const st = s ? s.status : 'none'; const canSubmit = (o.inDept || isOversight()) && !o.archived && (st === 'none' || st === 'returned');
+  let who = 'Not submitted yet';
+  if (st === 'submitted') who = `Submitted by <b>${esc(s.submitted_by_name)}</b>, ${ago(s.submitted_at)} · awaiting verification`;
+  if (st === 'verified') who = `Verified by <b>${esc(s.verified_by_name)}</b>, ${fmtDate(s.verified_at)} · submitted by ${esc(s.submitted_by_name)}`;
+  if (st === 'returned') who = `Returned by <b>${esc(s.verified_by_name)}</b>, ${ago(s.verified_at)} · submitted by ${esc(s.submitted_by_name)}`;
+  return `<div class="check"><div class="box ${st}" aria-label="${STATUS[st] || 'Not submitted'}"></div><div class="grow">
+    <div class="name ${st}">${esc(name)}</div><div class="who">${who}</div>
+    ${s && s.details ? `<div class="details">${esc(s.details)}</div>` : ''}${st === 'returned' && s.note ? `<div class="note">${esc(s.note)}</div>` : ''}${st === 'verified' && s.note ? `<div class="muted small" style="margin-top:4px">${esc(s.note)}</div>` : ''}
+    ${s && s.file_id ? `<div class="small" style="margin-top:6px"><a href="/api/files/${s.file_id}/view" target="_blank" rel="noopener">${esc(s.file_name)}</a> <span class="muted">(${fmtSize(s.file_size)})</span></div>` : ''}
+    ${s && s.signature && st !== 'returned' ? `<img class="sig" src="${sigSrc(s.signature)}" alt="Signature">` : ''}
+    <div class="actions">${canSubmit ? `<button class="btn sm ${st === 'returned' ? 'primary' : ''}" data-act="submit-task" data-template="${templateId || ''}" data-name="${esc(name)}">${st === 'returned' ? 'Submit again' : 'Submit'}</button>` : ''}
+      ${o.canVer && st === 'submitted' ? `<button class="btn sm primary" data-act="verify" data-id="${s.id}">Verify</button><button class="btn sm" data-act="return" data-id="${s.id}">Return</button>` : ''}
+      ${s && (isOversight() || (s.submitted_by === S.me.id && st !== 'verified')) ? `<button class="btn sm ghost danger" data-act="del-submission" data-id="${s.id}">Remove</button>` : ''}</div></div></div>`;
+}
+
+// ---------------------------------------------------------------- signature pad
+export function initSigPads(root) {
+  $$('.sigpad', root).forEach((el) => {
+    if (el._pad) return;
+    const c = el.querySelector('canvas'), ph = el.querySelector('.placeholder'), ctx = c.getContext('2d');
+    const dpr = window.devicePixelRatio || 1; let w = 0, h = 0, drawing = false, isEmpty = true;
+    const size = () => { const r = c.getBoundingClientRect(); w = r.width || 500; h = r.height || 160; c.width = w * dpr; c.height = h * dpr; ctx.scale(dpr, dpr); ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#d4af37'; };
+    size();
+    const pos = (e) => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+    c.addEventListener('pointerdown', (e) => { drawing = true; c.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pos(e)); e.preventDefault(); });
+    c.addEventListener('pointermove', (e) => { if (!drawing) return; ctx.lineTo(...pos(e)); ctx.stroke();
+      if (isEmpty) { const er = el.closest('form')?.querySelector('.form-error'); if (er && /signature|Sign the submission/i.test(er.textContent)) er.textContent = ''; } // only the "no signature" message; a server error stays
+      isEmpty = false; ph.classList.add('hide'); });
+    const up = () => { drawing = false; }; c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
+    el.querySelector('.clear').addEventListener('click', () => { ctx.clearRect(0, 0, w, h); isEmpty = true; ph.classList.remove('hide'); });
+    el._pad = { isEmpty: () => isEmpty, dataURL: () => { const o = document.createElement('canvas'); o.width = 360; o.height = Math.round(360 * h / w); o.getContext('2d').drawImage(c, 0, 0, o.width, o.height); return o.toDataURL('image/png'); } };
+  });
+}
+
+Object.assign(UI, { openProject, initSigPads });
+
+Object.assign(ACT, {
+  'new-project': (el) => modal(`<h2>New project</h2><p class="lead">Once created, the team can sign onto it and submit their work against it.</p><form data-form="add-project"><input type="hidden" name="department_id" value="${el.dataset.dept}">
+    <label class="field"><span>Project name</span><input class="input" name="name" placeholder="e.g. Smile Clinic #204" required></label><label class="field"><span>Doctor</span><input class="input" name="doctor" placeholder="Dr. …"></label>
+    <label class="field"><span>Details</span><textarea class="textarea" name="details" placeholder="Scope, materials, site address, anything the team needs to know"></textarea></label>
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Create project</button></div></form>`),
+  'edit-project': () => { const p = S.proj.project; modal(`<h2>Edit project</h2><form data-form="edit-project"><label class="field"><span>Project name</span><input class="input" name="name" value="${esc(p.name)}" required></label><label class="field"><span>Doctor</span><input class="input" name="doctor" value="${esc(p.doctor)}"></label><label class="field"><span>Details</span><textarea class="textarea" name="details">${esc(p.details)}</textarea></label>
+    <div class="form-error"></div><div class="form-actions">${isOversight() ? `<button class="btn ghost danger" type="button" data-act="archive-project">Archive</button>` : ''}<span class="grow"></span><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
+  'archive-project': () => confirmModal('Archive this project?', 'It disappears from every list. The coordinator can restore it from the database later.', 'Archive', async () => { await api.patch(`/api/projects/${S.proj.project.id}`, { archived: 1 }); toast('Project archived'); go(basePath()); }, true),
+  'set-phase': async (el) => { if (el.getAttribute('aria-disabled') === 'true' || el.classList.contains('current')) return; const pid = S.proj.project.id, phase = el.dataset.phase;
+    const save = async () => { await api.patch(`/api/projects/${pid}`, { phase }); toast('Phase updated'); reload(); };
+    if (phase === 'delivered') { // warns, never blocks: lists the checklist items whose latest submission is not verified
+      const latest = (t) => S.proj.submissions.find((s) => s.template_id === t.id);
+      const open = S.proj.templates.filter((t) => (latest(t) || {}).status !== 'verified').map((t) => esc(t.name));
+      return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away and a walkthrough video is requested for this project.`, 'Mark delivered', save);
+    }
+    try { await save(); } catch (e) { toast(e.message, 'err'); } },
+  sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign">${sigPad()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
+  unsign: () => confirmModal('Remove your signature?', 'You will no longer be listed as working on this project.', 'Remove', async () => { await api.del(`/api/projects/${S.proj.project.id}/sign`); toast('Signature removed'); reload(); }),
+  'submit-task': (el) => { const name = el.dataset.name, tid = el.dataset.template; modal(`<h2>${name ? 'Submit ' + esc(name) : 'Add a submission'}</h2><p class="lead">${esc(S.proj.project.name)} · ${esc(S.proj.project.doctor)}. Sign to confirm this is your work; a lead will verify it.</p>
+    <form data-form="submission"><input type="hidden" name="template_id" value="${tid || ''}">${name ? '' : `<label class="field"><span>What are you submitting?</span><input class="input" name="name" placeholder="e.g. Revised occlusal scheme" required></label>`}
+    <label class="field"><span>Details for this submission</span><textarea class="textarea" name="details" placeholder="Material, shade, version, dimensions, notes"></textarea></label>
+    <div class="field"><span>Attach a file (optional)</span>${dropzone('CAD, scan, PDF or photo')}</div><div class="field"><span>Your signature</span>${sigPad()}</div>
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Submit for verification</button></div></form>`, true); },
+  verify: (el) => modal(`<h2>Verify this submission</h2><p class="lead">Confirm you have checked the actual work. The box turns gold and it counts as done.</p><form data-form="verify"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Note (optional)</span><input class="input" name="note" placeholder="e.g. Checked against the scan"></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Verify</button></div></form>`),
+  return: (el) => modal(`<h2>Return for re-work</h2><form data-form="return"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>What needs to change?</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Return</button></div></form>`),
+  'del-submission': (el) => confirmModal('Remove this submission?', 'This cannot be undone.', 'Remove', async () => { await api.del(`/api/submissions/${el.dataset.id}`); toast('Submission removed'); reload(); }, true),
+  'add-level': () => modal(`<h2>Add level</h2><p class="lead">A stage of the work with its own progress bar and timeline.</p><form data-form="add-level"><label class="field"><span>Level name</span><input class="input" name="name" placeholder="e.g. MEP rough-in, Floor 2" required></label><div class="two"><label class="field"><span>Start date</span><input class="input" name="start_date" type="date"></label><label class="field"><span>End date</span><input class="input" name="end_date" type="date"></label></div><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Add level</button></div></form>`),
+  'edit-level': (el) => { const l = S.proj.levels.find((x) => x.id === Number(el.dataset.id)); modal(`<h2>Edit timeline</h2><form data-form="edit-level"><input type="hidden" name="id" value="${l.id}"><label class="field"><span>Level name</span><input class="input" name="name" value="${esc(l.name)}" required></label><div class="two"><label class="field"><span>Start date</span><input class="input" name="start_date" type="date" value="${l.start_date || ''}"></label><label class="field"><span>End date</span><input class="input" name="end_date" type="date" value="${l.end_date || ''}"></label></div><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
+  'del-level': (el) => confirmModal('Remove this level?', 'Its progress history is removed with it.', 'Remove', async () => { await api.del(`/api/levels/${el.dataset.id}`); toast('Level removed'); reload(); }, true),
+  'save-progress': async (el) => { const v = $(`input[data-level="${el.dataset.id}"]`).value; try { await api.patch(`/api/levels/${el.dataset.id}`, { progress: Number(v) }); toast('Progress saved'); reload(); } catch (e) { toast(e.message, 'err'); } },
+});
+Object.assign(FORM, {
+  'add-project': async (f, d) => { const r = await api.post('/api/projects', d); closeModal(); toast('Project created'); go(`#/project/${r.id}`); },
+  'edit-project': async (f, d) => { await api.patch(`/api/projects/${S.proj.project.id}`, d); after('Project updated'); },
+  sign: async (f) => { const pad = f.querySelector('.sigpad')._pad; if (pad.isEmpty()) throw new Error('Draw your signature first.'); await api.post(`/api/projects/${S.proj.project.id}/sign`, { signature: pad.dataURL() }); after('Signed on'); },
+  submission: async (f, d) => {
+    const pad = f.querySelector('.sigpad')._pad; if (pad.isEmpty()) throw new Error('Sign the submission before sending it.');
+    const pid = S.proj.project.id; const up = await withFile(f, { kind: 'submission', project: pid });
+    await api.post(`/api/projects/${pid}/submissions`, { template_id: d.template_id || null, name: d.name, details: d.details, file_id: up ? up.id : null, signature: pad.dataURL() });
+    after('Submitted for verification');
+  },
+  verify: async (f, d) => { await api.post(`/api/submissions/${d.id}/verify`, { note: d.note }); after('Verified'); },
+  return: async (f, d) => { await api.post(`/api/submissions/${d.id}/return`, { note: d.note }); after('Returned for re-work'); },
+  'add-level': async (f, d) => { await api.post(`/api/projects/${S.proj.project.id}/levels`, d); after('Level added'); },
+  'edit-level': async (f, d) => { await api.patch(`/api/levels/${d.id}`, d); after('Timeline saved'); },
+});
+// moving a level's slider shows its Save button
+document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches('input[data-level]')) { const btn = t.parentElement.querySelector('[data-act=save-progress]'); if (btn) btn.classList.remove('hide'); } });

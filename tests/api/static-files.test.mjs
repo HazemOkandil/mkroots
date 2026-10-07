@@ -61,7 +61,9 @@ test('ETag/304/HEAD/Content-Length', async () => {
   assert.equal(h.status, 200); assert.equal(await h.text(), ''); assert.equal(Number(h.headers.get('content-length')), st.size); assert.equal(h.headers.get('etag'), et);
   assert.equal(r.headers.get('cache-control'), 'no-cache');
   assert.equal((await get('/icon-512.png')).headers.get('cache-control'), 'no-cache');
-  assert.equal((await get('/app.js')).headers.get('cache-control'), 'no-cache');
+  const js = await get('/js/core.js');
+  assert.equal(js.headers.get('cache-control'), 'no-cache');
+  assert.equal(js.headers.get('content-type'), 'text/javascript; charset=utf-8', 'ES modules are served as JavaScript');
 });
 
 test('/fonts/* is cached for a year, immutable; a missing font is still 404', async () => {
@@ -105,7 +107,7 @@ test('HTML only: CSP report-only, frame and referrer headers; SPA fallback', asy
   }
   const m = await get('/manifest.webmanifest');
   for (const h of ['content-security-policy-report-only', 'x-frame-options', 'referrer-policy']) assert.equal(m.headers.get(h), null, h);
-  assert.equal((await get('/app.js')).headers.get('content-security-policy-report-only'), null);
+  assert.equal((await get('/js/core.js')).headers.get('content-security-policy-report-only'), null);
   // never on file or media routes (Chrome's PDF viewer)
   const view = await dlead.req('GET', `/api/files/${fileId}/view`);
   assert.equal(view.status, 200);

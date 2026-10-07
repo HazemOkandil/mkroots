@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const { pipeline } = require('stream');
 const { DatabaseSync } = require('node:sqlite');
 
+const APP_VERSION = '1.2.0'; // the same value as APP_VERSION in public/js/core.js (checked by server-setup/check-assets.js)
 const ROOT = __dirname;
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(ROOT, 'data');
 const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');

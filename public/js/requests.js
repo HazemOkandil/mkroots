@@ -1,0 +1,61 @@
+/* DentFlow requests and problems: their rows, and accept, done, decline, report, escalate, resolve and reopen. */
+import { S, ACT, FORM, api, $, $$, modal, toast, reload, after, isOversight } from './core.js';
+import { esc, ago, urgencyMeter, URGENCY, STATUS, ROLE } from './format.js';
+
+export function reqRow(r) {
+  const canHandle = isOversight() || (S.me.role === 'lead' && S.me.department_id === r.to_department_id) || S.me.id === r.tagged_user_id;
+  const active = r.status === 'open' || r.status === 'accepted';
+  return `<div class="item"><div class="row between wrap"><div class="grow">
+    <div class="row wrap">${urgencyMeter(r.urgency)}<span class="serif ttl">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
+    <div class="muted small">${esc(r.from_name)} asked ${esc(r.to_name)}${r.tagged_name ? ` (${esc(r.tagged_name)})` : ''}${r.project_name ? ` · <a href="#/project/${r.project_id}/requests">${esc(r.project_name)}</a>` : ''} · ${esc(r.created_by_name)}, ${ago(r.created_at)}</div>
+    ${r.details ? `<div class="small" style="margin-top:6px;color:var(--ink-2)">${esc(r.details)}</div>` : ''}${r.response ? `<div class="small muted" style="margin-top:4px">Response: ${esc(r.response)}</div>` : ''}</div>
+    ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm primary" data-act="req-status" data-id="${r.id}" data-status="done">Mark done</button><button class="btn sm ghost danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
+  </div></div>`;
+}
+export function escRow(e, showDept) {
+  const can = isOversight() || (S.me.role === 'lead' && (S.me.department_id === e.department_id || S.me.department_id === e.escalated_to_department_id)) || S.me.id === e.created_by;
+  return `<div class="item"><div class="row between wrap"><div class="grow">
+    <div class="row wrap">${urgencyMeter(e.urgency)}<span class="serif ttl">${esc(e.title)}</span><span class="status ${e.status}">${STATUS[e.status]}</span></div>
+    <div class="muted small">${showDept && e.department_name ? esc(e.department_name) + ' · ' : ''}${e.project_name ? `<a href="#/project/${e.project_id}/problems">${esc(e.project_name)}</a> · ` : ''}${e.escalated_to_name ? `escalated to ${esc(e.escalated_to_name)} · ` : ''}${esc(e.created_by_name)}, ${ago(e.created_at)}</div>
+    ${e.details ? `<div class="small" style="margin-top:6px;color:var(--ink-2)">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted" style="margin-top:4px">Resolution: ${esc(e.resolution)}</div>` : ''}</div>
+    ${can ? `<div class="row">${e.status === 'open' ? `<button class="btn sm primary" data-act="esc-resolve" data-id="${e.id}">Resolve</button>` : `<button class="btn sm ghost" data-act="esc-reopen" data-id="${e.id}">Reopen</button>`}</div>` : ''}
+  </div></div>`;
+}
+const urgencyPicker = (v = 2) => `<div class="urgency-pick" data-pick="urgency">${[1, 2, 3, 4, 5].map((u) => `<button type="button" data-u="${u}" class="${u === v ? 'on' : ''}">${URGENCY[u]}</button>`).join('')}</div><input type="hidden" name="urgency" value="${v}">`;
+// the projects of the department page on screen, plus the open project
+const wsProjects = () => (S.ws ? S.ws.projects : []).concat(S.proj && !(S.ws && S.ws.projects.some((p) => p.id === S.proj.project.id)) ? [S.proj.project] : []);
+export const projectOptions = (selected) => wsProjects().map((p) => `<option value="${p.id}" ${Number(selected) === p.id ? 'selected' : ''}>${esc(p.name)} — ${esc(p.doctor)}</option>`).join('');
+async function loadTagUsers() {
+  const sel = $('select[data-load-users]'), tag = $('#tag-select'); if (!sel || !tag) return;
+  tag.innerHTML = '<option value="">Anyone in the department</option>';
+  try { const { users } = await api.get('/api/users?department=' + sel.value); users.forEach((u) => tag.insertAdjacentHTML('beforeend', `<option value="${u.id}">${esc(u.name)} · ${ROLE[u.role]}</option>`)); } catch { /* ignore */ }
+}
+
+Object.assign(ACT, {
+  'new-request': (el) => { const from = Number(el.dataset.from), pid = el.dataset.project; const others = S.allDepts.filter((d) => d.id !== from); modal(`<h2>Request from another department</h2><p class="lead">Their lead and anyone you tag are notified. They accept, complete or decline it, and you are told either way.</p>
+    <form data-form="add-request"><input type="hidden" name="from_department_id" value="${from}">
+    <div class="two"><label class="field"><span>Ask</span><select class="select" name="to_department_id" data-load-users>${others.map((d) => `<option value="${d.id}">${esc(d.name)}</option>`).join('')}</select></label>
+    <label class="field"><span>Tag someone (optional)</span><select class="select" name="tagged_user_id" id="tag-select"><option value="">Anyone in the department</option></select></label></div>
+    <label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions(pid)}</select></label>
+    <label class="field"><span>What do you need?</span><input class="input" name="title" placeholder="e.g. Updated chair layout for floor 2" required></label>
+    <label class="field"><span>Details</span><textarea class="textarea" name="details"></textarea></label><div class="field"><span>Urgency</span>${urgencyPicker(2)}</div>
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Send request</button></div></form>`, true); loadTagUsers(); },
+  'req-status': async (el) => { try { await api.patch(`/api/requests/${el.dataset.id}`, { status: el.dataset.status }); toast('Request ' + el.dataset.status); reload(); } catch (e) { toast(e.message, 'err'); } },
+  'req-decline': (el) => modal(`<h2>Decline this request</h2><form data-form="req-decline"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Why?</span><textarea class="textarea" name="response" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Decline</button></div></form>`),
+  'new-problem': (el) => { const pid = el.dataset.project, did = el.dataset.dept; modal(`<h2>Report a problem</h2><p class="lead">The coordinator, the CEO and your lead are notified immediately. Set how urgent it is.</p><form data-form="add-problem">${pid ? `<input type="hidden" name="project_id" value="${pid}">` : `<input type="hidden" name="department_id" value="${did}"><label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions()}</select></label>`}
+    <label class="field"><span>Problem</span><input class="input" name="title" placeholder="e.g. Compressor delivery delayed two weeks" required></label><label class="field"><span>Details</span><textarea class="textarea" name="details"></textarea></label>
+    <div class="field"><span>Urgency</span>${urgencyPicker(3)}</div><label class="field"><span>Escalate to another department (optional)</span><select class="select" name="escalated_to_department_id"><option value="">No</option>${S.allDepts.filter((x) => String(x.id) !== String(did)).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Report</button></div></form>`); },
+  'esc-resolve': (el) => modal(`<h2>Resolve this problem</h2><form data-form="esc-resolve"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>How was it resolved?</span><textarea class="textarea" name="resolution" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Mark resolved</button></div></form>`),
+  'esc-reopen': async (el) => { try { await api.patch(`/api/escalations/${el.dataset.id}`, { status: 'open' }); toast('Problem reopened'); reload(); } catch (e) { toast(e.message, 'err'); } },
+});
+Object.assign(FORM, {
+  'add-request': async (f, d) => { await api.post('/api/requests', d); after('Request sent'); },
+  'req-decline': async (f, d) => { await api.patch(`/api/requests/${d.id}`, { status: 'declined', response: d.response }); after('Request declined'); },
+  'add-problem': async (f, d) => { await api.post('/api/escalations', d); after('Problem reported'); },
+  'esc-resolve': async (f, d) => { await api.patch(`/api/escalations/${d.id}`, { status: 'resolved', resolution: d.resolution }); after('Problem resolved'); },
+});
+document.addEventListener('click', (ev) => {
+  const b = ev.target.closest('.urgency-pick button'); if (b) { const wrap = b.parentElement; $$('button', wrap).forEach((x) => x.classList.toggle('on', x === b)); wrap.nextElementSibling.value = b.dataset.u; }
+});
+document.addEventListener('change', (ev) => { if (ev.target.matches('select[data-load-users]')) loadTagUsers(); });

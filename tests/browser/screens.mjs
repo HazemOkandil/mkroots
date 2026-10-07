@@ -81,7 +81,7 @@ const isPhone = (w) => w <= 430;
 const esc = (s) => JSON.stringify(s);
 
 // What the page must show before the screen counts as open (derived from the hash, written for the 1.1 markup).
-function readyExpr(hash) {
+export function readyExpr(hash) {
   let m;
   if ((m = /^#\/dept\/(\d+)\/(\w+)/.exec(hash))) return `!!document.querySelector('.shell .tabs .tab.active[href=${esc(`#/dept/${m[1]}/${m[2]}`)}]')`;
   if ((m = /^#\/setup\/(\w+)/.exec(hash)) || (m = /^#\/logins\/(\w+)/.exec(hash))) return `!!document.querySelector('.shell .tabs .tab.active[href=${esc(hash)}]')`;
@@ -91,9 +91,9 @@ function readyExpr(hash) {
   if (hash === '#/activity') return `!!document.querySelector('#activity-list')`;
   return `!!document.querySelector('.shell h1')`;
 }
-const PROBLEM_EXPR = `!!document.querySelector('.toast.err') || /Could not load|That page does not exist|Not found/.test(document.querySelector('.content, .fin-main, #drawer-root')?.innerText || '')`;
+export const PROBLEM_EXPR =`!!document.querySelector('.toast.err') || /Could not load|That page does not exist|Not found/.test(document.querySelector('.content, .fin-main, #drawer-root')?.innerText || '')`;
 
-async function openScreen(page, screen) {
+export async function openScreen(page, screen) {
   const here = await page.eval('location.hash');
   // A drawer opens over the home page, never over whatever was shot before; a screen shot again from the same hash starts from home too.
   const fromHome = (screen.hash.startsWith('#/project/') && !here.startsWith('#/project/')) || (here === screen.hash && !screen.setup);

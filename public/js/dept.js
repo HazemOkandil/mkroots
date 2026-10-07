@@ -1,0 +1,107 @@
+/* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Documents, Team, and Calls & visits. */
+import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, modsOf, TAB_ORDER, MODULE_INFO } from './core.js';
+import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, ROLE } from './format.js';
+import { reqRow, escRow, projectOptions } from './requests.js';
+import { accountingView } from './accounting.js';
+import { marketingView, shotsTabView } from './marketing.js';
+import { dropzone, withFile } from './upload.js';
+
+export const goAttrs = (to, label) => `data-act="go" data-to="${esc(to)}" tabindex="0" role="link" aria-label="${esc(label)}"`; // clickable cards/rows: focusable, Enter/Space open them
+export const deptOptions = (selected, includeAll) => (includeAll ? `<option value="all" ${selected === 'all' ? 'selected' : ''}>All departments</option>` : '') + S.allDepts.map((d) => `<option value="${d.id}" ${String(selected) === String(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`).join('');
+// the verified counts of a project card/row (projectRows)
+const rowProgress = (p) => progressLine({ templates: p.tpl_total, verifiedTemplates: p.tpl_verified, waiting: p.added, extraVerified: p.extra_verified, verifiedSubmissions: p.done });
+const projectCard = (p) => `<div class="card" style="--c:${esc(p.department_color)}" ${goAttrs('#/project/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} data-q="${esc((p.name + ' ' + (p.doctor || '')).toLowerCase())}">
+  <div class="row between"><span class="phase ${esc(p.phase)}"><i></i>${esc(phaseLabel(p.phase))}</span>${isOversight() ? `<span class="muted tiny">${esc(p.department_name)}</span>` : ''}</div>
+  <h3>${esc(p.name)}</h3><div class="doctor">${esc(p.doctor)}</div>
+  <div class="sigs">${p.first_signature ? `<img src="${sigSrc(p.first_signature)}" alt="Signature">` : ''}${p.members ? `<span class="muted tiny">${p.members} signed on</span>` : '<span class="none">No one has signed on yet</span>'}</div>
+  <div class="progress-text">${esc(rowProgress(p))}</div>
+  <div class="meta"><span class="${p.open_issues ? 'warn' : ''}">Issues <b>${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div>
+  ${p.progress != null ? `<div class="mini-bar"><i style="width:${p.progress}%"></i></div>` : ''}</div>`;
+
+export const projectRow = (p) => `<div class="item clickable" ${goAttrs('#/project/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} style="box-shadow:inset 3px 0 0 ${esc(p.department_color)}">
+  <div class="row between wrap"><div class="grow"><div class="row"><span class="serif pname">${esc(p.name)}</span><span class="phase ${p.phase}"><i></i>${phaseLabel(p.phase)}</span></div>
+  <div class="muted small">${esc(p.doctor)} · ${esc(p.department_name)}${p.members ? ` · ${p.members} signed on` : ''}</div><div class="progress-text muted small">${esc(rowProgress(p))}</div></div>
+  <div class="counts"><span>Issues <b class="${p.open_issues ? 'red' : ''}">${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div></div></div>`;
+
+// quick client-side search over a project grid (name or doctor); the text survives auto-refresh
+const PQ = {};
+export const projSearch = (key, n) => (n > 1 ? `<div class="filters proj-search"><input class="input" type="search" data-filter="projects" data-key="${esc(key)}" value="${esc(PQ[key] || '')}" placeholder="Search by project or doctor" aria-label="Search projects by name or doctor" autocomplete="off"><span class="muted small" data-proj-count aria-live="polite"></span></div>` : '');
+export function projFilter() { const inp = $('#app [data-filter=projects]'); if (!inp) return; const v = inp.value.trim().toLowerCase(); PQ[inp.dataset.key] = inp.value; const cards = $$('#app .grid > .card[data-q]'); let shown = 0;
+  cards.forEach((c) => { const hit = !v || c.dataset.q.includes(v); c.classList.toggle('hide', !hit); if (hit) shown++; });
+  const cnt = $('#app [data-proj-count]'); if (cnt) cnt.textContent = v ? (shown ? `${shown} of ${cards.length}` : 'No projects match') : ''; }
+export function fileRow(f, o = {}) {
+  const canDelete = isOversight() || f.uploaded_by === S.me.id;
+  return `<div class="item file-row"><div class="icon">${ext(f.original_name)}</div><div class="grow"><div class="ellipsis">${esc(f.title || f.original_name)}</div>
+    <div class="muted small ellipsis">${esc(f.original_name)} · ${fmtSize(f.size)} · ${esc(f.uploaded_by_name)}, ${ago(f.created_at)}${o.project && f.project_name ? ` · <a href="#/project/${f.project_id}/papers">${esc(f.project_name)}</a>` : ''}${o.scope ? ` · ${f.department_id ? esc(f.department_name) : 'All departments'}` : ''}</div></div>
+    <div class="row"><a class="btn sm" href="/api/files/${f.id}/view" target="_blank" rel="noopener">View</a><a class="btn sm" href="/api/files/${f.id}/download">Download</a>${canDelete ? `<button class="btn sm ghost danger" data-act="file-del" data-id="${f.id}" aria-label="Delete">✕</button>` : ''}</div></div>`;
+}
+const LOG_KIND = { call_in: 'Incoming call', call_out: 'Outgoing call', visit: 'Visit', paper: 'Paper received', other: 'Other' };
+const logRow = (l) => `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="log-kind">${LOG_KIND[l.kind] || l.kind}</span><span class="serif ttl">${esc(l.subject)}</span></div>
+  <div class="muted small">${l.contact ? esc(l.contact) : ''}${l.phone ? ' · ' + esc(l.phone) : ''}${l.contact || l.phone ? ' · ' : ''}${esc(l.created_by_name)}, ${ago(l.created_at)}</div>${l.notes ? `<div class="small" style="margin-top:6px;color:var(--ink-2)">${esc(l.notes)}</div>` : ''}</div>
+  ${isOversight() || l.created_by === S.me.id ? `<button class="btn sm ghost danger" data-act="del-log" data-id="${l.id}" aria-label="Delete">✕</button>` : ''}</div></div>`;
+
+async function viewDept(id, tab) {
+  const d = await api.get(`/api/departments/${id}/workspace`); S.ws = d;
+  const dep = d.department, leads = d.members.filter((m) => m.role === 'lead');
+  const canCreate = isOversight() || (S.me.role === 'lead' && S.me.department_id === dep.id);
+  const incoming = d.requests.filter((r) => r.to_department_id === dep.id), sent = d.requests.filter((r) => r.from_department_id === dep.id);
+  const openIn = incoming.filter((r) => r.status === 'open' || r.status === 'accepted').length;
+  const openProb = d.escalations.filter((e) => e.status === 'open').length;
+  const mods = dep.modules || [];
+  const counts = { projects: d.projects.length, requests: openIn, problems: openProb, papers: d.papers.length, log: d.logs.length, documents: d.documents.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
+  const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
+  if (!tabs.some((t) => t[0] === tab)) tab = tabs.length ? tabs[0][0] : 'team';
+  let body = '';
+  if (tab === 'projects') body = d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`;
+  else if (tab === 'requests') body = `<div class="cols half">
+      <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list">${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>
+      <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>`;
+  else if (tab === 'problems') body = `<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems reported', 'Use “Report a problem” when something blocks the work.')}</div>`;
+  else if (tab === 'papers') body = `<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f, { project: true })).join('') : empty('No papers uploaded', 'Upload PDFs, photos and site papers from inside a project, or with the button above.')}</div>`;
+  else if (tab === 'documents') body = `<div class="panel list">${d.documents.length ? d.documents.map((f) => fileRow(f, { scope: true })).join('') : empty('No documents shared with ' + esc(dep.name))}</div><p class="hint" style="margin-top:10px">Vendor lists and resources shared by the coordinator or CEO. Every view and download is recorded.</p>`;
+  else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span><b>Finance board</b><small>Live income, expenses, cash, budgets and project margins — animated, in Arabic or English</small></span><span class="btn primary sm">Open</span></a>` + await accountingView(dep, S.accSub || 'journal');
+  else if (tab === 'marketing') body = await marketingView(dep, S.mktSub || 'pipeline');
+  else if (tab === 'shots') body = await shotsTabView(dep);
+  else if (tab === 'log') body = `<div class="panel list">${d.logs.length ? d.logs.map(logRow).join('') : empty('Nothing logged yet', 'Log every client call, visit and paper received, so nothing is lost on a desk.')}</div>`;
+  else if (tab === 'team') body = `<div class="panel list">${d.members.map((m) => `<div class="item row"><span class="grow">${esc(m.name)}</span><span class="muted small">${ROLE[m.role]}</span></div>`).join('') || empty('No one in this department yet')}</div>`;
+  const has = (m) => mods.includes(m);
+  const actions = `<div class="row">${canCreate && has('projects') ? `<button class="btn primary" data-act="new-project" data-dept="${dep.id}">New project</button>` : ''}${tab === 'log' ? `<button class="btn primary" data-act="new-log" data-dept="${dep.id}">Log a call or visit</button>` : ''}${tab === 'accounting' ? `<button class="btn primary" data-act="new-entry">New journal entry</button>` : ''}${has('requests') ? `<button class="btn" data-act="new-request" data-from="${dep.id}">New request</button>` : ''}${has('problems') ? `<button class="btn" data-act="new-problem" data-dept="${dep.id}">Report a problem</button>` : ''}${tab === 'papers' ? `<button class="btn" data-act="upload-paper" data-dept="${dep.id}">Upload paper</button>` : ''}</div>`;
+  return { after: projFilter,
+    eyebrow: 'Department', title: esc(dep.name), sub: leads.length ? 'Lead: ' + leads.map((l) => esc(l.name)).join(', ') : 'No lead assigned yet', actions,
+    html: `<div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/dept/${dep.id}/${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>${body}`,
+  };
+}
+async function viewDocuments() {
+  const d = await api.get('/api/documents');
+  const upload = isOversight() ? `<div class="panel" style="margin-bottom:22px"><div class="panel-head"><h3>Share a document</h3><span class="muted small">Vendor lists, price sheets, resources</span></div>
+    <form class="panel-body" data-form="upload-document"><div class="two"><label class="field"><span>Title</span><input class="input" name="title" placeholder="e.g. Approved vendor list 2026" required></label>
+    <label class="field"><span>Who can see it</span><select class="select" name="department">${deptOptions('all', true)}</select></label></div>${dropzone('Drop the file here or click to choose', true)}<div class="form-error"></div>
+    <div class="form-actions"><button class="btn primary" type="submit">Share document</button></div></form></div>` : '';
+  return { eyebrow: 'Shared resources', title: 'Documents', sub: isOversight() ? 'Everything shared with the departments. Every view and download is recorded in the activity feed.' : 'Shared with your department by the coordinator and CEO.',
+    html: `${upload}<div class="panel list">${d.documents.length ? d.documents.map((f) => fileRow(f, { scope: true })).join('') : empty('No documents shared yet')}</div>` };
+}
+
+VIEWS.dept = (a, b) => viewDept(Number(a), b || TAB_ORDER.find((m) => modsOf(a).includes(m)) || 'team');
+VIEWS.documents = () => viewDocuments();
+
+Object.assign(ACT, {
+  'upload-paper': (el) => { const pid = el.dataset.project; modal(`<h2>Upload paper</h2><p class="lead">PDFs, photos, permits and site papers. Visible to your department, the coordinator and the CEO.</p><form data-form="upload-paper">
+    <input type="hidden" name="department_id" value="${el.dataset.dept || ''}">
+    ${pid ? `<input type="hidden" name="project_id" value="${pid}">` : `<label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions()}</select></label>`}
+    <label class="field"><span>Title</span><input class="input" name="title" placeholder="e.g. Floor 2 electrical drawing, rev B" required></label>${dropzone('Drop the file here or click to choose', true)}
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Upload</button></div></form>`); },
+  'file-del': (el) => confirmModal('Delete this file?', 'It is removed from the system for everyone.', 'Delete', async () => { await api.del(`/api/files/${el.dataset.id}`); toast('File deleted'); reload(); }, true),
+  'new-log': (el) => modal(`<h2>Log a call or visit</h2><p class="lead">Recorded with your name and the time. The coordinator can see every entry.</p><form data-form="add-log"><input type="hidden" name="department_id" value="${el.dataset.dept}">
+    <label class="field"><span>Type</span><select class="select" name="kind">${Object.entries(LOG_KIND).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+    <div class="two"><label class="field"><span>Who</span><input class="input" name="contact" placeholder="e.g. Dr. Mona Adel"></label><label class="field"><span>Phone</span><input class="input" name="phone" placeholder="+20 …"></label></div>
+    <label class="field"><span>About</span><input class="input" name="subject" placeholder="e.g. Asked about the floor 2 timeline" required></label>
+    <label class="field"><span>Notes</span><textarea class="textarea" name="notes" placeholder="What was said, what you did next"></textarea></label>
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`),
+  'del-log': (el) => confirmModal('Delete this entry?', 'It is removed from the log.', 'Delete', async () => { await api.del(`/api/logs/${el.dataset.id}`); toast('Entry deleted'); reload(); }, true),
+});
+Object.assign(FORM, {
+  'add-log': async (f, d) => { await api.post('/api/logs', d); after('Saved to the log'); },
+  'upload-paper': async (f, d) => { const up = await withFile(f, { kind: 'paper', project: d.project_id || '', department: d.department_id || (S.proj ? S.proj.project.department_id : ''), title: d.title }); if (!up) throw new Error('Choose a file to upload.'); after('Paper uploaded'); },
+  'upload-document': async (f, d) => { const up = await withFile(f, { kind: 'document', department: d.department, title: d.title }); if (!up) throw new Error('Choose a file to upload.'); f.reset(); toast('Document shared'); reload(); },
+});
+document.addEventListener('input', (ev) => { if (ev.target.matches('[data-filter=projects]')) projFilter(); });
