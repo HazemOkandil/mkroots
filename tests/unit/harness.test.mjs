@@ -52,6 +52,21 @@ test('the env builder refuses the live port 8080 and non-loopback hosts', async 
   await assert.rejects(buildEnv({ dataDir: path.join(REPO_ROOT, 'data') }), /repo data folder/);
 });
 
+test('the env builder: test-copy mode is the default, testCopy:false leaves DENTFLOW_TEST out', async () => {
+  const made = [];
+  try {
+    const on = await buildEnv({ port: 45130 }); made.push(on);
+    assert.equal(on.env.DENTFLOW_TEST, '1');
+    const off = await buildEnv({ port: 45131, testCopy: false }); made.push(off);
+    assert.ok(!('DENTFLOW_TEST' in off.env), 'DENTFLOW_TEST must not be set at all');
+    assert.equal(off.env.HOST, '127.0.0.1'); assert.equal(off.env.PORT, '45131');
+    const zero = await buildEnv({ port: 45132, testCopy: false, env: { DENTFLOW_TEST: '0' } }); made.push(zero);
+    assert.ok(!('DENTFLOW_TEST' in zero.env));
+    await assert.rejects(buildEnv({ port: 45133, testCopy: false, env: { DENTFLOW_TEST: '1' } }), /disagree/);
+    await assert.rejects(buildEnv({ port: 8080, testCopy: false }), /8080/, 'the live port is refused in both modes');
+  } finally { for (const m of made) fs.rmSync(m.dataDir, { recursive: true, force: true }); }
+});
+
 test('the env builder rejects every PORT that the server would not read as a safe test port', async () => {
   // server.js reads Number(process.env.PORT || 8080): an empty or missing PORT silently means the live port 8080.
   const bad = [undefined, '', '   ', '08080', '8.08e3', '0x1F90', '8080.0', ' 8080', '0', '-1', '65536', '70000', 'abc', 'not-a-port', '12.5', 8080, null];

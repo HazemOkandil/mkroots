@@ -537,3 +537,14 @@ td.muted { color: var(--muted); }
 .fin-door:hover { transform: translateY(-2px); border-color: var(--gold); color: var(--ink); }
 .fin-door b { display: block; font-family: var(--serif); font-size: 20px; font-weight: 500; }
 .fin-door small { color: var(--muted); font-size: 13px; }
+
+/* ---------- TEST COPY strip (shown only when the server runs with DENTFLOW_TEST=1) ---------- */
+#test-strip { position: fixed; top: 0; left: 0; right: 0; height: 24px; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--red-dim); color: #ffe3dc; border-bottom: 1px solid var(--red); font: 700 12px/1 var(--sans); letter-spacing: .14em; pointer-events: none; }
+body.has-test-strip { padding-top: 24px; }
+/* everything that sticks to the top of the window starts under the strip, so the strip never covers a title */
+body.has-test-strip .gate, body.has-test-strip .shell, body.has-test-strip .fin { min-height: calc(100vh - 24px); }
+body.has-test-strip .rail, body.has-test-strip .fin-side { top: 24px; height: calc(100vh - 24px); }
+body.has-test-strip .topbar { top: 24px; }
+body.has-test-strip .rail-back, body.has-test-strip .drawer-back, body.has-test-strip .modal-back { top: 24px; }
+body.has-test-strip .drawer { top: 24px; }
+body.has-test-strip #toast-root { top: 42px; }

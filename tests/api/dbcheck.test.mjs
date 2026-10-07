@@ -61,6 +61,10 @@ test('snapshot of a database whose recent rows live only in -wal', async () => {
     const me = await ceo.req('GET', '/api/me');
     const made = await ceo.req('POST', '/api/projects', { name: 'WAL-ONLY 1', doctor: 'Dr Wal', details: '', department_id: me.json.departments[0].id });
     assert.equal(made.status, 200, made.text);
+    // A live server keeps reading after a write. Its reads settle the read marks in the -shm file; without one more read here, the first
+    // outside reader (the snapshot) would legitimately move a read mark, which is not a change to anyone's data. (In test-copy mode the server
+    // does not read after a write, because queueEmail returns at once.)
+    assert.equal((await ceo.req('GET', '/api/me')).status, 200);
     const files = ['dentflow.db', 'dentflow.db-wal', 'dentflow.db-shm'].map((f) => path.join(d.dataDir, f));
     assert.ok(fs.statSync(files[1]).size > 0, 'the recent rows must still be only in the -wal file');
     const before = hashFiles(files);

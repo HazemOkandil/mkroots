@@ -22,6 +22,52 @@ const MAX_MEDIA_MB = Math.max(50, Number(process.env.MAX_MEDIA_MB || 1024));
 const MAX_MEDIA = MAX_MEDIA_MB * 1024 * 1024; // marketing photos, videos, audio
 const SESSION_DAYS = 14;
 const DEMO = process.argv.includes('--demo');
+const TEST_COPY = process.env.DENTFLOW_TEST === '1'; // a test copy of the real data: no email goes out and no backup runs (see the messages below)
+const TEST_COPY_NO_EMAIL = 'Email is switched off on a test copy.';
+const TEST_COPY_NO_BACKUP = 'Backups are switched off on a test copy.';
+const DATA_NOTE = path.join(DATA_DIR, 'dentflow-data.txt');
+
+// ---------------------------------------------------------------- start-up guards (these run before anything is created in DATA_DIR)
+// DentFlow has moved to the cloud: this folder is only a leftover copy, so it must not start by accident.
+function movedGuard() {
+  const f = path.join(DATA_DIR, 'MOVED-TO-CLOUD.txt');
+  if (process.env.DENTFLOW_ALLOW_AFTER_MOVE === '1' || !fs.existsSync(f)) return;
+  let address = ''; try { address = fs.readFileSync(f, 'utf8').split(/\r?\n/).map((s) => s.trim()).find(Boolean) || ''; } catch { /* unreadable: say it without the address */ }
+  console.error(`\n  DentFlow has moved to ${address || 'its new home'}. This computer no longer runs DentFlow, so it will not start here.\n  Nothing was changed.\n`);
+  process.exit(1);
+}
+// What is in dentflow.db, looked at without changing anything: 'missing' | 'no-users-table' | 'zero-users' | 'ok' | 'unreadable'.
+function databaseState() {
+  const file = path.join(DATA_DIR, 'dentflow.db');
+  let size; try { size = fs.statSync(file).size; } catch { return 'missing'; }
+  if (size === 0) return 'missing';
+  let probe;
+  try {
+    probe = new DatabaseSync(file, { readOnly: true });
+    probe.exec('PRAGMA busy_timeout = 3000');
+    if (!probe.prepare(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'`).get()) return 'no-users-table';
+    return probe.prepare('SELECT 1 FROM users LIMIT 1').get() ? 'ok' : 'zero-users';
+  } catch { return 'unreadable'; } // locked or damaged: the normal start-up reports that with its own error, and nothing is created first
+  finally { try { if (probe) probe.close(); } catch { /* already closed */ } }
+}
+// Refuse to start on a data folder that used to hold DentFlow's data but now has no database or no people in it,
+// instead of quietly creating a new empty system (and a new admin account) next to the lost data.
+function dataGuard() {
+  const hasNote = fs.existsSync(DATA_NOTE);
+  const requireDb = process.env.REQUIRE_EXISTING_DB === '1';
+  if (!hasNote && !requireDb) return;
+  const state = databaseState();
+  if (hasNote && (state === 'missing' || state === 'no-users-table' || state === 'zero-users')) {
+    console.error(`\n  DentFlow will not start: this data folder should hold DentFlow's data (dentflow-data.txt is here) but the database is missing or empty. Nothing was changed. Restore the data folder from a backup, or call the builder.\n`);
+    process.exit(1);
+  }
+  if (requireDb && (state === 'missing' || state === 'no-users-table')) {
+    console.error(`\n  DentFlow will not start: REQUIRE_EXISTING_DB is set but there is no DentFlow database in ${DATA_DIR}. Nothing was changed.\n`);
+    process.exit(1);
+  }
+}
+movedGuard();
+dataGuard();
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'dentflow.db'));
@@ -271,6 +317,14 @@ if (!q.get(`SELECT id FROM users LIMIT 1`)) {
   console.log('  Email:     admin@dentflow.local');
   console.log('  Password:  admin1234   (you will be asked to change it)\n');
 }
+// Once there are people in the database, leave a note in the data folder. From then on, a folder with this note but no database
+// (or an empty one) is refused by dataGuard() instead of being quietly replaced by a new empty system.
+if (!fs.existsSync(DATA_NOTE) && q.get(`SELECT id FROM users LIMIT 1`)) {
+  try {
+    const d = new Date(), day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    fs.writeFileSync(DATA_NOTE, `This folder holds DentFlow's data. Do not delete.\nFirst seen: ${day}\n`, { flag: 'wx' });
+  } catch (e) { if (e.code !== 'EEXIST') console.error('  Could not write dentflow-data.txt:', e.message); }
+}
 
 // ---------------------------------------------------------------- demo data (optional: node server.js --demo)
 if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
@@ -383,7 +437,7 @@ const BRAND_DIR = path.join(DATA_DIR, 'branding'); fs.mkdirSync(BRAND_DIR, { rec
 const setting = (k, d) => { const r = q.get(`SELECT value FROM settings WHERE key=?`, k); return r ? r.value : d; };
 const brandFile = (k) => { const f = setting(k + '_file', ''); return f && fs.existsSync(path.join(BRAND_DIR, f)) ? f : ''; };
 route('GET', '/api/branding', () => ({ name: setting('company_name', 'MK Roots'), tagline: setting('tagline', 'Medical turnkey projects'),
-  logo: brandFile('logo') ? '/api/branding/logo?v=' + encodeURIComponent(brandFile('logo')) : '', photo: brandFile('photo') ? '/api/branding/photo?v=' + encodeURIComponent(brandFile('photo')) : '' }), { public: true });
+  logo: brandFile('logo') ? '/api/branding/logo?v=' + encodeURIComponent(brandFile('logo')) : '', photo: brandFile('photo') ? '/api/branding/photo?v=' + encodeURIComponent(brandFile('photo')) : '', test: TEST_COPY }), { public: true });
 route('GET', '/api/branding/:kind', (ctx) => {
   const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound();
   const f = brandFile(k); if (!f) notFound();
@@ -454,6 +508,7 @@ route('GET', '/api/me', (ctx) => {
     templates: q.all(`SELECT * FROM task_templates ORDER BY department_id, sort, id`),
     unread: q.get(`SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read=0`, u.id).n,
     media_limit_mb: MAX_MEDIA_MB,
+    test: TEST_COPY,
   };
 });
 
@@ -885,17 +940,22 @@ route('POST', '/api/users', async (ctx) => {
     const base = getSet('public_url', '').replace(/\/+$/, '');
     const text = `Hello ${name},\n\nAn account was created for you on DentFlow at MK Roots.\n\nSign in with:\nEmail: ${email}\nTemporary password: ${password}\n\nYou will be asked to choose your own password the first time you sign in.\n${base ? '\nOpen DentFlow: ' + base + '\n' : ''}\nMK Roots · DentFlow`;
     const cfg = mailCfg();
-    if (!cfg.host || !cfg.from) emailError = 'Set up the mail server in Setup → Email first.';
+    if (TEST_COPY) emailError = TEST_COPY_NO_EMAIL;
+    else if (!cfg.host || !cfg.from) emailError = 'Set up the mail server in Setup → Email first.';
     else { try { await smtpSend(cfg, [email], 'Your DentFlow account', text); emailed = true; } catch (e) { emailError = e.message; } }
   }
   return { id: r.lastInsertRowid, password, emailed, emailError };
 });
 route('POST', '/api/users/:id/send-login', async (ctx) => {
   requireAdmin(ctx.user); const u = q.get(`SELECT * FROM users WHERE id=?`, int(ctx.params.id)) || notFound('Person not found.');
-  const cfg = mailCfg(); if (!cfg.host || !cfg.from) bad('Set up the mail server in Setup → Email first.');
+  const cfg = mailCfg(); if (!TEST_COPY && (!cfg.host || !cfg.from)) bad('Set up the mail server in Setup → Email first.');
   const password = String(ctx.body.password || '') || crypto.randomBytes(6).toString('base64url');
   if (password.length < 8) bad('Password must be at least 8 characters.');
   q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, hashPassword(password), u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
+  if (TEST_COPY) { // a test copy sends no email: the coordinator reads the new password from the screen
+    log(ctx.user, 'login_reset', { entity_type: 'user', entity_id: u.id, detail: u.name });
+    return { ok: true, password, emailed: false };
+  }
   const base = getSet('public_url', '').replace(/\/+$/, '');
   const text = `Hello ${u.name},\n\nHere is your DentFlow sign-in.\n\nEmail: ${u.email}\nTemporary password: ${password}\n\nYou will be asked to choose your own password the first time you sign in.\n${base ? '\nOpen DentFlow: ' + base + '\n' : ''}\nMK Roots · DentFlow`;
   try { await smtpSend(cfg, [u.email], 'Your DentFlow sign-in', text); } catch (e) { bad('Could not send the email: ' + e.message); }
@@ -1004,6 +1064,7 @@ const EMAIL_CATS = { request: 'requests', problem: 'problems', security: 'proble
 const mailCfg = () => ({ host: getSet('smtp_host'), port: int(getSet('smtp_port', '')) || (getSet('smtp_secure', 'starttls') === 'ssl' ? 465 : 587), secure: getSet('smtp_secure', 'starttls'), user: getSet('smtp_user'),
   pass: getSet('smtp_pass'), from: getSet('smtp_from'), strict: getSet('smtp_strict', '1') === '1' });
 function smtpSend(cfg, to, subject, text) {
+  if (TEST_COPY) return Promise.reject(new Error(TEST_COPY_NO_EMAIL)); // belt and braces: no caller can send mail from a test copy
   return new Promise((resolve, reject) => {
     let sock, buf = '', waiting = [], replies = [], finished = false;
     const fail = (e) => { if (finished) return; finished = true; clearTimeout(timer); try { sock.destroy(); } catch { /* */ } reject(e); };
@@ -1038,6 +1099,7 @@ function smtpSend(cfg, to, subject, text) {
   });
 }
 function queueEmail(userIds, type, title, body, link) {
+  if (TEST_COPY) return;
   const cfg = mailCfg(); if (!cfg.host || !cfg.from || !userIds.length) return;
   const cats = getSet('email_types', 'requests,problems,submissions').split(','); if (!cats.includes(EMAIL_CATS[type] || 'updates')) return;
   const rows = q.all(`SELECT email FROM users WHERE active=1 AND email_notify=1 AND id IN (${userIds.map(() => '?').join(',')})`, ...userIds).filter((r) => !/@dentflow\.local$/.test(r.email));
@@ -1057,6 +1119,7 @@ async function copyDirNew(src, dst) { // async so the server keeps answering whi
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 let backupRunning = false;
 async function runBackup() {
+  if (TEST_COPY) throw new HttpError(400, TEST_COPY_NO_BACKUP);
   if (backupRunning) throw new HttpError(409, 'A backup is already running. Try again in a minute.');
   const dir = getSet('backup_dir', '').trim(); if (!dir) throw new HttpError(400, 'Choose a backup folder first.');
   if (!fs.existsSync(dir)) throw new HttpError(400, 'That backup folder does not exist on the server computer.');
@@ -1074,7 +1137,7 @@ async function runBackup() {
     return msg;
   } finally { backupRunning = false; }
 }
-setInterval(() => {
+if (!TEST_COPY) setInterval(() => { // a test copy never backs up (it would write into a folder the owner thinks of as the live backup)
   try { const hs = String(getSet('backup_hour', '')).trim(); const hour = hs === '' ? null : int(hs); // '' (Off) must not mean midnight
     if (hour == null || backupRunning || !getSet('backup_dir')) return;
     const d = new Date(); if (d.getHours() === hour && getSet('backup_last_day') !== localDay(d)) runBackup().catch((e) => { putSet('backup_last', now() + ' — FAILED: ' + e.message); console.error('  Backup failed:', e.message); });
@@ -1100,7 +1163,8 @@ route('PATCH', '/api/settings', (ctx) => {
   return { ok: true };
 });
 route('POST', '/api/settings/test-email', async (ctx) => {
-  requireAdmin(ctx.user); const cfg = mailCfg(); if (!cfg.host || !cfg.from) bad('Fill in the mail server and the From address, then save.');
+  requireAdmin(ctx.user); if (TEST_COPY) bad(TEST_COPY_NO_EMAIL);
+  const cfg = mailCfg(); if (!cfg.host || !cfg.from) bad('Fill in the mail server and the From address, then save.');
   const to = str(ctx.body.to, 200) || ctx.user.email;
   try { await smtpSend(cfg, [to], 'DentFlow · test email', 'This is a test from MK Roots DentFlow. Email notifications are working.'); putSet('email_last_ok', now()); }
   catch (e) { putSet('email_last_error', now() + ' — ' + e.message); bad(e.message); }
@@ -1751,5 +1815,25 @@ server.listen(PORT, HOST, () => {
   console.log(`  DentFlow is running.`);
   console.log(`  On this computer:  http://localhost:${PORT}`);
   if (lan) console.log(`  On your network:   http://${lan.address}:${PORT}   (share this with your team)`);
-  console.log(`  Data folder:       ${DATA_DIR}   (back this folder up)\n`);
+  console.log(`  Data folder:       ${DATA_DIR}   (back this folder up)`);
+  if (TEST_COPY) console.log('  TEST COPY:         email and backups are switched off.');
+  console.log('');
 });
+
+// Clean shutdown (Ctrl+C, stop, the console window being closed): finish the requests in progress, fold the write-ahead log into
+// dentflow.db and close it. This is extra safety, never a substitute for a snapshot (tools/backup-before-update.bat).
+let shuttingDown = false, finished = false;
+function shutdown(signal) {
+  if (shuttingDown) return; shuttingDown = true;
+  console.log(`\n  ${signal}: closing DentFlow...`);
+  const finish = () => {
+    if (finished) return; finished = true;
+    try { db.exec('PRAGMA busy_timeout = 1000; PRAGMA wal_checkpoint(TRUNCATE)'); } catch (e) { console.error('  Could not checkpoint the database:', e.message); }
+    try { db.close(); } catch { /* already closed */ }
+    process.exit(0);
+  };
+  setTimeout(() => process.exit(0), 5000).unref(); // hard stop, whatever happens above
+  setTimeout(finish, 3000).unref(); // a long transfer is still running: stop anyway, but still close the database properly
+  try { server.close(finish); if (server.closeIdleConnections) server.closeIdleConnections(); } catch { finish(); }
+}
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) process.on(sig, () => shutdown(sig));

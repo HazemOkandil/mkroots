@@ -12,7 +12,7 @@ export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url
 const ERROR_RE = /Unexpected error|Something went wrong|^\s+at .*server\.js/;
 const LOOPBACK_HOST = '127.0.0.1';
 // variables that would change what the server does if they leaked in from the caller's shell
-const SCRUB = ['DATA_DIR', 'PORT', 'HOST', 'TRUST_PROXY', 'SESSION_COOKIE', 'MAX_MEDIA_MB', 'DENTFLOW_TEST'];
+const SCRUB = ['DATA_DIR', 'PORT', 'HOST', 'TRUST_PROXY', 'SESSION_COOKIE', 'MAX_MEDIA_MB', 'DENTFLOW_TEST', 'REQUIRE_EXISTING_DB', 'DENTFLOW_ALLOW_AFTER_MOVE'];
 
 export function freePort() {
   return new Promise((resolve, reject) => {
@@ -29,7 +29,14 @@ export function freePort() {
 export async function buildEnv(opts = {}) {
   // Decide the port, merge the overrides, then validate the MERGED value the server will really parse (server.js: Number(process.env.PORT || 8080)).
   const wanted = opts.port ?? (opts.env && 'PORT' in opts.env ? opts.env.PORT : await freePort());
-  const env = { DATA_DIR: opts.dataDir, PORT: String(wanted), HOST: LOOPBACK_HOST, DENTFLOW_TEST: '1', ...(opts.env || {}) };
+  // Test-copy mode (DENTFLOW_TEST=1) is the default, as in spec 17.21. { testCopy: false } runs the server the way the live one runs:
+  // DENTFLOW_TEST is left out completely (launch() also scrubs it from the caller's shell), so email and backups are switched on.
+  const testCopy = opts.testCopy !== false;
+  const env = { DATA_DIR: opts.dataDir, PORT: String(wanted), HOST: LOOPBACK_HOST, ...(testCopy ? { DENTFLOW_TEST: '1' } : {}), ...(opts.env || {}) };
+  if (!testCopy && 'DENTFLOW_TEST' in env) {
+    if (String(env.DENTFLOW_TEST ?? '') !== '' && env.DENTFLOW_TEST !== '0') throw new Error('Refusing to start: testCopy:false and env.DENTFLOW_TEST disagree.');
+    delete env.DENTFLOW_TEST;
+  }
   const rawPort = typeof env.PORT === 'string' || typeof env.PORT === 'number' ? String(env.PORT).trim() : '';
   const port = /^\d+$/.test(rawPort) ? Number(rawPort) : NaN;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Refusing to start a test server: PORT must be a whole number from 1 to 65535 (got ${JSON.stringify(env.PORT)}); an empty PORT would make the server use the live port 8080.`);

@@ -24,7 +24,7 @@ const ACTION = {
   submission_returned: 'returned', submission_deleted: 'removed submission', level_added: 'added level', progress_updated: 'updated progress', timeline_changed: 'changed timeline',
   level_deleted: 'removed level', paper_uploaded: 'uploaded paper', document_uploaded: 'uploaded document', document_viewed: 'opened file', document_downloaded: 'downloaded file',
   file_deleted: 'deleted file', request_sent: 'sent request', request_accepted: 'accepted request', request_done: 'completed request', request_declined: 'declined request', request_open: 'reopened request',
-  problem_reported: 'reported problem', problem_resolved: 'resolved problem', problem_reopened: 'reopened problem', user_created: 'added person', user_updated: 'updated person',
+  problem_reported: 'reported problem', problem_resolved: 'resolved problem', problem_reopened: 'reopened problem', user_created: 'added person', user_updated: 'updated person', login_emailed: 'emailed a new password', login_reset: 'made a new password',
   task_defined: 'defined submission task', task_removed: 'removed submission task', log_added: 'logged', media_uploaded: 'uploaded media', media_viewed: 'opened media', media_downloaded: 'downloaded media', media_deleted: 'deleted media', shot_added: 'requested a shot', shot_approved: 'approved a shot', shot_reshoot: 'asked for a reshoot', permission_set: 'set publishing permission', device_added: 'added a device', episode_added: 'added an episode', entry_drafted: 'drafted journal entry', entry_posted: 'posted journal entry', entry_voided: 'voided journal entry', account_added: 'added account', department_updated: 'changed department', department_removed: 'removed department', settings_changed: 'changed settings',
 };
 const urgencyMeter = (u) => `<span class="urgency" data-u="${u}" title="${URGENCY[u]}"><i></i><i></i><i></i><i></i><i></i></span>`;
@@ -154,7 +154,7 @@ async function renderView(parts) {
   } catch (e) { out = { title: 'Could not load', html: empty('Could not load this page.', esc(e.message)) }; }
   const md = await meP; if (!S.me) return;
   if (md) { if (S.meSig && meSig(md) !== S.meSig) { setMe(md); toast('Your access was updated by the coordinator'); return render(); } setMe(md); }
-  $('#app').innerHTML = out.fullPage ? out.html : shellHtml(out, parts);
+  $('#app').innerHTML = out.fullPage ? testStripHtml() + out.html : shellHtml(out, parts);
   if (out.after) out.after();
   tabFades();
   if (S.refocusTo) { $(`#app [data-to="${CSS.escape(S.refocusTo)}"]`)?.focus(); S.refocusTo = null; } // back to the card the drawer was opened from
@@ -191,7 +191,7 @@ function shellHtml(out, parts) {
     if (modsOf(me.department_id).includes('documents')) links += nav('#/documents', 'Documents', parts[0] === 'documents');
     if (canFinUI()) links += nav('#/finance', 'Finance', parts[0] === 'finance');
   }
-  return `<div class="shell">
+  return `${testStripHtml()}<div class="shell">
     <div class="rail-back ${S.railOpen ? '' : 'hide'}" data-act="rail-close"></div>
     <aside class="rail ${S.railOpen ? 'open' : ''}">
       ${brandHtml()}
@@ -210,9 +210,10 @@ function shellHtml(out, parts) {
       <div class="content">${out.html}</div>
     </div></div>`;
 }
+const testStripHtml = () => (S.test ? '<div id="test-strip" role="note">TEST COPY</div>' : '');
 function gate(inner) {
   const photo = S.branding.photo;
-  return `<div class="gate"><div class="gate-art ${photo ? '' : 'logo-hero'}" ${photo ? `style="background-image:url('${cssUrl(photo)}')"` : ''}>${photo ? '' : ROOTS_ART + `<div class="hero-logo"><img src="${esc(S.branding.logo || 'logo.png')}" alt="${esc(S.branding.name)}"></div>`}<div class="tag"><div class="eyebrow">Smart medical turnkey projects</div><h2>Every project, every department, <em>one place.</em></h2><p>From concept and design to installation — submitted, verified and tracked step by step.</p></div></div>
+  return `${testStripHtml()}<div class="gate"><div class="gate-art ${photo ? '' : 'logo-hero'}" ${photo ? `style="background-image:url('${cssUrl(photo)}')"` : ''}>${photo ? '' : ROOTS_ART + `<div class="hero-logo"><img src="${esc(S.branding.logo || 'logo.png')}" alt="${esc(S.branding.name)}"></div>`}<div class="tag"><div class="eyebrow">Smart medical turnkey projects</div><h2>Every project, every department, <em>one place.</em></h2><p>From concept and design to installation — submitted, verified and tracked step by step.</p></div></div>
     <div class="gate-form"><div class="gate-card">${photo ? brandHtml() : ''}${inner}</div></div></div>`;
 }
 function loginView() {
@@ -941,7 +942,11 @@ const ACT = {
   'test-email': async (el) => { el.disabled = true; try { const r = await api.post('/api/settings/test-email', {}); toast('Test email sent to ' + r.to); } catch (e) { toast(e.message, 'err'); } finally { el.disabled = false; } }, // no reload: it would wipe SMTP fields typed but not saved yet
   'run-backup': async (el) => { el.disabled = true; try { const r = await api.post('/api/backup/run'); toast('Backup done'); reload(); } catch (e) { toast(e.message, 'err'); el.disabled = false; } },
   'kill-session': (el) => confirmModal('Sign this device out?', 'They will need to sign in again on it.', 'Sign out', async () => { await api.del(`/api/sessions/${el.dataset.id}`); toast('Signed out'); reload(); }, true),
-  'email-login': (el) => confirmModal(`Email a new password to ${esc(el.dataset.name)}?`, `A new temporary password is generated and sent to ${esc(el.dataset.email)}. Their old password stops working and they will choose a new one at sign-in.`, 'Send', async () => { const r = await api.post(`/api/users/${el.dataset.id}/send-login`, {}); toast('Sent to ' + r.sent_to); }), // a button, so it belongs in ACT (it sat in FORM and never ran)
+  'email-login': (el) => confirmModal(S.test ? `Make a new password for ${esc(el.dataset.name)}?` : `Email a new password to ${esc(el.dataset.name)}?`,
+    S.test ? 'This is a test copy, so no email is sent. A new temporary password is made and shown on screen. Their old password stops working and they will choose a new one at sign-in.' : `A new temporary password is generated and sent to ${esc(el.dataset.email)}. Their old password stops working and they will choose a new one at sign-in.`,
+    S.test ? 'Make password' : 'Send', async () => { const r = await api.post(`/api/users/${el.dataset.id}/send-login`, {});
+      if (r.emailed === false && r.password) setTimeout(() => modal(`<h2>New password for ${esc(el.dataset.name)}</h2><p class="lead">No email was sent because this is a test copy. Give them this temporary password yourself:</p><p class="lead"><strong>${esc(r.password)}</strong></p><div class="form-actions"><button class="btn primary" data-act="modal-close">Done</button></div>`), 0); // opens after confirmModal has closed itself
+      else toast('Sent to ' + r.sent_to); }), // a button, so it belongs in ACT (it sat in FORM and never ran)
   'edit-user': (el) => modal(userForm(JSON.parse(el.dataset.user))),
   'del-template': (el) => confirmModal('Remove this task?', 'Existing submissions keep their record; the task no longer appears on new checklists.', 'Remove', async () => { await api.del(`/api/templates/${el.dataset.id}`); await refreshMe(); toast('Task removed'); reload(); }, true),
 };
@@ -1064,7 +1069,8 @@ document.addEventListener('input', markDirty); document.addEventListener('change
 ['dragover', 'dragleave', 'drop'].forEach((t) => document.addEventListener(t, (ev) => { const z = ev.target.closest && ev.target.closest('.dropzone'); if (!z) return; ev.preventDefault(); z.classList.toggle('over', t === 'dragover'); if (t === 'drop' && ev.dataTransfer.files[0]) { const inp = z.querySelector('input'); inp.files = ev.dataTransfer.files; inp.dispatchEvent(new Event('change', { bubbles: true })); } }));
 
 // ---------------------------------------------------------------- boot
-async function loadBranding() { try { S.branding = await api.get('/api/branding'); document.title = `${S.branding.name} · DentFlow`; } catch { /* keep defaults */ } }
+// On a test copy the server says so (test: true). The page then carries a fixed TEST COPY strip and "TEST · " before the title.
+async function loadBranding() { try { S.branding = await api.get('/api/branding'); S.test = !!S.branding.test; document.title = `${S.test ? 'TEST · ' : ''}${S.branding.name} · DentFlow`; document.body.classList.toggle('has-test-strip', S.test); } catch { /* keep defaults */ } }
 const initials = () => { const w = S.branding.name.trim().split(/\s+/); return (w[0].length <= 3 && w[0] === w[0].toUpperCase() ? w[0] : w.map((x) => x[0]).join('').slice(0, 2)).toUpperCase() || 'MK'; };
 const brandHtml = () => { const w = S.branding.name.trim().split(/\s+/); const first = w[0] || 'MK', rest = w.slice(1).join(' ');
   return `<a class="brand" href="#/" aria-label="${esc(S.branding.name)}">${S.branding.logo || S.branding.name.trim().toLowerCase() === 'mk roots' ? `<img src="${esc(S.branding.logo || 'logo.png')}" alt="${esc(S.branding.name)}">` : `<span class="mark"><span class="mk">${esc(first.toUpperCase())}</span>${rest ? `<span class="roots">${esc(rest.toUpperCase())}</span>` : ''}<span class="tk">${esc((S.branding.tagline || 'DentFlow').toUpperCase())}</span></span>`}</a>`; };
