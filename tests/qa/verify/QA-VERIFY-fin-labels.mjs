@@ -10,11 +10,11 @@ const { finDate, finBucketLabel } = new Function('finLoc', code + '\nreturn { fi
 const fmtDate = new Function(grab(appSrc, 'fmtDate') + '\nreturn fmtDate;')();
 const cps = (s) => [...s].map((c) => 'U+' + c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')).join(' ');
 // real buckets from server
-const BASE = 'http://127.0.0.1:8099'; let ck = '';
+const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099'); let ck = '';
 const lr = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'qa-api.acclead@dentflow.local', password: 'QaUser!2026b' }) });
-ck = /dfsession=([^;]*)/.exec(lr.headers.get('set-cookie'))[1];
+ck = new RegExp((process.env.SESSION_COOKIE || 'dfsession') + '=([^;]*)').exec(lr.headers.get('set-cookie'))[1];
 for (const range of ['12w', '4w', '7d', '12m']) {
-  const ov = await (await fetch(BASE + '/api/fin/overview?range=' + range, { headers: { cookie: 'dfsession=' + ck } })).json();
+  const ov = await (await fetch(BASE + '/api/fin/overview?range=' + range, { headers: { cookie: (process.env.SESSION_COOKIE || 'dfsession') + '=' + ck } })).json();
   const n = ov.series.length;
   console.log(`\nrange ${range} (n=${n})`);
   for (const b of ov.series.slice(0, 4)) { const lab = finBucketLabel(b, n); console.log(`  ${b.from} -> ${JSON.stringify(lab)}  [${cps(lab)}]  hasRLM=${lab.includes('\u200f')}`); }

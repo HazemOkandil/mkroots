@@ -1,17 +1,17 @@
 // QA-VERIFY skeptic re-check for HTTP robustness verdicts (A1, A8, A9, A10, A11, A20/U9). Target 127.0.0.1:8099 only.
 // Writes nothing except login/logout rows: every probe below fails before any insert.
-const BASE = 'http://127.0.0.1:8099';
+const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099');
 const jar = {};
 async function req(who, method, path, body, opts = {}) {
   const headers = { ...(opts.headers || {}) };
-  if (who && jar[who]) headers.cookie = (opts.pre || '') + 'dfsession=' + jar[who] + (opts.post || '');
+  if (who && jar[who]) headers.cookie = (opts.pre || '') + (process.env.SESSION_COOKIE || 'dfsession') + '=' + jar[who] + (opts.post || '');
   if (opts.cookie !== undefined) headers.cookie = opts.cookie;
   let payload;
   if (opts.raw !== undefined) payload = opts.raw;
   else if (body !== undefined) { headers['content-type'] = 'application/json'; payload = typeof body === 'string' ? body : JSON.stringify(body); }
   const res = await fetch(BASE + path, { method, headers, body: payload, redirect: 'manual' });
   const text = await res.text();
-  const sc = res.headers.get('set-cookie'); if (sc && who) { const m = /dfsession=([^;]*)/.exec(sc); if (m && m[1]) jar[who] = m[1]; }
+  const sc = res.headers.get('set-cookie'); if (sc && who) { const m = new RegExp((process.env.SESSION_COOKIE || 'dfsession') + '=([^;]*)').exec(sc); if (m && m[1]) jar[who] = m[1]; }
   let json = null; try { json = JSON.parse(text); } catch {}
   return { status: res.status, json, text: text.slice(0, 120) };
 }

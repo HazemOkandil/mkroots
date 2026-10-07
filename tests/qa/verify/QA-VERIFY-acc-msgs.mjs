@@ -1,8 +1,8 @@
 // QA-VERIFY: what error text the Arabic accounting screens receive from the server (app.js shows data.error verbatim).
-const BASE = 'http://127.0.0.1:8099'; let ck = '';
+const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099'); let ck = '';
 const r0 = await fetch(BASE + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'accounting@dentflow.local', password: 'demo1234' }) });
-ck = /dfsession=([^;]*)/.exec(r0.headers.get('set-cookie'))[1];
-const call = async (m, p, b) => { const r = await fetch(BASE + p, { method: m, headers: { cookie: 'dfsession=' + ck, 'content-type': 'application/json' }, body: b && JSON.stringify(b) }); return [r.status, await r.text()]; };
+ck = new RegExp((process.env.SESSION_COOKIE || 'dfsession') + '=([^;]*)').exec(r0.headers.get('set-cookie'))[1];
+const call = async (m, p, b) => { const r = await fetch(BASE + p, { method: m, headers: { cookie: (process.env.SESSION_COOKIE || 'dfsession') + '=' + ck, 'content-type': 'application/json' }, body: b && JSON.stringify(b) }); return [r.status, await r.text()]; };
 const A = JSON.parse((await call('GET', '/api/acc/accounts'))[1]); const id = Object.fromEntries(A.accounts.map((a) => [a.number, a.id]));
 const L = (n, d, c, cc) => ({ account_id: id[n], debit: d, credit: c, cost_center_id: cc });
 const cases = {

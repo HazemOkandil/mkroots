@@ -1,4 +1,4 @@
-import { req, jar, load, save, check, expectStatus, SIG, upload, BASE } from './lib.mjs';
+import { req, jar, load, save, check, expectStatus, SIG, upload, BASE, COOKIE } from './lib.mjs';
 Object.assign(jar, load('jar.json'));
 const P = load('qa-projects.json'); const W = load('wf.json');
 const NASTY = { long: 'QA-API ' + 'x'.repeat(5000), arabic: 'QA-API مشروع عيادة الأسنان — د. أحمد', emoji: 'QA-API 🦷✨👩‍⚕️', html: 'QA-API <script>alert(1)</script><img src=x onerror=alert(2)>', empty: '', spaces: '   ', sqlish: "QA-API '); DROP TABLE users;--", nul: 'QA-API a\u0000b' };
@@ -12,7 +12,7 @@ for (const [m, p] of [['POST', '/api/projects'], ['PATCH', '/api/me'], ['POST', 
 expectStatus('invalid JSON -> 400', await raw('admin', 'POST', '/api/projects', '{bad'), 400);
 check('notifications/read ids:5 -> not 500', (await req('dmem', 'POST', '/api/notifications/read', { ids: 5 })).status < 500, '');
 check('notifications/read ids:{} -> not 500', (await req('dmem', 'POST', '/api/notifications/read', { ids: {} })).status < 500, '');
-let r = await req(null, 'GET', '/api/me', undefined, { headers: { cookie: 'dfsession=%E0%A4%A' } }); check('malformed cookie -> 401 not 500', r.status === 401, `got ${r.status}`);
+let r = await req(null, 'GET', '/api/me', undefined, { headers: { cookie: COOKIE + '=%E0%A4%A' } }); check('malformed cookie -> 401 not 500', r.status === 401, `got ${r.status}`);
 r = await req(null, 'GET', '/api/branding', undefined, { headers: { cookie: 'x=%' } }); check('malformed unrelated cookie on public endpoint -> 200', r.status === 200, `got ${r.status}`);
 r = await req('dmem', 'POST', `/api/upload?kind=paper&project=${W.pid}`, undefined, { raw: Buffer.from('x'), headers: { 'x-file-name': '%E0%A4%A.pdf' } }); check('malformed x-file-name -> 4xx', r.status >= 400 && r.status < 500, `got ${r.status}`);
 r = await req(null, 'GET', '/%E0%A4%A'); check('malformed static path -> 4xx', r.status >= 400 && r.status < 500, `got ${r.status}`);
@@ -102,7 +102,7 @@ check('admin notified of lockout', (await req('admin', 'GET', '/api/notification
 const lockedSession = await req('lockout', 'GET', '/api/me'); console.log('   existing session of locked account still valid:', lockedSession.status);
 
 // --- logout
-await req('desmem2', 'POST', '/api/logout'); const tok = load('jar.json').desmem2; r = await req(null, 'GET', '/api/me', undefined, { headers: { cookie: 'dfsession=' + tok } }); expectStatus('old cookie invalid after logout', r, 401);
+await req('desmem2', 'POST', '/api/logout'); const tok = load('jar.json').desmem2; r = await req(null, 'GET', '/api/me', undefined, { headers: { cookie: COOKIE + '=' + tok } }); expectStatus('old cookie invalid after logout', r, 401);
 
 // --- departments
 r = await req('admin', 'POST', '/api/departments', { name: 'QA-API Dept <b>x</b>' }); expectStatus('admin creates dept', r, 200); const qd = r.json.id;

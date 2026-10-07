@@ -1,0 +1,82 @@
+// Tiny HTTP client for tests: one cookie jar per Client, and helpers to sign in as the demo people.
+export const DEMO = {
+  ceo: 'ceo@dentflow.local', dlead: 'design.lead@dentflow.local', dmem: 'designer@dentflow.local',
+  slead: 'site.lead@dentflow.local', smem: 'site.engineer@dentflow.local', ilead: 'installation@dentflow.local',
+  sales: 'sales@dentflow.local', mkt: 'marketing@dentflow.local', acc: 'accounting@dentflow.local', rec: 'reception@dentflow.local',
+};
+export const DEMO_PW = 'demo1234';
+export const ADMIN = { email: 'admin@dentflow.local', first: 'admin1234', pw: 'TestAdmin!2026x' };
+const TEMP_PW = 'TempUser!2026a';
+const USER_PW = 'TestUser!2026b';
+
+export class Client {
+  constructor(base) { this.base = base; this.cookie = ''; }
+
+  // Remember the first name=value pair of a Set-Cookie header and send it back later, whatever the cookie is called.
+  #remember(res) {
+    const list = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [res.headers.get('set-cookie')].filter(Boolean);
+    for (const sc of list) {
+      const pair = sc.split(';')[0].trim(); const i = pair.indexOf('=');
+      if (i > 0) this.cookie = pair.slice(i + 1) === '' ? '' : pair; // an emptied cookie means signed out
+    }
+  }
+
+  async req(method, path, body, opts = {}) {
+    const headers = { ...(opts.headers || {}) };
+    if (this.cookie) headers.cookie = this.cookie;
+    let payload;
+    if (opts.raw !== undefined) payload = opts.raw;
+    else if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
+    const res = await fetch(this.base + path, { method, headers, body: payload, redirect: 'manual' });
+    this.#remember(res);
+    const text = await res.text();
+    let json = null; try { json = JSON.parse(text); } catch { /* not JSON */ }
+    return { status: res.status, json, text, headers: res.headers };
+  }
+
+  login(email, pw) { return this.req('POST', '/api/login', { email, password: pw }); }
+
+  upload(path, filename, buf, headers = {}) {
+    return this.req('POST', path, undefined, { raw: buf, headers: { 'x-file-name': encodeURIComponent(filename), 'content-type': 'application/octet-stream', ...headers } });
+  }
+}
+
+// A signed-in client for one of the demo people, or for the admin (whose first sign-in forces a password change).
+export async function as(demo, who) {
+  const c = new Client(demo.base);
+  if (who === 'admin') {
+    let r = await c.login(ADMIN.email, ADMIN.first);
+    if (r.status === 200) {
+      r = await c.req('POST', '/api/me/password', { current: ADMIN.first, next: ADMIN.pw });
+      if (r.status !== 200) throw new Error(`Admin password change failed: ${r.status} ${r.text}`);
+    } else {
+      r = await c.login(ADMIN.email, ADMIN.pw); // an earlier call already changed it
+      if (r.status !== 200) throw new Error(`Admin sign-in failed: ${r.status} ${r.text}`);
+    }
+    return c;
+  }
+  if (!DEMO[who]) throw new Error(`Unknown demo person "${who}"`);
+  const r = await c.login(DEMO[who], DEMO_PW);
+  if (r.status !== 200) throw new Error(`Sign-in as ${who} failed: ${r.status} ${r.text}`);
+  return c;
+}
+
+let counter = 0;
+// Create a person through the admin API, then sign them in with their own chosen password.
+export async function newUser(demo, admin, { role, department_id, email, name, phone } = {}) {
+  const n = ++counter;
+  email = email || `test.${Date.now().toString(36)}${n}@dentflow.local`;
+  const body = { name: name || `Test User ${n}`, email, role, department_id, password: TEMP_PW };
+  if (phone !== undefined) body.phone = phone;
+  const made = await admin.req('POST', '/api/users', body);
+  if (made.status !== 200) throw new Error(`Creating ${email} failed: ${made.status} ${made.text}`);
+  const first = new Client(demo.base);
+  let r = await first.login(email, TEMP_PW);
+  if (r.status !== 200) throw new Error(`First sign-in for ${email} failed: ${r.status} ${r.text}`);
+  r = await first.req('POST', '/api/me/password', { current: TEMP_PW, next: USER_PW });
+  if (r.status !== 200) throw new Error(`Password change for ${email} failed: ${r.status} ${r.text}`);
+  const client = new Client(demo.base);
+  r = await client.login(email, USER_PW);
+  if (r.status !== 200) throw new Error(`Second sign-in for ${email} failed: ${r.status} ${r.text}`);
+  return { id: made.json.id, email, client };
+}

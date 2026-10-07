@@ -1,10 +1,10 @@
 // QA-VERIFY UI-layout reproducer: probe existing QA sessions (jar.json) and find data for U2/U3/U7/U8. 127.0.0.1:8099 only.
 import fs from 'node:fs';
-const BASE = 'http://127.0.0.1:8099';
+const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099');
 const DIR = 'C:/Users/MK/AppData/Local/Temp/claude/D--Claude-code/e7247058-d37e-4461-8ff1-4c0f6e86cbed/scratchpad/qa-tests/';
 const jar = JSON.parse(fs.readFileSync(DIR + 'jar.json', 'utf8'));
 async function get(who, path) {
-  const r = await fetch(BASE + path, { headers: { cookie: 'dfsession=' + jar[who] } });
+  const r = await fetch(BASE + path, { headers: { cookie: (process.env.SESSION_COOKIE || 'dfsession') + '=' + jar[who] } });
   let j = null; try { j = await r.json(); } catch {}
   return { status: r.status, json: j };
 }

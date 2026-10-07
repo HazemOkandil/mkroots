@@ -1,14 +1,14 @@
 // QA-VERIFY A23: does scryptSync in /api/login block the event loop? Target 127.0.0.1:8099 only.
 import crypto from 'node:crypto';
-const BASE = 'http://127.0.0.1:8099';
+const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099');
 const jar = {};
 async function req(who, method, path, body) {
-  const headers = {}; if (who && jar[who]) headers.cookie = 'dfsession=' + jar[who];
+  const headers = {}; if (who && jar[who]) headers.cookie = (process.env.SESSION_COOKIE || 'dfsession') + '=' + jar[who];
   let payload; if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   const t0 = performance.now();
   const res = await fetch(BASE + path, { method, headers, body: payload });
   await res.text(); const ms = performance.now() - t0;
-  const sc = res.headers.get('set-cookie'); if (sc && who) { const m = /dfsession=([^;]*)/.exec(sc); if (m && m[1]) jar[who] = m[1]; }
+  const sc = res.headers.get('set-cookie'); if (sc && who) { const m = new RegExp((process.env.SESSION_COOKIE || 'dfsession') + '=([^;]*)').exec(sc); if (m && m[1]) jar[who] = m[1]; }
   return { status: res.status, ms: Math.round(ms), t0, t1: t0 + ms };
 }
 const stats = (a) => { const s = [...a].sort((x, y) => x - y); return `min ${s[0]} median ${s[Math.floor(s.length / 2)]} max ${s[s.length - 1]}`; };

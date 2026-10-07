@@ -1,16 +1,16 @@
 // QA-VERIFY: reproduce A6, A7, U4, U5 against the disposable QA server (127.0.0.1:8099 only).
-const BASE = 'http://127.0.0.1:8099';
+const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099');
 const jar = {};
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 async function req(who, method, path, body, opts = {}) {
   const headers = { ...(opts.headers || {}) };
-  if (who && jar[who]) headers.cookie = 'dfsession=' + jar[who];
+  if (who && jar[who]) headers.cookie = (process.env.SESSION_COOKIE || 'dfsession') + '=' + jar[who];
   let payload;
   if (opts.raw !== undefined) payload = opts.raw;
   else if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   const res = await fetch(BASE + path, { method, headers, body: payload, redirect: 'manual' });
   const text = await res.text();
-  const sc = res.headers.get('set-cookie'); if (sc && who) { const m = /dfsession=([^;]*)/.exec(sc); if (m) jar[who] = m[1]; }
+  const sc = res.headers.get('set-cookie'); if (sc && who) { const m = new RegExp((process.env.SESSION_COOKIE || 'dfsession') + '=([^;]*)').exec(sc); if (m) jar[who] = m[1]; }
   let json = null; try { json = JSON.parse(text); } catch {}
   return { status: res.status, json, text };
 }

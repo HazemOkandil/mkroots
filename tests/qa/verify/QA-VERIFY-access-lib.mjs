@@ -1,10 +1,10 @@
 // QA-VERIFY helper for the "Access control and tools" reproducer. One cookie per user, 127.0.0.1:8099 only.
-export const BASE = 'http://127.0.0.1:8099';
+export const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099');
 export const jar = {};
 export const QA_PW = 'QaUser!2026b', DEMO_PW = 'demo1234', ADMIN_PW = 'QaAdmin!2026x';
 export async function req(who, method, path, body, opts = {}) {
   const headers = { ...(opts.headers || {}) };
-  if (who && jar[who]) headers.cookie = 'dfsession=' + jar[who];
+  if (who && jar[who]) headers.cookie = (process.env.SESSION_COOKIE || 'dfsession') + '=' + jar[who];
   let payload;
   if (opts.raw !== undefined) payload = opts.raw;
   else if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
@@ -12,7 +12,7 @@ export async function req(who, method, path, body, opts = {}) {
   const buf = Buffer.from(await res.arrayBuffer());
   const text = opts.binary ? `<${buf.length} bytes>` : buf.toString('utf8');
   const sc = res.headers.get('set-cookie');
-  if (sc && who) { const m = /dfsession=([^;]*)/.exec(sc); if (m) jar[who] = m[1]; }
+  if (sc && who) { const m = new RegExp((process.env.SESSION_COOKIE || 'dfsession') + '=([^;]*)').exec(sc); if (m) jar[who] = m[1]; }
   let json = null; try { json = JSON.parse(text); } catch {}
   return { status: res.status, json, text, headers: res.headers, setCookie: sc };
 }

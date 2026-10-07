@@ -1,13 +1,13 @@
 // QA-VERIFY skeptic pass: accounting & finance (A2, A3, A21, U15, U10, U6). 127.0.0.1:8099 only, own cookie per user.
 import { DatabaseSync } from 'node:sqlite';
-const BASE = 'http://127.0.0.1:8099';
+const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099');
 const jar = {};
 const log = (...a) => console.log(a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
 async function req(who, method, path, body) {
-  const headers = {}; if (jar[who]) headers.cookie = 'dfsession=' + jar[who];
+  const headers = {}; if (jar[who]) headers.cookie = (process.env.SESSION_COOKIE || 'dfsession') + '=' + jar[who];
   let payload; if (body !== undefined) { headers['content-type'] = 'application/json'; payload = JSON.stringify(body); }
   const res = await fetch(BASE + path, { method, headers, body: payload, redirect: 'manual' });
-  const text = await res.text(); const sc = res.headers.get('set-cookie'); if (sc) { const m = /dfsession=([^;]*)/.exec(sc); if (m) jar[who] = m[1]; }
+  const text = await res.text(); const sc = res.headers.get('set-cookie'); if (sc) { const m = new RegExp((process.env.SESSION_COOKIE || 'dfsession') + '=([^;]*)').exec(sc); if (m) jar[who] = m[1]; }
   let json = null; try { json = JSON.parse(text); } catch {}
   return { status: res.status, text, json };
 }

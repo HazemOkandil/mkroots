@@ -9,3 +9,6 @@ tests/qa/jar.json
 tests/qa/verify/QA-VERIFY-cap-*.json
 node_modules/
 
+# build output and browser-test output
+dist/
+tests/browser/out/
