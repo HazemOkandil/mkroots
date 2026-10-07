@@ -1316,16 +1316,21 @@ q.all(`SELECT id FROM projects WHERE archived=0`).forEach((r) => ensureProjectCo
 const accDeptIds = () => q.all(`SELECT id FROM departments WHERE active=1 AND (','||modules||',') LIKE '%,accounting,%'`).map((r) => r.id);
 const canAcc = (u) => isOversight(u) || accDeptIds().includes(u.department_id);
 const canPost = (u) => isOversight(u) || (u.role === 'lead' && accDeptIds().includes(u.department_id));
-const requireAcc = (u) => { if (!canAcc(u)) forbid('Accounting is not switched on for your department.'); };
+const bi = (ar, en) => `${ar} — ${en}`; // accounting messages are "<Arabic> — <English>"; the screen shows the part that matches its language
+const NO_ACCESS = bi('ليس لديك صلاحية لهذا الإجراء', 'You do not have access to this.');
+const NO_ENTRY = bi('القيد غير موجود', 'Entry not found.');
+const NOT_ACC = bi('المحاسبة غير مفعّلة لقسمك', 'Accounting is not switched on for your department.');
+const requireAcc = (u) => { if (!canAcc(u)) forbid(NOT_ACC); };
 const money = (v) => Math.round((Number(v) || 0) * 100) / 100;
+const MAX_AMOUNT = 1e12; // money() overflows to Infinity above about 1.8e306 and the reports would then show 0.00
 const accLeadIds = () => accDeptIds().flatMap(leadIds);
 
 route('GET', '/api/acc/accounts', (ctx) => { requireAcc(ctx.user); return { accounts: q.all(`SELECT * FROM acc_accounts ORDER BY number`), cost_centers: q.all(`SELECT c.*, p.department_id FROM acc_cost_centers c LEFT JOIN projects p ON p.id=c.project_id WHERE c.active=1 ORDER BY c.kind, c.name`) }; });
 route('POST', '/api/acc/accounts', (ctx) => {
-  if (!canPost(ctx.user)) forbid('Only the accounting lead or the coordinator can add accounts.');
+  if (!canPost(ctx.user)) forbid(bi('يمكن لرئيس المحاسبة أو المنسق أو الرئيس التنفيذي فقط إضافة الحسابات', 'Only the accounting lead, the coordinator or the CEO can add accounts.'));
   const b = ctx.body; const number = str(b.number, 12).replace(/\D/g, ''); const name = str(b.name, 160);
-  if (!number || !name) bad('Account number and name are required.');
-  if (q.get(`SELECT id FROM acc_accounts WHERE number=?`, number)) bad('That account number already exists.');
+  if (!number || !name) bad(bi('رقم الحساب واسمه مطلوبان', 'Account number and name are required.'));
+  if (q.get(`SELECT id FROM acc_accounts WHERE number=?`, number)) bad(bi('رقم الحساب موجود بالفعل', 'That account number already exists.'));
   const parent = number.length > 1 ? (q.get(`SELECT number FROM acc_accounts WHERE number=? `, number.slice(0, -1)) || q.get(`SELECT number FROM acc_accounts WHERE number=?`, number.slice(0, 2)) || q.get(`SELECT number FROM acc_accounts WHERE number=?`, number.slice(0, 1)) || {}).number || null : null;
   const level = number.length === 1 ? 'main' : number.length >= 4 ? 'detail' : 'sub';
   const nature = ['debit', 'credit', 'both'].includes(b.nature) ? b.nature : (q.get(`SELECT nature FROM acc_accounts WHERE number=?`, number[0]) || { nature: 'debit' }).nature;
@@ -1335,10 +1340,10 @@ route('POST', '/api/acc/accounts', (ctx) => {
   return { id: r.lastInsertRowid };
 });
 route('PATCH', '/api/acc/accounts/:id', (ctx) => {
-  if (!canPost(ctx.user)) forbid();
-  const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, int(ctx.params.id)) || notFound('Account not found.'); const b = ctx.body;
+  if (!canPost(ctx.user)) forbid(NO_ACCESS);
+  const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, int(ctx.params.id)) || notFound(bi('الحساب غير موجود', 'Account not found.')); const b = ctx.body;
   if (b.active !== undefined && !b.active && a.active && q.get(`SELECT l.id FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id WHERE l.account_id=? AND e.status='posted' LIMIT 1`, a.id))
-    bad(`لا يمكن إيقاف الحساب ${a.number} لأن عليه قيود مرحّلة — Account ${a.number} has posted entries and cannot be deactivated.`);
+    bad(bi(`لا يمكن إيقاف الحساب ${a.number} لأن عليه قيود مرحّلة`, `Account ${a.number} has posted entries and cannot be deactivated.`));
   q.run(`UPDATE acc_accounts SET name=?, name_en=?, note=?, cc_type=?, active=? WHERE id=?`, str(b.name ?? a.name, 160) || a.name, str(b.name_en ?? a.name_en, 160), str(b.note ?? a.note, 300),
     ['none', 'devices', 'project', 'any'].includes(b.cc_type) ? b.cc_type : a.cc_type, b.active === undefined ? a.active : (b.active ? 1 : 0), a.id);
   return { ok: true };
@@ -1355,28 +1360,34 @@ route('GET', '/api/acc/entries', (ctx) => { requireAcc(ctx.user); const u = new 
   if (u.searchParams.get('cost_center')) { wh.push('e.id IN (SELECT entry_id FROM acc_lines WHERE cost_center_id=?)'); ps.push(int(u.searchParams.get('cost_center'))); }
   return { entries: entryRows(wh.length ? wh.join(' AND ') : '1=1', ...ps) }; });
 
-const entryDate = (v) => { const d = str(v, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) bad('Enter the entry date.'); return d; };
+// A real calendar day between 2000 and 2100 (the round trip through Date rejects 2026-02-30; the bounds reject 0000-01-01 and 9999-12-31)
+const entryDate = (v) => {
+  const d = str(v, 10); const t = /^\d{4}-\d{2}-\d{2}$/.test(d) ? new Date(d + 'T00:00:00Z') : null;
+  if (!t || isNaN(t) || t.toISOString().slice(0, 10) !== d || d < '2000-01-01' || d > '2100-12-31') bad(bi('أدخل تاريخ قيد صحيحًا', 'Enter a valid entry date.'));
+  return d;
+};
 function validateLines(rawLines) {
   const lines = (Array.isArray(rawLines) ? rawLines : []).filter((l) => l && typeof l === 'object').map((l, i) => ({ account_id: int(l.account_id), debit: money(l.debit), credit: money(l.credit), cost_center_id: int(l.cost_center_id) || null, memo: str(l.memo, 200), sort: i }))
     .filter((l) => l.account_id || l.debit || l.credit); // blank form rows are ignored; anything half-filled is checked below
-  if (lines.length < 2) bad('An entry needs at least one debit line and one credit line.');
+  if (lines.length < 2) bad(bi('يحتاج القيد إلى سطر مدين وسطر دائن على الأقل', 'An entry needs at least one debit line and one credit line.'));
   let dr = 0, cr = 0;
   for (const l of lines) {
-    if (!l.account_id) bad('Choose an account for every line that has an amount.');
-    if (l.debit < 0 || l.credit < 0) bad('Amounts cannot be negative. Put the amount on the other side instead.');
-    if (l.debit > 0 && l.credit > 0) bad('A line is either a debit or a credit, not both.');
-    if (!(l.debit > 0) && !(l.credit > 0)) bad('Every line needs a debit or a credit amount.');
-    const a = q.get(`SELECT * FROM acc_accounts WHERE id=? AND active=1`, l.account_id) || bad('One of the accounts does not exist.');
-    if (a.level !== 'detail') bad(`Account ${a.number} is a heading. Post to a detail account under it.`);
-    const c = l.cost_center_id ? (q.get(`SELECT * FROM acc_cost_centers WHERE id=? AND active=1`, l.cost_center_id) || bad('Cost center not found.')) : null;
+    if (!l.account_id) bad(bi('اختر حسابًا لكل سطر فيه مبلغ', 'Choose an account for every line that has an amount.'));
+    if (!Number.isFinite(l.debit) || !Number.isFinite(l.credit) || l.debit > MAX_AMOUNT || l.credit > MAX_AMOUNT) bad(bi('المبلغ كبير جدًا', 'Amount is too large.'));
+    if (l.debit < 0 || l.credit < 0) bad(bi('لا يمكن أن يكون المبلغ سالبًا. ضعه في الجانب الآخر بدلًا من ذلك', 'Amounts cannot be negative. Put the amount on the other side instead.'));
+    if (l.debit > 0 && l.credit > 0) bad(bi('السطر إما مدين أو دائن وليس الاثنين معًا', 'A line is either a debit or a credit, not both.'));
+    if (!(l.debit > 0) && !(l.credit > 0)) bad(bi('كل سطر يحتاج إلى مبلغ مدين أو دائن', 'Every line needs a debit or a credit amount.'));
+    const a = q.get(`SELECT * FROM acc_accounts WHERE id=? AND active=1`, l.account_id) || bad(bi('أحد الحسابات غير موجود', 'One of the accounts does not exist.'));
+    if (a.level !== 'detail') bad(bi(`الحساب ${a.number} حساب رئيسي. رحّل على حساب تفصيلي تحته`, `Account ${a.number} is a heading. Post to a detail account under it.`));
+    const c = l.cost_center_id ? (q.get(`SELECT * FROM acc_cost_centers WHERE id=? AND active=1`, l.cost_center_id) || bad(bi('مركز التكلفة غير موجود', 'Cost center not found.'))) : null;
     if (a.cc_type !== 'none') {
-      if (!c) bad(`Account ${a.number} ${a.name} must be tied to a cost center (${a.cc_type === 'devices' ? 'the Medical Devices sector' : a.cc_type === 'project' ? 'a project' : 'sector or project'}).`);
-      if (a.cc_type === 'devices' && c.kind !== 'sector') bad(`Account ${a.number} belongs to the Medical Devices sector, not a project.`);
-      if (a.cc_type === 'project' && c.kind !== 'project') bad(`Account ${a.number} must be tied to a specific project.`);
+      if (!c) bad(bi(`الحساب ${a.number} ${a.name} يجب ربطه بمركز تكلفة (${a.cc_type === 'devices' ? 'قطاع الأجهزة الطبية' : a.cc_type === 'project' ? 'مشروع' : 'قطاع أو مشروع'})`, `Account ${a.number} ${a.name} must be tied to a cost center (${a.cc_type === 'devices' ? 'the Medical Devices sector' : a.cc_type === 'project' ? 'a project' : 'sector or project'}).`));
+      if (a.cc_type === 'devices' && c.kind !== 'sector') bad(bi(`الحساب ${a.number} يخص قطاع الأجهزة الطبية وليس مشروعًا`, `Account ${a.number} belongs to the Medical Devices sector, not a project.`));
+      if (a.cc_type === 'project' && c.kind !== 'project') bad(bi(`الحساب ${a.number} يجب ربطه بمشروع محدد`, `Account ${a.number} must be tied to a specific project.`));
     }
     dr += l.debit; cr += l.credit;
   }
-  if (money(dr) !== money(cr)) bad(`Entry does not balance: debits ${money(dr)} vs credits ${money(cr)}.`);
+  if (money(dr) !== money(cr)) bad(bi(`القيد غير متوازن: المدين ${money(dr)} مقابل الدائن ${money(cr)}`, `Entry does not balance: debits ${money(dr)} vs credits ${money(cr)}.`));
   return { lines, total: money(dr) };
 }
 route('POST', '/api/acc/entries', (ctx) => {
@@ -1394,9 +1405,9 @@ route('POST', '/api/acc/entries', (ctx) => {
   return { id: r.lastInsertRowid, entry_no: no };
 });
 route('PATCH', '/api/acc/entries/:id', (ctx) => {
-  requireAcc(ctx.user); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound('Entry not found.');
-  if (e.status !== 'draft') bad('Posted entries cannot be edited. Void it and create a new one.');
-  if (e.created_by !== ctx.user.id && !canPost(ctx.user)) forbid();
+  requireAcc(ctx.user); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
+  if (e.status !== 'draft') bad(bi('لا يمكن تعديل القيد المرحّل. ألغِه وأنشئ قيدًا جديدًا', 'Posted entries cannot be edited. Void it and create a new one.'));
+  if (e.created_by !== ctx.user.id && !canPost(ctx.user)) forbid(NO_ACCESS);
   const b = ctx.body; const date = entryDate(b.date ?? e.date); const { lines } = validateLines(b.lines);
   tx(() => {
     q.run(`UPDATE acc_entries SET date=?, memo=?, return_note='', edited_by=? WHERE id=?`, date, str(b.memo ?? e.memo, 300), ctx.user.id, e.id);
@@ -1407,10 +1418,10 @@ route('PATCH', '/api/acc/entries/:id', (ctx) => {
   return { ok: true };
 });
 route('POST', '/api/acc/entries/:id/post', (ctx) => {
-  if (!canPost(ctx.user)) forbid('Only the accounting lead or the coordinator can post an entry.');
-  const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound('Entry not found.');
-  if (e.status !== 'draft') bad('This entry is already ' + e.status + '.');
-  if (e.created_by === ctx.user.id || e.edited_by === ctx.user.id) forbid('You cannot post an entry you wrote or edited. Another accounting lead or the coordinator must verify it.');
+  if (!canPost(ctx.user)) forbid(bi('يمكن لرئيس المحاسبة أو المنسق أو الرئيس التنفيذي فقط ترحيل القيد', 'Only the accounting lead, the coordinator or the CEO can post an entry.'));
+  const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
+  if (e.status !== 'draft') bad(bi(`هذا القيد ${e.status === 'void' ? 'ملغي' : 'مرحّل'} بالفعل`, 'This entry is already ' + e.status + '.'));
+  if (e.created_by === ctx.user.id || e.edited_by === ctx.user.id) forbid(bi('لا يمكنك ترحيل قيد كتبته أو عدّلته. يجب أن يراجعه رئيس محاسبة آخر أو المنسق أو الرئيس التنفيذي', 'You cannot post an entry you wrote or edited. Another accounting lead, the coordinator or the CEO must verify it.'));
   validateLines(q.all(`SELECT * FROM acc_lines WHERE entry_id=?`, e.id));
   q.run(`UPDATE acc_entries SET status='posted', posted_by=?, posted_at=? WHERE id=?`, ctx.user.id, now(), e.id);
   log(ctx.user, 'entry_posted', { entity_type: 'entry', entity_id: e.id, detail: `#${e.entry_no} ${e.memo}` });
@@ -1418,23 +1429,24 @@ route('POST', '/api/acc/entries/:id/post', (ctx) => {
   return { ok: true };
 });
 route('POST', '/api/acc/entries/:id/return', (ctx) => {
-  if (!canPost(ctx.user)) forbid(); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound();
-  if (e.status !== 'draft') bad('Only draft entries can be returned.'); const note = str(ctx.body.note, 300); if (!note) bad('Say what needs to change.');
+  if (!canPost(ctx.user)) forbid(NO_ACCESS); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
+  if (e.status !== 'draft') bad(bi('يمكن إرجاع القيود المسودة فقط', 'Only draft entries can be returned.')); const note = str(ctx.body.note, 300); if (!note) bad(bi('اكتب ما الذي يحتاج إلى تعديل', 'Say what needs to change.'));
   q.run(`UPDATE acc_entries SET return_note=? WHERE id=?`, note, e.id);
   notify([e.created_by], 'entry', `Journal entry #${e.entry_no} needs changes`, note, '', ctx.user.id);
   return { ok: true };
 });
 route('POST', '/api/acc/entries/:id/void', (ctx) => {
-  if (!canPost(ctx.user)) forbid(); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound();
-  if (e.status === 'void') bad('Already void.'); const note = str(ctx.body.note, 300); if (!note) bad('Give a reason for voiding.');
+  if (!canPost(ctx.user)) forbid(NO_ACCESS); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
+  if (e.status !== 'posted') bad(e.status === 'void' ? bi('القيد ملغي بالفعل', 'Already void.') : bi('يمكن إلغاء القيود المرحّلة فقط. احذف المسودة أو أرجعها بدلًا من ذلك', 'Only posted entries can be voided. Delete or return a draft instead.'));
+  const note = str(ctx.body.note, 300); if (!note) bad(bi('اكتب سبب الإلغاء', 'Give a reason for voiding.'));
   q.run(`UPDATE acc_entries SET status='void', return_note=? WHERE id=?`, note, e.id);
   log(ctx.user, 'entry_voided', { entity_type: 'entry', entity_id: e.id, detail: `#${e.entry_no} ${e.memo}: ${note}` });
   return { ok: true };
 });
 route('DELETE', '/api/acc/entries/:id', (ctx) => {
-  requireAcc(ctx.user); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound();
-  if (e.status !== 'draft') bad('Only drafts can be deleted; posted entries are voided instead.');
-  if (e.created_by !== ctx.user.id && !canPost(ctx.user)) forbid();
+  requireAcc(ctx.user); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
+  if (e.status !== 'draft') bad(bi('يمكن حذف المسودات فقط، أما القيود المرحّلة فتُلغى', 'Only drafts can be deleted; posted entries are voided instead.'));
+  if (e.created_by !== ctx.user.id && !canPost(ctx.user)) forbid(NO_ACCESS);
   q.run(`DELETE FROM acc_entries WHERE id=?`, e.id); return { ok: true };
 });
 
@@ -1467,7 +1479,7 @@ route('GET', '/api/acc/accounts/:id/ledger', (ctx) => { requireAcc(ctx.user); co
   let run = 0; for (const r of rows) { run = money(run + r.debit - r.credit); r.running = run; }
   return { account: a, rows }; });
 route('GET', '/api/projects/:id/finance', (ctx) => {
-  const p = project(int(ctx.params.id)); if (!canAcc(ctx.user)) forbid('Accounting is not switched on for your department.');
+  const p = project(int(ctx.params.id)); if (!canAcc(ctx.user)) forbid(NOT_ACC);
   const ccid = ensureProjectCostCenter(p.id); const rows = balances(null, null, ccid).filter((r) => r.level === 'detail' && (r.debit || r.credit));
   const revenue = money(rows.filter((r) => r.number.startsWith('4')).reduce((s, r) => s + r.credit - r.debit, 0));
   const costs = money(rows.filter((r) => r.number.startsWith('5')).reduce((s, r) => s + r.debit - r.credit, 0));
@@ -1792,9 +1804,10 @@ route('GET', '/api/fin/projects', (ctx) => { requireAcc(ctx.user); const project
   return { currency: getSet('currency', 'EGP'), projects, sector: { revenue: money(rows.filter((r) => r.number[0] === '4').reduce((s, r) => s + r.credit - r.debit, 0)), costs: money(rows.filter((r) => r.number[0] === '5').reduce((s, r) => s + r.debit - r.credit, 0)) },
     totals: { budget: money(projects.reduce((a, x) => a + x.budget, 0)), revenue: money(projects.reduce((a, x) => a + x.revenue, 0)), costs: money(projects.reduce((a, x) => a + x.costs, 0)) } }; });
 route('PATCH', '/api/fin/projects/:id/budget', (ctx) => {
-  if (!canPost(ctx.user)) forbid('Only the accounting lead or the coordinator can set budgets.'); const p = project(int(ctx.params.id)); const b = Number(ctx.body.budget);
-  if (!Number.isFinite(b) || b < 0) bad('Enter the budget as a number (0 clears it).'); const cc = ensureProjectCostCenter(p.id); q.run(`UPDATE acc_cost_centers SET budget=? WHERE id=?`, money(b), cc);
-  log(ctx.user, 'budget_set', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: budget ${money(b)}` }); return { ok: true }; });
+  if (!canPost(ctx.user)) forbid(bi('يمكن لرئيس المحاسبة أو المنسق أو الرئيس التنفيذي فقط تحديد الميزانيات', 'Only the accounting lead, the coordinator or the CEO can set budgets.')); const p = project(int(ctx.params.id)); const b = Number(ctx.body.budget);
+  const mb = money(b); if (!Number.isFinite(b) || b < 0 || !Number.isFinite(mb) || mb > MAX_AMOUNT) bad(bi('أدخل الميزانية كرقم (0 لإلغائها)', 'Enter the budget as a number (0 clears it).'));
+  const cc = ensureProjectCostCenter(p.id); q.run(`UPDATE acc_cost_centers SET budget=? WHERE id=?`, mb, cc);
+  log(ctx.user, 'budget_set', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: budget ${mb}` }); return { ok: true }; });
 
 // demo data so try-demo shows a living board (only when started with --demo on an empty ledger)
 function seedDemoAccounting() {

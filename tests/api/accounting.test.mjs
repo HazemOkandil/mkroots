@@ -1,0 +1,152 @@
+﻿// Task 8: accounting server fixes (A2 amount limit, A3 real dates, A21 void rule, U15 role messages, U10 bilingual messages).
+// Run: node --test tests/api/accounting.test.mjs
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startDemo } from '../helpers/demo-server.mjs';
+import { as, newUser } from '../helpers/client.mjs';
+
+let d, admin, ceo, acc, rec, lead, accDept, pid, today;
+let A1232, A3111, A12, A4111, A4112, sectorCc, projectCc;
+const en = (r) => (r.json && r.json.error ? r.json.error.split(' — ').pop() : '');
+const isBi = (r) => !!(r.json && /[؀-ۿ].* — [A-Za-z]/.test(r.json.error));
+const entry = (v, extra = {}) => ({ date: today, memo: 'task8', lines: [{ account_id: A1232, debit: v }, { account_id: A3111, credit: v }], ...extra });
+const lines = (...ls) => ({ date: today, memo: 'task8', lines: ls });
+const ln = (account_id, debit, credit, cost_center_id) => ({ account_id, debit, credit, cost_center_id });
+
+before(async () => {
+  d = await startDemo();
+  admin = await as(d, 'admin'); ceo = await as(d, 'ceo'); acc = await as(d, 'acc'); rec = await as(d, 'rec');
+  today = new Date().toISOString().slice(0, 10);
+  const me = (await acc.req('GET', '/api/me')).json;
+  assert.equal(me.user.role, 'member', 'the demo accounting user must not be a lead (the tests rely on it)');
+  accDept = me.user.department_id;
+  // the accounting lead of these tests is a new person, so the demo seed stays as it is
+  lead = (await newUser(d, admin, { role: 'lead', department_id: accDept, name: 'Task8 Accounting Lead' })).client;
+  const a = (await acc.req('GET', '/api/acc/accounts')).json;
+  const id = (n) => a.accounts.find((x) => x.number === n).id;
+  A1232 = id('1232'); A3111 = id('3111'); A12 = id('12'); A4111 = id('4111'); A4112 = id('4112');
+  sectorCc = a.cost_centers.find((c) => c.kind === 'sector').id;
+  pid = (await ceo.req('GET', '/api/fin/projects')).json.projects[0].id;
+  projectCc = a.cost_centers.find((c) => c.project_id === pid).id;
+});
+after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });
+
+test('A2: amounts above 1e12 refused, 1e12 accepted; budget guard', async () => {
+  for (const v of [1e308, 1e12 + 1]) {
+    const r = await acc.req('POST', '/api/acc/entries', entry(v)); assert.equal(r.status, 400); assert.equal(en(r), 'Amount is too large.'); assert.ok(isBi(r), r.json.error);
+  }
+  // a huge amount on one side only is refused too (it used to compare Infinity with Infinity)
+  const one = await acc.req('POST', '/api/acc/entries', lines(ln(A1232, 1e308, 0), ln(A3111, 0, 1e308)));
+  assert.equal(one.status, 400);
+  assert.equal((await acc.req('POST', '/api/acc/entries', entry(1e12))).status, 200);
+  const b = await ceo.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 1e13 });
+  assert.equal(b.status, 400); assert.equal(en(b), 'Enter the budget as a number (0 clears it).');
+  assert.equal(en(await ceo.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 1e308 })), 'Enter the budget as a number (0 clears it).');
+  assert.equal((await ceo.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 5000 })).status, 200); // decision 14: the CEO keeps the budget right
+  assert.equal((await lead.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 1e12 })).status, 200, 'exactly 1e12 is allowed');
+  assert.equal((await lead.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 0 })).status, 200, '0 clears the budget');
+});
+
+test('A3: impossible or out-of-range dates refused', async () => {
+  for (const date of ['2026-02-30', '1999-12-31', '2101-01-01', '0000-01-01', '9999-12-31', '2026-13-45', '2026-2-3', '', 'not a date']) {
+    const r = await acc.req('POST', '/api/acc/entries', { ...entry(10), date });
+    assert.equal(r.status, 400, date); assert.equal(en(r), 'Enter a valid entry date.', date); assert.ok(isBi(r), r.json.error);
+  }
+  for (const date of ['2026-02-28', '2000-01-01', '2100-12-31', '2028-02-29']) assert.equal((await acc.req('POST', '/api/acc/entries', { ...entry(10), date })).status, 200, date);
+  assert.equal(en(await acc.req('POST', '/api/acc/entries', { ...entry(10), date: '2027-02-29' })), 'Enter a valid entry date.', '2027 is not a leap year');
+  // editing a draft is checked the same way
+  const made = await acc.req('POST', '/api/acc/entries', entry(10)); assert.equal(made.status, 200);
+  assert.equal(en(await acc.req('PATCH', `/api/acc/entries/${made.json.id}`, { ...entry(10), date: '2026-04-31' })), 'Enter a valid entry date.');
+  assert.equal((await acc.req('PATCH', `/api/acc/entries/${made.json.id}`, { ...entry(10), date: '2026-04-30' })).status, 200);
+});
+
+test('A21: only posted entries can be voided', async () => {
+  const draft = (await acc.req('POST', '/api/acc/entries', entry(25))).json.id;
+  const posted = (await acc.req('POST', '/api/acc/entries', entry(26))).json.id;
+  assert.equal((await lead.req('POST', `/api/acc/entries/${posted}/post`, {})).status, 200);
+  const r = await lead.req('POST', `/api/acc/entries/${draft}/void`, { note: 'x' });
+  assert.equal(r.status, 400); assert.equal(en(r), 'Only posted entries can be voided. Delete or return a draft instead.'); assert.ok(isBi(r), r.json.error);
+  const still = (await acc.req('GET', '/api/acc/entries?status=draft')).json.entries.find((e) => e.id === draft);
+  assert.ok(still, 'the refused void must leave the entry a draft');
+  assert.equal((await lead.req('POST', `/api/acc/entries/${posted}/void`, { note: 'x' })).status, 200);
+  const again = await lead.req('POST', `/api/acc/entries/${posted}/void`, { note: 'x' });
+  assert.equal(again.status, 400); assert.equal(en(again), 'Already void.'); assert.ok(isBi(again), again.json.error);
+  // a void entry is not a draft either
+  assert.equal(en(await lead.req('POST', `/api/acc/entries/${posted}/void`, {})), 'Already void.');
+  // the draft can still be deleted
+  assert.equal((await acc.req('DELETE', `/api/acc/entries/${draft}`)).status, 200);
+});
+
+test('U15/U10: role messages name the CEO and every accounting error is bilingual', async () => {
+  const draft2 = (await acc.req('POST', '/api/acc/entries', entry(30))).json.id;
+  let r = await acc.req('POST', `/api/acc/entries/${draft2}/post`, {});
+  assert.equal(r.status, 403); assert.equal(en(r), 'Only the accounting lead, the coordinator or the CEO can post an entry.'); assert.ok(isBi(r), r.json.error);
+  r = await acc.req('POST', '/api/acc/accounts', { number: '5299', name: 'x' });
+  assert.equal(r.status, 403); assert.equal(en(r), 'Only the accounting lead, the coordinator or the CEO can add accounts.');
+  r = await acc.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 100 });
+  assert.equal(r.status, 403); assert.equal(en(r), 'Only the accounting lead, the coordinator or the CEO can set budgets.');
+  // posting your own draft names who must verify it
+  const own = (await lead.req('POST', '/api/acc/entries', entry(31))).json.id;
+  r = await lead.req('POST', `/api/acc/entries/${own}/post`, {});
+  assert.equal(r.status, 403); assert.equal(en(r), 'You cannot post an entry you wrote or edited. Another accounting lead, the coordinator or the CEO must verify it.'); assert.ok(isBi(r), r.json.error);
+  // the CEO keeps the powers the messages name: budgets and verifying someone else's entry
+  assert.equal((await ceo.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 100 })).status, 200);
+  assert.equal((await ceo.req('POST', `/api/acc/entries/${own}/post`, {})).status, 200);
+
+  // one request per bad()/forbid() branch of the accounting routes
+  const posted = (await acc.req('POST', '/api/acc/entries', entry(40))).json.id; await lead.req('POST', `/api/acc/entries/${posted}/post`, {});
+  const leadDraft = (await lead.req('POST', '/api/acc/entries', entry(41))).json.id;
+  const accDraft = (await acc.req('POST', '/api/acc/entries', entry(42))).json.id;
+  const reqs = [
+    () => rec.req('GET', '/api/acc/accounts'),                                                    // requireAcc
+    () => rec.req('GET', `/api/projects/${pid}/finance`),                                         // project finance without Accounting
+    () => lead.req('POST', '/api/acc/accounts', { number: '', name: '' }),                         // number and name required
+    () => lead.req('POST', '/api/acc/accounts', { number: '3111', name: 'dup' }),                  // duplicate number
+    () => acc.req('PATCH', `/api/acc/accounts/${A3111}`, { name: 'x' }),                        // member cannot edit accounts
+    () => lead.req('PATCH', '/api/acc/accounts/999999', { name: 'x' }),                            // account not found
+    () => lead.req('PATCH', `/api/acc/accounts/${A1232}`, { active: false }),                      // account has posted entries
+    () => acc.req('POST', '/api/acc/entries', { ...entry(1), date: 'nope' }),                      // date
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, 1, 0))),                             // one line
+    () => acc.req('POST', '/api/acc/entries', lines(ln(null, 5, 0), ln(A3111, 0, 5))),             // no account
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, -1, 0), ln(A3111, 0, 1))),           // negative
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 5), ln(A3111, 0, 5))),            // both sides
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 0), ln(A3111, 0, 5), { account_id: A3111, memo: 'half-filled' })), // a line with an account but no amount
+    () => acc.req('POST', '/api/acc/entries', lines(ln(999999, 5, 0), ln(A3111, 0, 5))),           // unknown account
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A12, 5, 0), ln(A3111, 0, 5))),              // heading account
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 0), ln(A3111, 0, 5, 999999))),    // unknown cost center
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 0), ln(A4112, 0, 5))),            // account needs a cost center
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 0), ln(A4111, 0, 5, projectCc))), // devices account with a project
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 0), ln(A4112, 0, 5, sectorCc))),  // project account with a sector
+    () => acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 0), ln(A3111, 0, 4))),            // unbalanced
+    () => acc.req('POST', '/api/acc/entries', entry(1e13)),                                        // too large
+    () => acc.req('PATCH', '/api/acc/entries/999999', entry(1)),                                   // entry not found
+    () => acc.req('PATCH', `/api/acc/entries/${posted}`, entry(1)),                                // posted cannot be edited
+    () => acc.req('PATCH', `/api/acc/entries/${leadDraft}`, entry(1)),                             // not yours
+    () => acc.req('POST', '/api/acc/entries/999999/post', {}),                                    // post: a member is refused first
+    () => lead.req('POST', '/api/acc/entries/999999/post', {}),
+    () => lead.req('POST', `/api/acc/entries/${posted}/post`, {}),                                 // already posted
+    () => acc.req('POST', `/api/acc/entries/${accDraft}/return`, { note: 'x' }),                   // member cannot return
+    () => lead.req('POST', `/api/acc/entries/${posted}/return`, { note: 'x' }),                    // only drafts can be returned
+    () => lead.req('POST', `/api/acc/entries/${accDraft}/return`, {}),                             // return needs a note
+    () => lead.req('POST', '/api/acc/entries/999999/return', { note: 'x' }),                       // return: not found
+    () => acc.req('POST', `/api/acc/entries/${posted}/void`, { note: 'x' }),                       // member cannot void
+    () => lead.req('POST', `/api/acc/entries/${posted}/void`, {}),                                 // void needs a reason
+    () => lead.req('POST', `/api/acc/entries/${accDraft}/void`, { note: 'x' }),                    // void a draft
+    () => lead.req('POST', '/api/acc/entries/999999/void', { note: 'x' }),                         // void: not found
+    () => acc.req('DELETE', `/api/acc/entries/${posted}`),                                         // only drafts can be deleted
+    () => acc.req('DELETE', `/api/acc/entries/${leadDraft}`),                                      // not yours
+    () => acc.req('DELETE', '/api/acc/entries/999999'),                                            // delete: not found
+    () => lead.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: -1 }),                    // budget: negative
+    () => lead.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 'abc' }),                 // budget: not a number
+    () => rec.req('PATCH', `/api/fin/projects/${pid}/budget`, { budget: 1 }),                      // budget: not allowed
+    () => rec.req('GET', '/api/fin/projects'),                                                     // finance board without Accounting
+  ];
+  let n = 0;
+  for (const send of reqs) {
+    const res = await send(); n++;
+    assert.equal(res.status >= 400 && res.status < 500, true, `request ${n}: status ${res.status} ${res.text}`);
+    assert.ok(isBi(res), `request ${n}: ${res.json && res.json.error}`);
+  }
+  // the "12 requests" of the brief are a floor, not a ceiling
+  assert.ok(n >= 12);
+});
