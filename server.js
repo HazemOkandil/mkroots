@@ -379,8 +379,12 @@ if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
 }
 
 // ---------------------------------------------------------------- http plumbing
-const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-  '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.ico': 'image/x-icon', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.ico': 'image/x-icon' };
+// One literal object on purpose: tools/check-assets.js reads it from this source text. Every extension in public/ needs an entry here.
+const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff', '.txt': 'text/plain; charset=utf-8' };
+// Stage 1 only watches (report-only); Stage 2 turns it into an enforcing Content-Security-Policy once /api/csp-report stays quiet.
+const CSP_REPORT_ONLY = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; report-uri /api/csp-report";
 function send(res, status, body, headers = {}) {
   const isObj = body !== null && typeof body === 'object' && !Buffer.isBuffer(body);
   const data = isObj ? JSON.stringify(body) : body;
@@ -1772,16 +1776,65 @@ function seedDemoAccounting() {
 }
 if (DEMO && !q.get(`SELECT id FROM acc_entries LIMIT 1`) && q.get(`SELECT id FROM projects LIMIT 1`)) seedDemoAccounting();
 
+// ---------------------------------------------------------------- CSP violation reports
+// The browser itself posts these (report-uri in CSP_REPORT_ONLY), so the route is public and skips the Origin check. Nothing is stored:
+// one line per directive per minute goes to the window, with a running total, as evidence for Stage 2's enforcing policy.
+const CSP_REPORT_MAX = 8192;
+const cspSeen = new Map(); let cspTotal = 0;
+const cspClean = (v, n = 200) => String(v == null ? '' : v).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ').trim().slice(0, n);
+const cspPath = (v) => { const s = cspClean(v, 2000); try { return cspClean(new URL(s).pathname); } catch { return cspClean(s.split(/[?#]/)[0]); } }; // a path only: queries can carry tokens
+const cspUri = (v) => { const s = cspClean(v, 2000); return /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? cspClean(s.split(/[?#]/)[0]) : cspClean(s); }; // "inline", "data" or "eval" stay as they are
+function cspParse(raw) { // the report-uri shape {"csp-report":{...}} or the Reporting API shape [{type:"csp-violation",body:{...}}]; null when it is neither
+  let v; try { v = JSON.parse(raw.toString('utf8')); } catch { return null; }
+  const isObj = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
+  if (isObj(v) && isObj(v['csp-report'])) { const r = v['csp-report']; return { directive: r['effective-directive'] || r['violated-directive'], blocked: r['blocked-uri'], doc: r['document-uri'] }; }
+  const item = Array.isArray(v) ? v.find((x) => isObj(x) && x.type === 'csp-violation' && isObj(x.body)) : null;
+  return item ? { directive: item.body.effectiveDirective || item.body.violatedDirective, blocked: item.body.blockedURL, doc: item.body.documentURL } : null;
+}
+route('POST', '/api/csp-report', (ctx) => new Promise((resolve) => {
+  const { req, res } = ctx; let size = 0, over = false; const chunks = [];
+  // the rest of an oversized body is read and thrown away for a few seconds, so the sender sees the 413 and not a reset connection
+  const tooBig = () => { if (over) return; over = true; send(res, 413, { error: 'Report too large.' }, { Connection: 'close' }); req.resume(); setTimeout(() => req.destroy(), 5000).unref(); resolve(null); };
+  if (Number(req.headers['content-length']) > CSP_REPORT_MAX) return tooBig();
+  req.on('data', (c) => { size += c.length; if (size > CSP_REPORT_MAX) tooBig(); else if (!over) chunks.push(c); });
+  req.on('error', () => resolve(null));
+  req.on('end', () => {
+    if (over) return;
+    try {
+      const rep = cspParse(Buffer.concat(chunks)); const directive = rep && cspClean(rep.directive, 80);
+      if (!rep || !directive) { send(res, 400, { error: 'Not a CSP report.' }); return resolve(null); }
+      cspTotal++;
+      const t = Date.now(), last = cspSeen.get(directive);
+      if (last === undefined ? cspSeen.size < 100 : t - last >= 60e3) { // at most 100 directive names are tracked, so a flood of invented ones cannot grow memory
+        cspSeen.set(directive, t);
+        console.log(`CSP report: ${directive} ${cspUri(rep.blocked) || '-'} ${cspPath(rep.doc) || '-'} (${cspTotal} total)`);
+      }
+      res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end();
+    } catch (e) { console.error('  CSP report could not be read:', e.message); if (!res.headersSent) send(res, 400, { error: 'Not a CSP report.' }); }
+    resolve(null);
+  });
+}), { public: true, raw: true });
+
 // ---------------------------------------------------------------- server
 function serveStatic(req, res) {
   let p; try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { return send(res, 400, 'Bad request'); }
-  if (p === '/' || !path.extname(p)) p = '/index.html';
+  if (p === '/' || !path.extname(p)) p = '/index.html'; // no extension: a screen of the single-page app
   const full = path.normalize(path.join(PUBLIC_DIR, p));
-  if ((full !== PUBLIC_DIR && !full.startsWith(PUBLIC_DIR + path.sep)) || !fs.existsSync(full)) return send(res, 404, 'Not found');
-  const ext = path.extname(full);
-  // App code is always re-checked so updates show immediately; only images/fonts are cached.
-  const cache = (p === '/index.html' || ext === '.css' || ext === '.js') ? 'no-cache' : 'max-age=86400';
-  res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream', 'Cache-Control': cache });
+  if (full !== PUBLIC_DIR && !full.startsWith(PUBLIC_DIR + path.sep)) return send(res, 404, 'Not found');
+  const ext = path.extname(full).toLowerCase();
+  if (!Object.hasOwn(MIME, ext)) return send(res, 404, 'Not found'); // unknown types are never served
+  let st; try { st = fs.statSync(full); } catch { return send(res, 404, 'Not found'); }
+  if (!st.isFile()) return send(res, 404, 'Not found');
+  const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+  const h = { 'Content-Type': MIME[ext], 'X-Content-Type-Options': 'nosniff', ETag: etag, 'Last-Modified': new Date(st.mtimeMs).toUTCString(),
+    // only fonts are immutable (a changed font gets a new name); everything else is re-checked and answered 304 when unchanged
+    'Cache-Control': p.startsWith('/fonts/') ? 'public, max-age=31536000, immutable' : 'no-cache' };
+  if (ext === '.html') { h['X-Frame-Options'] = 'DENY'; h['Referrer-Policy'] = 'same-origin'; h['Content-Security-Policy-Report-Only'] = CSP_REPORT_ONLY; }
+  const wanted = String(req.headers['if-none-match'] || '').split(',').map((t) => t.trim().replace(/^W\//, ''));
+  if (wanted.includes(etag.slice(2)) || wanted.includes('*')) { res.writeHead(304, h); return res.end(); }
+  h['Content-Length'] = st.size;
+  res.writeHead(200, h);
+  if (req.method === 'HEAD') return res.end();
   streamTo(fs.createReadStream(full), res);
 }
 // while a temporary password is in use, only these work (plus public routes such as sign-in and branding)
@@ -1790,7 +1843,8 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res);
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin) { // CSRF: a write from another site's page is refused
+    // CSRF: a write from another site's page is refused (a CSP report is posted by the browser itself and changes nothing, so it is exempt)
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin && url.pathname !== '/api/csp-report') {
       let oh = ''; try { oh = new URL(req.headers.origin).host.toLowerCase(); } catch { /* "null" or garbage */ }
       const host = String((TRUST_PROXY && String(req.headers['x-forwarded-host'] || '').split(',')[0].trim()) || req.headers.host || '').toLowerCase();
       if (!oh || oh !== host) return send(res, 403, { error: 'This request came from another website and was blocked.' });
