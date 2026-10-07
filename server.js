@@ -267,6 +267,9 @@ const dept = (id) => q.get(`SELECT * FROM departments WHERE id=?`, id);
 const activeDept = (id) => q.get(`SELECT * FROM departments WHERE id=? AND active=1`, id);
 const deptName = (id) => (dept(id) || {}).name || 'Unknown';
 const project = (id) => q.get(`SELECT * FROM projects WHERE id=?`, id) || notFound('Project not found.');
+// A6: an archived project accepts no new work. Reading, removing own work and restoring stay on project().
+const assertLive = (p) => { if (p.archived) throw new HttpError(409, 'This project is archived. Ask the coordinator to restore it first.'); return p; };
+const liveProject = (id) => assertLive(project(id));
 const publicUser = (u) => u && ({ id: u.id, name: u.name, email: u.email, role: u.role, department_id: u.department_id, active: u.active, must_change_password: u.must_change_password, email_notify: u.email_notify });
 
 // ---------------------------------------------------------------- migrations (safe on every start)
@@ -695,6 +698,7 @@ route('PATCH', '/api/projects/:id', (ctx) => {
   const b = ctx.body; const canEdit = isOversight(ctx.user) || (ctx.user.role === 'lead' && ctx.user.department_id === p.department_id);
   if (b.phase !== undefined) {
     if (!PHASES.includes(b.phase)) bad('Unknown phase.');
+    assertLive(p);
     q.run(`UPDATE projects SET phase=? WHERE id=?`, b.phase, p.id);
     log(ctx.user, 'phase_changed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: ${p.phase} → ${b.phase}` });
     notify(oversightIds(), 'phase', `${p.name} moved to ${b.phase.replace('_', ' ')}`, `by ${ctx.user.name}`, `#/project/${p.id}`, ctx.user.id);
@@ -702,6 +706,7 @@ route('PATCH', '/api/projects/:id', (ctx) => {
   }
   if (b.name !== undefined || b.doctor !== undefined || b.details !== undefined) {
     if (!canEdit) forbid('Only the coordinator, CEO or department lead can edit project details.');
+    assertLive(p);
     const nm = str(b.name ?? p.name, 200) || p.name, doc = str(b.doctor ?? p.doctor, 200);
     q.run(`UPDATE projects SET name=?, doctor=?, details=? WHERE id=?`, nm, doc, str(b.details ?? p.details), p.id);
     q.run(`UPDATE acc_cost_centers SET name=? WHERE project_id=?`, nm + (doc ? ' — ' + doc : ''), p.id); // keep the project's cost center name in step
@@ -716,7 +721,7 @@ route('PATCH', '/api/projects/:id', (ctx) => {
 });
 
 route('POST', '/api/projects/:id/sign', (ctx) => {
-  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
+  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id); assertLive(p);
   const sig = String(ctx.body.signature || '');
   if (!validSig(sig)) bad('Draw your signature first.');
   q.run(`INSERT INTO project_members (project_id,user_id,signature,signed_at) VALUES (?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET signature=excluded.signature, signed_at=excluded.signed_at`, p.id, ctx.user.id, sig, now());
@@ -733,7 +738,7 @@ route('DELETE', '/api/projects/:id/sign', (ctx) => {
 
 // ---------------------------------------------------------------- submissions (the verified checklist)
 route('POST', '/api/projects/:id/submissions', (ctx) => {
-  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id); requireModule(ctx.user, p.department_id, 'tasks');
+  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id); requireModule(ctx.user, p.department_id, 'tasks'); assertLive(p);
   const b = ctx.body; const tid = int(b.template_id);
   let name = str(b.name, 200);
   if (tid) { const t = q.get(`SELECT * FROM task_templates WHERE id=? AND department_id=?`, tid, p.department_id) || bad('Unknown task.'); name = t.name; }
@@ -757,7 +762,7 @@ route('POST', '/api/submissions/:id/verify', (ctx) => {
   const { s, p } = submissionCtx(ctx);
   if (!canVerify(ctx.user, p.department_id)) forbid('Only a department lead, the coordinator or the CEO can verify.');
   if (s.submitted_by === ctx.user.id) forbid('You cannot verify your own submission.');
-  awaiting(s);
+  assertLive(p); awaiting(s);
   q.run(`UPDATE submissions SET status='verified', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), str(ctx.body.note, 500), s.id);
   log(ctx.user, 'submission_verified', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
   notify([s.submitted_by, ...oversightIds()], 'verified', `${s.name} verified on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id);
@@ -766,7 +771,7 @@ route('POST', '/api/submissions/:id/verify', (ctx) => {
 route('POST', '/api/submissions/:id/return', (ctx) => {
   const { s, p } = submissionCtx(ctx);
   if (!canVerify(ctx.user, p.department_id)) forbid('Only a department lead, the coordinator or the CEO can return work.');
-  awaiting(s); const note = str(ctx.body.note, 500); if (!note) bad('Say what needs to change.');
+  assertLive(p); awaiting(s); const note = str(ctx.body.note, 500); if (!note) bad('Say what needs to change.');
   q.run(`UPDATE submissions SET status='returned', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), note, s.id);
   log(ctx.user, 'submission_returned', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}: ${note}` });
   notify([s.submitted_by, ...oversightIds()], 'returned', `${s.name} returned on ${p.name}`, note, `#/project/${p.id}/tasks`, ctx.user.id);
@@ -784,6 +789,7 @@ route('DELETE', '/api/submissions/:id', (ctx) => {
 route('POST', '/api/projects/:id/levels', (ctx) => {
   const p = project(int(ctx.params.id));
   if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO add levels and set timelines.');
+  assertLive(p);
   const name = str(ctx.body.name, 120); if (!name) bad('Level name is required.');
   const sort = (q.get(`SELECT COALESCE(MAX(sort),-1) m FROM levels WHERE project_id=?`, p.id).m) + 1;
   const r = q.run(`INSERT INTO levels (project_id,name,start_date,end_date,sort) VALUES (?,?,?,?,?)`, p.id, name, str(ctx.body.start_date, 10) || null, str(ctx.body.end_date, 10) || null, sort);
@@ -794,7 +800,7 @@ route('POST', '/api/projects/:id/levels', (ctx) => {
 });
 route('PATCH', '/api/levels/:id', (ctx) => {
   const l = q.get(`SELECT * FROM levels WHERE id=?`, int(ctx.params.id)) || notFound('Level not found.');
-  const p = project(l.project_id); assertDept(ctx.user, p.department_id);
+  const p = project(l.project_id); assertDept(ctx.user, p.department_id); assertLive(p); // every field, so the progress save is refused too
   const b = ctx.body;
   if (b.progress !== undefined) {
     requireModule(ctx.user, p.department_id, 'levels');
@@ -834,11 +840,11 @@ route('POST', '/api/upload', async (ctx) => {
   const title = str(u.searchParams.get('title'), 200);
   if (kind === 'document') { if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can upload shared documents.'); if (did != null && !dept(did)) bad('Unknown department.'); }
   else if (kind === 'paper') {
-    if (pid) { const p = project(pid); assertDept(ctx.user, p.department_id); did = p.department_id; }
+    if (pid) { const p = project(pid); assertDept(ctx.user, p.department_id); assertLive(p); did = p.department_id; }
     else { if (!did || !dept(did)) bad('Choose a department.'); assertDept(ctx.user, did); }
     requireModule(ctx.user, did, 'papers');
   }
-  else { did = pid ? project(pid).department_id : ctx.user.department_id; if (did != null) assertDept(ctx.user, did); }
+  else { const sp = pid ? project(pid) : null; did = sp ? sp.department_id : ctx.user.department_id; if (did != null) assertDept(ctx.user, did); if (sp) assertLive(sp); }
   const original = uploadName(ctx.req, 'file');
   const mime = mimeOf(original); // never trust the browser's Content-Type
   const stored = crypto.randomBytes(12).toString('hex') + path.extname(original).toLowerCase().slice(0, 12);
@@ -902,7 +908,7 @@ route('POST', '/api/requests', (ctx) => {
   if (from === to) bad('Send the request to a different department.');
   requireModule(ctx.user, from, 'requests');
   const title = str(b.title, 200); if (!title) bad('Give the request a title.');
-  const pid = int(b.project_id) || null; if (pid) project(pid);
+  const pid = int(b.project_id) || null; if (pid) liveProject(pid);
   const tag = int(b.tagged_user_id) || null;
   if (tag && !q.get(`SELECT id FROM users WHERE id=? AND active=1 AND department_id=?`, tag, to)) bad('The tagged person is not in that department.');
   const urgency = clampUrgency(b.urgency);
@@ -929,7 +935,7 @@ route('PATCH', '/api/requests/:id', (ctx) => {
 // ---------------------------------------------------------------- problems & escalations
 route('POST', '/api/escalations', (ctx) => {
   const b = ctx.body; const u = ctx.user;
-  const pid = int(b.project_id) || null; const p = pid ? project(pid) : null;
+  const pid = int(b.project_id) || null; const p = pid ? liveProject(pid) : null;
   let did = p ? p.department_id : (isOversight(u) ? int(b.department_id) : u.department_id);
   if (!did || !dept(did)) bad('Choose a department.'); assertDept(u, did); requireModule(u, did, 'problems');
   const title = str(b.title, 200); if (!title) bad('Describe the problem in a title.');
@@ -1668,6 +1674,7 @@ route('POST', '/api/mkt/upload', async (ctx) => {
     const p = pid ? project(pid) : bad('Choose a project.');
     if (canMkt(ctx.user) && !canAccessDept(ctx.user, p.department_id)) mktProject(ctx.user, p.id); // A4: Marketing uploads only to content-pipeline projects
     if (!(canMkt(ctx.user) || canAccessDept(ctx.user, p.department_id) || (shot && canAccessDept(ctx.user, shot.assigned_department_id)))) forbid('This project belongs to another department.');
+    assertLive(p); // A6: no new photos or videos for an archived project
     if (!canMkt(ctx.user)) requireModule(ctx.user, ctx.user.department_id, 'shots'); // A17: the uploader's own department needs the tool
     if (shot && shot.kind !== kind) bad(`This shot needs a ${shot.kind}, not a ${kind}.`); if (kind === 'audio') bad('Audio belongs to the podcast.');
   } else { requireMkt(ctx.user); if (line === 'trading' && !q.get(`SELECT id FROM mkt_devices WHERE id=?`, did)) bad('Choose a device.'); if (line === 'podcast' && !q.get(`SELECT id FROM mkt_episodes WHERE id=?`, eid)) bad('Choose an episode.'); pid = null; if (line === 'trading') eid = null; else did = null; }
