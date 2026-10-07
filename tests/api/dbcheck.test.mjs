@@ -33,8 +33,8 @@ function makeData(dir, { projects = 2, notifications = 1 } = {}) {
   const db = new DatabaseSync(path.join(dir, 'dentflow.db'));
   db.exec(`CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
     CREATE TABLE notifications (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
-    CREATE TABLE files (id INTEGER PRIMARY KEY, stored_name TEXT NOT NULL);
-    CREATE TABLE mkt_media (id INTEGER PRIMARY KEY, stored_name TEXT NOT NULL, thumb_name TEXT NOT NULL DEFAULT '');
+    CREATE TABLE files (id INTEGER PRIMARY KEY, stored_name TEXT NOT NULL, size INTEGER);
+    CREATE TABLE mkt_media (id INTEGER PRIMARY KEY, stored_name TEXT NOT NULL, thumb_name TEXT NOT NULL DEFAULT '', size INTEGER);
     CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
   for (let i = 1; i <= projects; i++) db.prepare('INSERT INTO projects (name) VALUES (?)').run('P' + i);
   for (let i = 1; i <= notifications; i++) db.prepare('INSERT INTO notifications (title) VALUES (?)').run('N' + i);
@@ -42,9 +42,9 @@ function makeData(dir, { projects = 2, notifications = 1 } = {}) {
   fs.writeFileSync(path.join(dir, 'uploads', 'm.jpg'), 'm');
   fs.writeFileSync(path.join(dir, 'uploads', 'th-m.jpg'), 't');
   fs.writeFileSync(path.join(dir, 'branding', 'logo-1.png'), 'l');
-  db.prepare('INSERT INTO files (stored_name) VALUES (?)').run('a.pdf');
-  db.prepare('INSERT INTO mkt_media (stored_name, thumb_name) VALUES (?, ?)').run('m.jpg', 'th-m.jpg');
-  db.prepare('INSERT INTO mkt_media (stored_name) VALUES (?)').run('m.jpg'); // empty thumb_name is not a file
+  db.prepare('INSERT INTO files (stored_name, size) VALUES (?, ?)').run('a.pdf', 1);
+  db.prepare('INSERT INTO mkt_media (stored_name, thumb_name, size) VALUES (?, ?, ?)').run('m.jpg', 'th-m.jpg', 1);
+  db.prepare('INSERT INTO mkt_media (stored_name, size) VALUES (?, ?)').run('m.jpg', 1); // empty thumb_name is not a file
   const set = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
   for (const [k, v] of [['logo_file', 'logo-1.png'], ['backup_dir', 'D:\\Backups'], ['public_url', 'https://erp.example.com'], ['smtp_host', 'smtp.example.com'],
     ['smtp_port', '587'], ['smtp_secure', 'starttls'], ['smtp_user', 'mailer'], ['smtp_pass', 'SECRET-PASSWORD'], ['smtp_from', 'erp@example.com'], ['backup_hour', '2'], ['company_name', 'Keep Me']]) set.run(k, v);
@@ -110,7 +110,7 @@ test('snapshot falls back to a normal open when the read-only open fails, and sa
     // a child process where read-only opens are made to fail, so the fall-back path really runs
     const script = `const m = require('node:sqlite'); const Real = m.DatabaseSync;
       m.DatabaseSync = class extends Real { constructor(f, o) { if (o && o.readOnly) throw new Error('simulated read-only failure'); super(...arguments); } };
-      const t = require(${JSON.stringify(TOOL)}); const r = t.snapshot(${JSON.stringify(dir)}, ${JSON.stringify(path.join(dir, 'fb', 'dentflow.db'))}, {});
+      const t = require(${JSON.stringify(TOOL)}); const r = t.snapshot(${JSON.stringify(dir)}, ${JSON.stringify(path.join(dir, 'fb', 'dentflow.db'))}, { out: ${JSON.stringify(path.join(dir, 'fb.report.txt'))} });
       console.log(JSON.stringify({ warnings: r.warnings, ok: r.report.ok }));`;
     const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', script], { encoding: 'utf8', windowsHide: true });
     assert.equal(r.status, 0, r.stdout + r.stderr);
@@ -118,8 +118,94 @@ test('snapshot falls back to a normal open when the read-only open fails, and sa
     assert.ok(out.warnings.includes('WARNING: opened read-write'), JSON.stringify(out));
     // the report on the copy needs a working read-only open; in this child it fails, which must be reported as a PROBLEM, not a crash
     assert.equal(out.ok, false);
+    // the warning is part of the report file too, right after the SHA256 line
+    const rl = read(path.join(dir, 'fb.report.txt')).split('\n');
+    assert.match(rl[0], /^SHA256 [0-9a-f]{64}$/); assert.equal(rl[1], 'WARNING: opened read-write'); assert.match(rl[2], /^WARNING: the read-only open failed/);
     assert.ok(fs.existsSync(path.join(dir, 'fb', 'dentflow.db')), 'the snapshot itself was still written');
     withDb(path.join(dir, 'fb'), (db) => assert.equal(db.prepare('SELECT COUNT(*) AS n FROM projects').get().n, 2));
+  } finally { rmrf(dir); }
+});
+
+test('snapshot gives the file its final name only after the journal-mode change succeeded', () => {
+  const dir = tmp();
+  try {
+    makeData(dir);
+    const outDb = path.join(dir, 'late', 'dentflow.db');
+    // a child where opening the .partial file for the journal-mode change fails
+    const script = `const m = require('node:sqlite'); const Real = m.DatabaseSync;
+      m.DatabaseSync = class extends Real { constructor(f, o) { if (String(f).endsWith('.partial')) throw new Error('simulated journal failure'); super(...arguments); } };
+      const t = require(${JSON.stringify(TOOL)});
+      try { t.snapshot(${JSON.stringify(dir)}, ${JSON.stringify(outDb)}, {}); console.log('NO ERROR'); } catch (e) { console.log('ERR ' + e.message); }`;
+    const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', script], { encoding: 'utf8', windowsHide: true });
+    assert.match(r.stdout, /ERR simulated journal failure/, r.stdout + r.stderr);
+    assert.ok(!fs.existsSync(outDb), 'no snapshot under the final name');
+    assert.ok(!fs.existsSync(outDb + '.partial'), 'the partial file is cleaned up');
+  } finally { rmrf(dir); }
+});
+
+test('a truncated or partly copied upload is a PROBLEM, and compare sees it', () => {
+  const live = tmp(); const copy = tmp();
+  try {
+    const db = makeData(live);
+    const x = new DatabaseSync(db);
+    x.prepare('INSERT INTO files (stored_name, size) VALUES (?, ?)').run('big.bin', 5000);
+    x.prepare('INSERT INTO mkt_media (stored_name, thumb_name, size) VALUES (?, ?, ?)').run('vid.mp4', 'th-vid.jpg', 3000);
+    x.close();
+    fs.writeFileSync(path.join(live, 'uploads', 'big.bin'), Buffer.alloc(5000, 1));
+    fs.writeFileSync(path.join(live, 'uploads', 'vid.mp4'), Buffer.alloc(3000, 2));
+    fs.writeFileSync(path.join(live, 'uploads', 'th-vid.jpg'), 'thumb');
+    const a = reportOf(live, path.join(live, 'a.txt'));
+    assert.equal(a.code, 0, a.stdout);
+    // a.pdf + m.jpg + th-m.jpg + logo (1 byte each) + big.bin 5000 + vid.mp4 3000 + th-vid.jpg 5 = 8009
+    assert.match(a.text, /\nFILES present=7 missing=0 bytes=8009\n/);
+    assert.doesNotMatch(a.text, /WRONGSIZE/);
+
+    fs.cpSync(live, copy, { recursive: true });
+    fs.truncateSync(path.join(copy, 'uploads', 'big.bin'), 10); // cut from 5000 to 10 bytes
+    const b = reportOf(copy, path.join(copy, 'b.txt'));
+    assert.equal(b.code, 1, b.stdout);
+    assert.match(b.text, /\nFILES present=7 missing=0 bytes=3019\n/);
+    assert.match(b.text, /\nWRONGSIZE big\.bin disk=10 db=5000\n/);
+    assert.match(b.text, /RESULT: PROBLEM \(1 file with wrong size\)\n$/);
+    const c = run('compare', path.join(live, 'a.txt'), path.join(copy, 'b.txt'));
+    assert.equal(c.code, 1, c.stdout);
+    assert.match(c.stdout, /^FILES DIFFERENT .*bytes=8009 -> 3019$/m);
+    assert.doesNotMatch(c.stdout, /ALL SAME/);
+
+    // the same on a media file, and the size is compared exactly (one byte too many is also wrong)
+    fs.copyFileSync(path.join(live, 'uploads', 'big.bin'), path.join(copy, 'uploads', 'big.bin'));
+    fs.appendFileSync(path.join(copy, 'uploads', 'vid.mp4'), 'x');
+    const d = reportOf(copy, path.join(copy, 'd.txt'));
+    assert.match(d.text, /\nWRONGSIZE vid\.mp4 disk=3001 db=3000\n/);
+    assert.match(d.text, /RESULT: PROBLEM \(1 file with wrong size\)\n$/);
+    fs.truncateSync(path.join(copy, 'uploads', 'big.bin'), 1);
+    assert.match(reportOf(copy, path.join(copy, 'e.txt')).text, /PROBLEM \(2 files with wrong size\)\n$/);
+  } finally { rmrf(live); rmrf(copy); }
+});
+
+test('compare never treats ? as equal, and reports an input that says PROBLEM', () => {
+  const dir = tmp();
+  try {
+    makeData(dir);
+    const a = path.join(dir, 'a.txt'); reportOf(dir, a);
+    const text = read(a);
+    // 1. rows=? on both sides is not "the same"
+    const q = path.join(dir, 'q.txt'); fs.writeFileSync(q, text.replace('TABLE projects rows=2 maxrowid=2', 'TABLE projects rows=? maxrowid=?'));
+    const r1 = run('compare', q, q);
+    assert.equal(r1.code, 1, r1.stdout); assert.match(r1.stdout, /^DIFFERENT projects rows \? -> \?/m); assert.match(r1.stdout, /DIFFERENCES: projects/);
+    // 2. a PROBLEM report on either side, even when both sides are identical, is a failure with a NOTE
+    const p = path.join(dir, 'p.txt'); fs.writeFileSync(p, text.replace('RESULT: OK', 'RESULT: PROBLEM (1 missing file)'));
+    const r2 = run('compare', p, a);
+    assert.equal(r2.code, 1, r2.stdout); assert.match(r2.stdout, /^NOTE: A says RESULT: PROBLEM \(1 missing file\)$/m); assert.doesNotMatch(r2.stdout, /ALL SAME/);
+    const r3 = run('compare', a, p);
+    assert.equal(r3.code, 1); assert.match(r3.stdout, /^NOTE: B says RESULT: PROBLEM/m);
+    const r4 = run('compare', p, p);
+    assert.equal(r4.code, 1); assert.match(r4.stdout, /^NOTE: A says/m); assert.match(r4.stdout, /^NOTE: B says/m);
+    // 3. a report cut short (no RESULT line) is not trusted either
+    const cut = path.join(dir, 'cut.txt'); fs.writeFileSync(cut, text.replace(/RESULT: OK\n$/, ''));
+    const r5 = run('compare', a, cut);
+    assert.equal(r5.code, 1); assert.match(r5.stdout, /^NOTE: B has no RESULT line/m);
+    assert.match(run('compare', a, a).stdout, /ALL SAME\n$/);
   } finally { rmrf(dir); }
 });
 
@@ -132,7 +218,7 @@ test('report flags a missing upload', () => {
     assert.match(ok.text, /^INTEGRITY ok\n/);
     assert.match(ok.text, /\nTABLE files rows=1 maxrowid=1\n/);
     assert.match(ok.text, /\nTABLE mkt_media rows=2 maxrowid=2\n/);
-    assert.match(ok.text, /\nFILES present=4 missing=0\n/); // a.pdf, m.jpg, th-m.jpg, logo-1.png
+    assert.match(ok.text, /\nFILES present=4 missing=0 bytes=4\n/); // a.pdf, m.jpg, th-m.jpg, logo-1.png
     assert.match(ok.text, /\nSETTING smtp_host=smtp\.example\.com\n/);
     assert.doesNotMatch(ok.text, /SECRET-PASSWORD|smtp_pass|smtp_user/, 'passwords are never reported');
     const tables = [...ok.text.matchAll(/^TABLE (\S+)/gm)].map((m) => m[1]);
@@ -143,7 +229,7 @@ test('report flags a missing upload', () => {
     const bad = reportOf(dir, path.join(dir, 'bad.txt'));
     assert.equal(bad.code, 1);
     assert.match(bad.text, /MISSING .+\nSETTING /); // the MISSING line comes right after FILES, before the settings
-    assert.match(bad.text, /\nFILES present=3 missing=1\nMISSING a\.pdf\n/);
+    assert.match(bad.text, /\nFILES present=3 missing=1 bytes=3\nMISSING a\.pdf\n/);
     assert.match(bad.text, /MISSING .+\n[\s\S]*RESULT: PROBLEM \(1 missing file\)\n$/);
 
     fs.rmSync(path.join(dir, 'branding', 'logo-1.png')); fs.rmSync(path.join(dir, 'uploads', 'th-m.jpg'));
@@ -211,7 +297,7 @@ test('compare: SAME/ALL SAME, and DIFFERENT with --ignore', () => {
     // a missing upload shows as a FILES difference
     fs.rmSync(path.join(dir2, 'uploads', 'a.pdf')); reportOf(dir2, b);
     const g = run('compare', a, b, '--ignore', 'projects');
-    assert.equal(g.code, 1); assert.match(g.stdout, /^FILES DIFFERENT/m); assert.match(g.stdout, /DIFFERENCES: files\n$/);
+    assert.equal(g.code, 1); assert.match(g.stdout, /^FILES DIFFERENT/m); assert.match(g.stdout, /DIFFERENCES: files, report B has a problem\n$/);
     assert.equal(run('compare', a).code, 2, 'usage error');
     assert.equal(run('compare', a, path.join(dir, 'nope.txt')).code, 2);
   } finally { for (const d of [dir, dir2, dir3, dir4]) rmrf(d); }

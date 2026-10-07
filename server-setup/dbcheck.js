@@ -70,29 +70,42 @@ function buildReport(db, dataDir) {
   }
   if (unreadable) reasons.push(`${unreadable} unreadable table${unreadable === 1 ? '' : 's'}`);
 
-  // every file the database points at must exist on disk
-  const wanted = new Map(); // "folder/name" -> {folder, name}
-  const want = (folder, name) => { if (name && String(name).trim()) wanted.set(folder + '/' + name, { folder, name: String(name) }); };
-  const collect = (table, cols, folder) => {
-    if (!names.includes(table)) return;
-    for (const c of cols) {
-      try { for (const r of db.prepare(`SELECT ${quoteId(c)} AS v FROM ${quoteId(table)}`).all()) want(folder, r.v); } catch { /* column not in this version */ }
-    }
+  // every file the database points at must exist on disk, and (where the database stored a size) have exactly that size
+  const wanted = new Map(); // "folder/name" -> {folder, name, sizes: Set<number>}
+  const want = (folder, name, size) => {
+    if (!name || !String(name).trim()) return;
+    const key = folder + '/' + name; let w = wanted.get(key);
+    if (!w) { w = { folder, name: String(name), sizes: new Set() }; wanted.set(key, w); }
+    if (size !== null && size !== undefined && size !== '' && Number.isFinite(Number(size))) w.sizes.add(Number(size));
   };
-  collect('files', ['stored_name'], 'uploads');
-  collect('mkt_media', ['stored_name', 'thumb_name'], 'uploads');
+  const collect = (table, nameCol, folder, sizeCol) => {
+    if (!names.includes(table)) return;
+    let rows = null;
+    if (sizeCol) { try { rows = db.prepare(`SELECT ${quoteId(nameCol)} AS v, ${quoteId(sizeCol)} AS s FROM ${quoteId(table)}`).all(); } catch { rows = null; } }
+    if (!rows) { try { rows = db.prepare(`SELECT ${quoteId(nameCol)} AS v, NULL AS s FROM ${quoteId(table)}`).all(); } catch { rows = []; } } // column not in this version
+    for (const r of rows) want(folder, r.v, r.s);
+  };
+  collect('files', 'stored_name', 'uploads', 'size');
+  collect('mkt_media', 'stored_name', 'uploads', 'size');
+  collect('mkt_media', 'thumb_name', 'uploads', null); // thumbnails have no stored size
   const settings = {};
   if (names.includes('settings')) {
     try { for (const r of db.prepare('SELECT key, value FROM settings').all()) settings[r.key] = r.value; } catch { /* unreadable */ }
   }
   want('branding', settings.logo_file); want('branding', settings.photo_file);
-  const missing = [];
-  for (const { folder, name } of wanted.values()) if (!isFile(path.join(dataDir, folder, name))) missing.push(name);
-  missing.sort();
-  lines.push(`FILES present=${wanted.size - missing.length} missing=${missing.length}`);
+  const missing = []; const wrong = []; let bytes = 0; let present = 0;
+  for (const { folder, name, sizes } of wanted.values()) {
+    const full = path.join(dataDir, folder, name);
+    if (!isFile(full)) { missing.push(name); continue; }
+    const disk = fs.statSync(full).size; present++; bytes += disk;
+    if (sizes.size && !sizes.has(disk)) wrong.push({ name, disk, db: [...sizes].join('|') });
+  }
+  missing.sort(); wrong.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  lines.push(`FILES present=${present} missing=${missing.length} bytes=${bytes}`);
   for (const m of missing) lines.push('MISSING ' + oneLine(m));
+  for (const w of wrong) lines.push(`WRONGSIZE ${oneLine(w.name)} disk=${w.disk} db=${w.db}`);
   if (missing.length) reasons.push(`${missing.length} missing file${missing.length === 1 ? '' : 's'}`);
-
+  if (wrong.length) reasons.push(`${wrong.length} file${wrong.length === 1 ? '' : 's'} with wrong size`);
   for (const k of SETTING_KEYS) lines.push(`SETTING ${k}=${oneLine(settings[k])}`);
 
   lines.push(reasons.length ? `RESULT: PROBLEM (${reasons.join('; ')})` : 'RESULT: OK');
@@ -143,30 +156,37 @@ function snapshot(dataDir, outDb, opts = {}) {
   }
   db.close();
   if (!isFile(partial) || fs.statSync(partial).size === 0) { fs.rmSync(partial, { force: true }); throw new Error('the snapshot file was not written'); }
-  fs.renameSync(partial, outDb);
 
   // Make the copy a plain rollback-journal database, so reading or restoring it never needs (or leaves) a -wal or -shm file.
-  // This touches only our own new copy, never the source.
-  const copy = new DatabaseSync(outDb);
-  try { copy.exec('PRAGMA journal_mode = DELETE'); } finally { copy.close(); }
+  // This touches only our own new copy, never the source. The file gets its final name only after this has succeeded.
+  try {
+    const copy = new DatabaseSync(partial);
+    try { copy.exec('PRAGMA journal_mode = DELETE'); } finally { copy.close(); }
+    fs.renameSync(partial, outDb);
+  } catch (e) {
+    fs.rmSync(partial, { force: true }); fs.rmSync(partial + '-wal', { force: true }); fs.rmSync(partial + '-shm', { force: true });
+    throw e;
+  }
 
   const sha256 = sha256File(outDb);
   const rep = report(outDb, dataDir);
   if (sha256File(outDb) !== sha256) { rep.ok = false; rep.reasons.push('the snapshot changed while it was being checked'); rep.lines[rep.lines.length - 1] = `RESULT: PROBLEM (${rep.reasons.join('; ')})`; }
-  if (opts.out) writeReportFile(opts.out, ['SHA256 ' + sha256, ...rep.lines]);
+  if (opts.out) writeReportFile(opts.out, ['SHA256 ' + sha256, ...warnings, ...rep.lines]);
   return { sha256, report: rep, warnings };
 }
 
 // ------------------------------------------------------------------------------------------------ compare
 function parseReport(file) {
   if (!isFile(file)) throw new Refused(`${file} does not exist`);
-  const out = { integrity: null, tables: new Map(), files: null, missing: [] };
-  for (const raw of fs.readFileSync(file, 'utf8').replace(/^﻿/, '').split(/\r?\n/)) {
+  const out = { integrity: null, tables: new Map(), files: null, missing: [], wrong: [], result: null };
+  for (const raw of fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/)) {
     let m;
     if ((m = /^INTEGRITY (.*)$/.exec(raw))) out.integrity = m[1];
     else if ((m = /^TABLE (.+) rows=(\S+) maxrowid=(\S+)$/.exec(raw))) out.tables.set(m[1], { rows: m[2], maxrowid: m[3] });
-    else if ((m = /^FILES present=(\d+) missing=(\d+)$/.exec(raw))) out.files = { present: Number(m[1]), missing: Number(m[2]) };
+    else if ((m = /^FILES present=(\d+) missing=(\d+)(?: bytes=(\d+))?$/.exec(raw))) out.files = { present: Number(m[1]), missing: Number(m[2]), bytes: m[3] === undefined ? null : Number(m[3]) };
     else if ((m = /^MISSING (.*)$/.exec(raw))) out.missing.push(m[1]);
+    else if (/^WRONGSIZE /.test(raw)) out.wrong.push(raw);
+    else if ((m = /^RESULT: (.*)$/.exec(raw))) out.result = m[1];
   }
   if (out.integrity === null || out.files === null) throw new Refused(`${file} is not a dbcheck report`);
   return out;
@@ -180,19 +200,34 @@ function compare(reportPathA, reportPathB, opts = {}) {
   for (const t of names) {
     const x = a.tables.get(t); const y = b.tables.get(t);
     if (ignore.has(t)) { lines.push(`IGNORED ${t}`); continue; }
-    if (x && y && x.rows === y.rows && x.maxrowid === y.maxrowid) { lines.push(`SAME ${t}`); continue; }
+    // "?" means dbcheck could not read the value, so rows=? is never equal to anything. (maxrowid=? on both sides is a
+    // WITHOUT ROWID table, which has no rowid; such a table is judged by its row count alone.)
+    const rowsEqual = x && y && x.rows !== '?' && x.rows === y.rows;
+    if (rowsEqual && x.maxrowid === y.maxrowid) { lines.push(`SAME ${t}`); continue; }
     different.push(t);
-    const detail = x && y && x.rows === y.rows ? ` (maxrowid ${x.maxrowid} -> ${y.maxrowid})` : '';
+    const detail = rowsEqual ? ` (maxrowid ${x.maxrowid} -> ${y.maxrowid})` : '';
     lines.push(`DIFFERENT ${t} rows ${x ? x.rows : 'absent'} -> ${y ? y.rows : 'absent'}${detail}`);
   }
-  const sameFiles = a.files.present === b.files.present && a.files.missing === b.files.missing && a.missing.join('\n') === b.missing.join('\n');
-  if (sameFiles) lines.push(`FILES SAME present=${a.files.present} missing=${a.files.missing}`);
-  else { lines.push(`FILES DIFFERENT present=${a.files.present} -> ${b.files.present} missing=${a.files.missing} -> ${b.files.missing}`); different.push('files'); }
+  const f = a.files; const g = b.files;
+  const sameFiles = f.present === g.present && f.missing === g.missing && f.bytes === g.bytes
+    && a.missing.join('\n') === b.missing.join('\n') && a.wrong.join('\n') === b.wrong.join('\n');
+  const bytes = (x, y) => (x === null && y === null ? '' : x === y ? ` bytes=${x}` : ` bytes=${x === null ? 'n/a' : x} -> ${y === null ? 'n/a' : y}`);
+  if (sameFiles) lines.push(`FILES SAME present=${f.present} missing=${f.missing}${bytes(f.bytes, g.bytes)}`);
+  else {
+    lines.push(`FILES DIFFERENT present=${f.present} -> ${g.present} missing=${f.missing} -> ${g.missing}${bytes(f.bytes, g.bytes)}`);
+    for (const w of a.wrong.filter((x) => !b.wrong.includes(x))) lines.push('  only in A: ' + w);
+    for (const w of b.wrong.filter((x) => !a.wrong.includes(x))) lines.push('  only in B: ' + w);
+    different.push('files');
+  }
   if (a.integrity !== b.integrity) { lines.push(`INTEGRITY DIFFERENT ${a.integrity} -> ${b.integrity}`); different.push('integrity'); }
+  // A report that itself says PROBLEM (or has no RESULT line, e.g. it was cut short) is never "the same" as anything.
+  for (const [label, r] of [['A', a], ['B', b]]) {
+    if (r.result === null) { lines.push(`NOTE: ${label} has no RESULT line (the report may be incomplete)`); different.push(`report ${label} is incomplete`); }
+    else if (r.result !== 'OK') { lines.push(`NOTE: ${label} says RESULT: ${r.result}`); different.push(`report ${label} has a problem`); }
+  }
   lines.push(different.length ? 'DIFFERENCES: ' + different.join(', ') : 'ALL SAME');
   return { same: different.length === 0, lines };
 }
-
 // ------------------------------------------------------------------------------------------------ neutralise
 // Blank the settings that would let a copy send mail or write backups as if it were the live system.
 // Returns {ok, refused: string[], blanked: string[]}. Nothing is changed when anything is refused.
