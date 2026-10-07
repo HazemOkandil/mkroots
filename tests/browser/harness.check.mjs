@@ -112,7 +112,8 @@ test('a screenshot compared with itself is identical and with a perturbed copy i
     // 2: a real change on the page
     await p.eval('document.querySelector(".rail").style.display = "none"');
     const c = decodePng(await p.screenshot());
-    assert.ok(diffRatio(a, c) > 0.05, 'hiding the sidebar must show up as a difference');
+    // 0.02: the mostly page-coloured rail measures about 0.047 since Tasks 13–14; run-to-run noise is at most about 0.0009
+    assert.ok(diffRatio(a, c) > 0.02, 'hiding the sidebar must show up as a difference');
   } finally { await p.close(); }
 });
 
