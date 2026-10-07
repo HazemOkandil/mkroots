@@ -38,7 +38,7 @@ const rg2 = await req('mkt', 'GET', `/api/mkt/media/${m1}/view`, undefined, { bi
 expectStatus('thumb must be JPEG', await req('dmem', 'POST', `/api/mkt/media/${m1}/thumb`, undefined, { raw: Buffer.from('nope') }), 400);
 expectStatus('uploader sets thumb', await req('dmem', 'POST', `/api/mkt/media/${m1}/thumb`, undefined, { raw: JPG }), 200);
 expectStatus('thumb served', await req('dmem', 'GET', `/api/mkt/media/${m1}/thumb`, undefined, { binary: true }), 200);
-expectStatus('other design member cannot delete my media', await req('desmem2', 'DELETE', `/api/mkt/media/${m2}`), 200 /* placeholder: see below */);
+expectStatus('other design member cannot delete my media', await req('desmem2', 'DELETE', `/api/mkt/media/${m2}`), 403);
 // permission
 expectStatus('marketing sets publish permission', await req('mkt', 'PATCH', `/api/mkt/projects/${W.pid}/permission`, { permission: 'granted', note: 'QA-API ok' }), 200);
 expectStatus('bad permission value -> 400', await req('mkt', 'PATCH', `/api/mkt/projects/${W.pid}/permission`, { permission: 'maybe' }), 400);

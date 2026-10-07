@@ -101,7 +101,7 @@ expectStatus('design member cannot update site level', await req('dmem', 'PATCH'
 expectStatus('site member cannot rename level', await req('smem', 'PATCH', `/api/levels/${lv}`, { name: 'QA-API x' }), 403);
 await req('smem', 'PATCH', `/api/levels/${lv}`, { progress: 150 }); let L = (await req('smem', 'GET', `/api/projects/${sp}`)).json.levels.find((x) => x.id === lv);
 check('progress clamps to 100', L.progress === 100, String(L.progress));
-check('AFTER-photo-due alert', await has('smem', 'AFTER photo due'));
+check('AFTER-photo-due alert goes to Marketing and the site lead (not the member who finished the level)', (await has('mkt', 'AFTER photo due')) && (await has('slead', 'AFTER photo due')) && !(await has('smem', 'AFTER photo due')));
 await req('smem', 'PATCH', `/api/levels/${lv}`, { progress: 'abc' }); L = (await req('smem', 'GET', `/api/projects/${sp}`)).json.levels.find((x) => x.id === lv);
 check('non-numeric progress is rejected (not reset to 0)', L.progress === 100, `progress now ${L.progress}`);
 await req('smem', 'PATCH', `/api/levels/${lv}`, { progress: 55 });
