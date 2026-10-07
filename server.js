@@ -709,16 +709,21 @@ route('GET', '/api/projects/:id', (ctx) => {
 });
 
 const PHASES = ['brief', 'in_progress', 'review', 'delivered'];
+const canChangeDelivered = (u, p) => isOversight(u) || (u.role === 'lead' && u.department_id === p.department_id);
 route('PATCH', '/api/projects/:id', (ctx) => {
   const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
   const b = ctx.body; const canEdit = isOversight(ctx.user) || (ctx.user.role === 'lead' && ctx.user.department_id === p.department_id);
   if (b.phase !== undefined) {
     if (!PHASES.includes(b.phase)) bad('Unknown phase.');
+    // decision 13: Delivered is guarded in both directions (into it and back out of it); 403 comes before the 409 archived check
+    if ((b.phase === 'delivered' || p.phase === 'delivered') && !canChangeDelivered(ctx.user, p)) forbid('Only the lead, coordinator or CEO can change a Delivered project.');
     assertLive(p);
-    q.run(`UPDATE projects SET phase=? WHERE id=?`, b.phase, p.id);
-    log(ctx.user, 'phase_changed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: ${p.phase} → ${b.phase}` });
-    notify(oversightIds(), 'phase', `${p.name} moved to ${b.phase.replace('_', ' ')}`, `by ${ctx.user.name}`, `#/project/${p.id}`, ctx.user.id);
-    mktOnPhase(p, b.phase, ctx.user);
+    if (b.phase !== p.phase) { // choosing the phase it is already in changes nothing: no update, activity, notifications or Marketing hook
+      q.run(`UPDATE projects SET phase=? WHERE id=?`, b.phase, p.id);
+      log(ctx.user, 'phase_changed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: ${p.phase} → ${b.phase}` });
+      notify(oversightIds(), 'phase', `${p.name} moved to ${b.phase.replace('_', ' ')}`, `by ${ctx.user.name}`, `#/project/${p.id}`, ctx.user.id);
+      mktOnPhase(p, b.phase, ctx.user); // addShot() refuses a duplicate title, so leaving and re-entering Delivered never adds a second walkthrough shot
+    }
   }
   if (b.name !== undefined || b.doctor !== undefined || b.details !== undefined) {
     if (!canEdit) forbid('Only the coordinator, CEO or department lead can edit project details.');

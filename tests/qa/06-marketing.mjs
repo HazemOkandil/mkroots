@@ -44,7 +44,7 @@ expectStatus('marketing sets publish permission', await req('mkt', 'PATCH', `/ap
 expectStatus('bad permission value -> 400', await req('mkt', 'PATCH', `/api/mkt/projects/${W.pid}/permission`, { permission: 'maybe' }), 400);
 expectStatus('design lead cannot set permission', await req('dlead', 'PATCH', `/api/mkt/projects/${W.pid}/permission`, { permission: 'granted' }), 403);
 // phase delivered -> walkthrough
-expectStatus('design member sets phase delivered', await req('dmem', 'PATCH', `/api/projects/${W.pid}`, { phase: 'delivered' }), 200);
+expectStatus('design lead sets phase delivered (members cannot, decision 13)', await req('dlead','PATCH', `/api/projects/${W.pid}`, { phase: 'delivered' }), 200);
 check('marketing notified Delivered + walkthrough', await has('mkt', 'Delivered: QA-API Design WF'));
 expectStatus('unknown phase -> 400', await req('dmem', 'PATCH', `/api/projects/${W.pid}`, { phase: 'done' }), 400);
 // devices
