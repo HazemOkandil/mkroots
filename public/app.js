@@ -692,7 +692,7 @@ async function viewActivity() {
 }
 async function viewLogins(tab) {
   const d = await api.get('/api/logins');
-  const EV = { login: ['Signed in', ''], logout: ['Signed out', 'muted'], failed: ['Wrong password', 'red'], signed_out_by_admin: ['Signed out by coordinator', 'muted'] };
+  const EV = { login: ['Signed in', ''], logout: ['Signed out', 'muted'], failed: ['Wrong password', 'red'], pw_change_failed: ['Wrong current password', 'red'], signed_out_by_admin: ['Signed out by coordinator', 'muted'] };
   const online = d.sessions.filter((x) => x.last_seen && Date.now() - Date.parse(x.last_seen) < 5 * 60000).length;
   const tabs = [['signins', 'Sign-ins', d.logins.length], ['sessions', 'Signed in now', d.sessions.length]];
   const body = tab === 'sessions'

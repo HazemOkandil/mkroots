@@ -177,6 +177,28 @@ const verifyPassword = (pw, stored) => {
   const s = Buffer.from(hash, 'hex');
   return s.length === h.length && crypto.timingSafeEqual(s, h);
 };
+// Async versions for requests: scrypt runs on the thread pool, so a sign-in no longer freezes the server for everyone (A23).
+// Same format and parameters as above, so every stored hash keeps verifying and reset-password.js stays compatible.
+const scryptAsync = require('util').promisify(crypto.scrypt);
+const hashPasswordAsync = async (pw) => {
+  const salt = crypto.randomBytes(16).toString('hex');
+  return salt + ':' + (await scryptAsync(pw, salt, 64)).toString('hex');
+};
+const verifyPasswordAsync = async (pw, stored) => {
+  const [salt, hash] = String(stored).split(':');
+  if (!salt || !hash) return false;
+  const h = await scryptAsync(pw, salt, 64);
+  const s = Buffer.from(hash, 'hex');
+  return s.length === h.length && crypto.timingSafeEqual(s, h);
+};
+// An unknown or inactive email is checked against this fixed hash, so a wrong guess costs the same time whether or not the account exists.
+const DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
+// Attempts that are being checked right now. They count towards the limits so a burst of parallel guesses cannot all pass the check.
+const loginInFlight = new Map(); // email -> number of sign-in checks running
+const pwInFlight = new Map();    // user id -> number of "current password" checks running
+const inFlight = (m, k) => m.get(k) || 0;
+const inFlightAdd = (m, k) => m.set(k, inFlight(m, k) + 1);
+const inFlightDrop = (m, k) => { const n = inFlight(m, k) - 1; if (n > 0) m.set(k, n); else m.delete(k); };
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
 const bad = (m) => { throw new HttpError(400, m); };
 const forbid = (m = 'You do not have access to this.') => { throw new HttpError(403, m); };
@@ -485,12 +507,19 @@ route('POST', '/api/login', async (ctx) => {
   const { email, password } = ctx.body;
   const em = str(email, 200).toLowerCase(); const ip = clientIp(ctx.req), device = deviceOf(ctx.req.headers['user-agent']);
   const since = new Date(Date.now() - 15 * 60000).toISOString();
-  const fails = q.get(`SELECT COUNT(*) n FROM logins WHERE email=? AND event='failed' AND created_at>?`, em, since).n;
-  if (fails >= 8) throw new HttpError(429, 'Too many failed attempts. Wait 15 minutes, or ask the coordinator to reset your password.');
-  const u = q.get(`SELECT * FROM users WHERE lower(email)=? AND active=1`, em);
-  if (!u || !verifyPassword(String(password || ''), u.password)) {
+  const failCount = () => q.get(`SELECT COUNT(*) n FROM logins WHERE email=? AND event='failed' AND created_at>?`, em, since).n;
+  // Checks that are still running count as failures-to-be, so N parallel guesses cannot all slip under the limit.
+  // From here to inFlightAdd nothing awaits, so the count and the reservation happen as one step.
+  if (failCount() + inFlight(loginInFlight, em) >= 8) throw new HttpError(429, 'Too many failed attempts. Wait 15 minutes, or ask the coordinator to reset your password.');
+  inFlightAdd(loginInFlight, em);
+  let u, ok = false;
+  try {
+    u = q.get(`SELECT * FROM users WHERE lower(email)=? AND active=1`, em);
+    ok = await verifyPasswordAsync(String(password || ''), u ? u.password : DUMMY_HASH) && !!u; // an unknown email still pays for a hash
+  } finally { inFlightDrop(loginInFlight, em); }
+  if (!ok) {
     q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, u ? u.id : null, em, 'failed', ip, device, now());
-    if (fails + 1 === 8) notify(overviewIds(), 'security', `Account locked for 15 minutes: 8 failed sign-ins for ${em}`, `${device} · ${ip}`, '#/logins');
+    if (failCount() === 8) notify(overviewIds(), 'security', `Account locked for 15 minutes: 8 failed sign-ins for ${em}`, `${device} · ${ip}`, '#/logins'); // the 8th failure alerts, exactly once
     throw new HttpError(401, 'Email or password is incorrect.');
   }
   setSession(ctx.req, ctx.res, u.id);
@@ -532,11 +561,26 @@ route('PATCH', '/api/me', (ctx) => {
   if (ctx.body.email_notify !== undefined) q.run(`UPDATE users SET email_notify=? WHERE id=?`, ctx.body.email_notify ? 1 : 0, ctx.user.id);
   return { ok: true };
 });
-route('POST', '/api/me/password', (ctx) => {
-  const { current, next } = ctx.body;
-  if (!ctx.user.must_change_password && !verifyPassword(String(current || ''), ctx.user.password)) throw new HttpError(400, 'Current password is incorrect.');
+route('POST', '/api/me/password', async (ctx) => {
+  const { current, next } = ctx.body; const uid = ctx.user.id;
+  const first = !!ctx.user.must_change_password; // a temporary password is being replaced: no current password is asked
+  if (!first) {
+    // Guessing the current password from a stolen session is limited like sign-in: 5 wrong in 15 minutes (running checks count too).
+    const since = new Date(Date.now() - 15 * 60000).toISOString();
+    const recent = q.get(`SELECT COUNT(*) n FROM logins WHERE user_id=? AND event='pw_change_failed' AND created_at>?`, uid, since).n;
+    if (recent + inFlight(pwInFlight, uid) >= 5) throw new HttpError(429, 'Too many wrong passwords. Wait 15 minutes.');
+    inFlightAdd(pwInFlight, uid);
+    let ok = false;
+    try { ok = await verifyPasswordAsync(String(current || ''), ctx.user.password); } finally { inFlightDrop(pwInFlight, uid); }
+    if (!ok) {
+      q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, uid, ctx.user.email, 'pw_change_failed', clientIp(ctx.req), deviceOf(ctx.req.headers['user-agent']), now());
+      throw new HttpError(400, 'Current password is incorrect.');
+    }
+  }
   if (String(next || '').length < 8) bad('New password must be at least 8 characters.');
-  q.run(`UPDATE users SET password=?, must_change_password=0 WHERE id=?`, hashPassword(String(next)), ctx.user.id);
+  const hash = await hashPasswordAsync(String(next)); // hashed before any write, so nothing waits in the middle of one
+  q.run(`UPDATE users SET password=?, must_change_password=0 WHERE id=?`, hash, uid);
+  if (first) q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, uid); // what arrived before the first sign-in is not news
   return { ok: true };
 });
 
@@ -949,8 +993,9 @@ route('POST', '/api/users', async (ctx) => {
   if ((role === 'lead' || role === 'member') && !activeDept(did)) bad('Leads and members must belong to an active department.');
   const password = String(b.password || '') || crypto.randomBytes(6).toString('base64url');
   if (password.length < 8) bad('Password must be at least 8 characters.');
+  const hash = await hashPasswordAsync(password); // before the duplicate check, so the check and the insert below run with no await between them
   if (q.get(`SELECT id FROM users WHERE lower(email)=?`, email)) bad('That email is already in use.');
-  const r = q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at) VALUES (?,?,?,?,?,1,?)`, name, email, hashPassword(password), role, (role === 'admin' || role === 'ceo') ? null : did, now());
+  const r = q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at) VALUES (?,?,?,?,?,1,?)`, name, email, hash, role, (role === 'admin' || role === 'ceo') ? null : did, now());
   log(ctx.user, 'user_created', { entity_type: 'user', entity_id: r.lastInsertRowid, department_id: did, detail: `${name} (${role})` });
   let emailed = false, emailError = null;
   if (b.send_email) {
@@ -968,7 +1013,8 @@ route('POST', '/api/users/:id/send-login', async (ctx) => {
   const cfg = mailCfg(); if (!TEST_COPY && (!cfg.host || !cfg.from)) bad('Set up the mail server in Setup → Email first.');
   const password = String(ctx.body.password || '') || crypto.randomBytes(6).toString('base64url');
   if (password.length < 8) bad('Password must be at least 8 characters.');
-  q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, hashPassword(password), u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
+  const hash = await hashPasswordAsync(password);
+  q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, hash, u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
   if (TEST_COPY) { // a test copy sends no email: the coordinator reads the new password from the screen
     log(ctx.user, 'login_reset', { entity_type: 'user', entity_id: u.id, detail: u.name });
     return { ok: true, password, emailed: false };
@@ -979,8 +1025,12 @@ route('POST', '/api/users/:id/send-login', async (ctx) => {
   log(ctx.user, 'login_emailed', { entity_type: 'user', entity_id: u.id, detail: u.name });
   return { ok: true, sent_to: u.email };
 });
-route('PATCH', '/api/users/:id', (ctx) => {
-  requireAdmin(ctx.user); const u = q.get(`SELECT * FROM users WHERE id=?`, int(ctx.params.id)) || notFound('User not found.'); const b = ctx.body;
+route('PATCH', '/api/users/:id', async (ctx) => {
+  requireAdmin(ctx.user); const b = ctx.body;
+  // A new password is checked and hashed first; everything below then runs without waiting, so it works on the row as it is now.
+  let newHash = null;
+  if (b.password) { if (String(b.password).length < 8) bad('Password must be at least 8 characters.'); newHash = await hashPasswordAsync(String(b.password)); }
+  const u = q.get(`SELECT * FROM users WHERE id=?`, int(ctx.params.id)) || notFound('User not found.');
   const role = b.role ?? u.role; if (!['admin', 'ceo', 'lead', 'member'].includes(role)) bad('Choose a role.');
   const did = (role === 'admin' || role === 'ceo') ? null : (int(b.department_id) ?? u.department_id);
   if ((role === 'lead' || role === 'member') && !activeDept(did)) bad('Leads and members must belong to an active department.');
@@ -992,7 +1042,7 @@ route('PATCH', '/api/users/:id', (ctx) => {
   }
   q.run(`UPDATE users SET name=?, email=?, role=?, department_id=?, active=?, email_notify=? WHERE id=?`, str(b.name ?? u.name, 120) || u.name, email, role, did,
     b.active === undefined ? u.active : (b.active ? 1 : 0), b.email_notify === undefined ? u.email_notify : (b.email_notify ? 1 : 0), u.id);
-  if (b.password) { if (String(b.password).length < 8) bad('Password must be at least 8 characters.'); q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, hashPassword(String(b.password)), u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id); }
+  if (newHash) { q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, newHash, u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id); }
   if (b.active === 0 || b.active === false) q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
   log(ctx.user, 'user_updated', { entity_type: 'user', entity_id: u.id, department_id: did, detail: `${u.name} → ${role}${b.active === 0 || b.active === false ? ', deactivated' : ''}` });
   return { ok: true };
