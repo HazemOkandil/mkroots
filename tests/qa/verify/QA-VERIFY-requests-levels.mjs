@@ -32,7 +32,8 @@ let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY A12 site 
 out('create site project', sh(r)); const pid = r.json.id;
 const LNAME = `QA-VERIFY L-${stamp}`;
 r = await req('admin', 'POST', `/api/projects/${pid}/levels`, { name: LNAME, start_date: 'not-a-date', end_date: '2025-13-99' });
-out('POST level with start_date=not-a-date end_date=2025-13-99 ->', sh(r)); const lid = r.json.id;
+out('POST level with start_date=not-a-date end_date=2025-13-99 ->', sh(r)); let lid = r.json.id;
+if (!lid) { lid = (await req('admin', 'POST', `/api/projects/${pid}/levels`, { name: LNAME })).json.id; out('  (refused, so the checks below use a plain level)'); } // fixed servers refuse bad dates (A12)
 const lvl = async () => (await req('admin', 'GET', `/api/projects/${pid}`)).json.levels.find((l) => l.id === lid);
 out('  stored level:', JSON.stringify((({ progress, start_date, end_date }) => ({ progress, start_date, end_date }))(await lvl())));
 r = await req('seng', 'GET', `/api/projects/${pid}/shots`);
@@ -75,7 +76,8 @@ out('project 10:', salesProj && `${salesProj.name} dept=${salesProj.department_i
 r = await req('dlead', 'GET', '/api/projects/10');
 out('design.lead GET /api/projects/10 (sales project) ->', r.status, r.json?.error || '');
 r = await req('dlead', 'POST', '/api/requests', { to_department_id: 2, title: `QA-VERIFY A13 Design->Site linked to Sales project ${stamp}`, project_id: 10, urgency: 3 });
-out('design.lead POST request Design->Site with project_id=10 (Sales) ->', sh(r)); const rid = r.json?.id;
+out('design.lead POST request Design->Site with project_id=10 (Sales) ->', sh(r)); let rid = r.json?.id;
+if (!rid) { rid = (await req('dlead', 'POST', '/api/requests', { to_department_id: 2, title: `QA-VERIFY A13 plain request ${stamp}`, urgency: 3 })).json.id; out('  (refused, so the checks below use a plain request)'); } // fixed servers refuse it (A13)
 r = await req('dlead', 'POST', '/api/requests', { to_department_id: 2, title: 'QA-VERIFY A13 probe', project_id: 999999 });
 out('design.lead POST request with project_id=999999 ->', sh(r), '(existence oracle: 404 vs 200)');
 r = await req('sales', 'GET', '/api/projects/10');
@@ -112,7 +114,8 @@ out('site.engineer /api/me all_departments (feeds deptOptions() in the escalate 
 // ================================================================ A18 podcast record_date
 out('\n===== A18 episodes =====');
 r = await req('mkt', 'POST', '/api/mkt/episodes', { title: `QA-VERIFY A18 ep ${stamp}`, record_date: 'garbage-date' });
-out('marketing POST episode record_date="garbage-date" ->', sh(r)); const epid = r.json?.id;
+out('marketing POST episode record_date="garbage-date" ->', sh(r)); let epid = r.json?.id;
+if (!epid) { epid = (await req('mkt', 'POST', '/api/mkt/episodes', { title: `QA-VERIFY A18 plain ep ${stamp}` })).json.id; out('  (refused, so the checks below use a plain episode)'); } // fixed servers refuse it (A18)
 const ep = async () => (await req('mkt', 'GET', '/api/mkt/episodes')).json.episodes.find((e) => e.id === epid);
 out('  stored record_date =', JSON.stringify((await ep()).record_date), '| UI fmtDate ->', fmtDate((await ep()).record_date));
 for (const v of ['2026-02-30', '31/12/2026', '2026-12-01T10:00']) {

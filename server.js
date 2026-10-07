@@ -212,7 +212,15 @@ function uploadName(req, fallback) {
   return safeName(name);
 }
 const int = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.trunc(n) : null; };
-const clampUrgency = (v) => Math.min(5, Math.max(1, int(v) || 2));
+// A19: a missing or non-numeric urgency takes the default (2 for requests, 3 for problems); 0 and negatives clamp to 1, large values to 5.
+const clampUrgency = (v, def = 2) => { const n = (v === '' || v == null) ? null : int(v); return n == null ? def : Math.min(5, Math.max(1, n)); };
+// A12/A18: an optional calendar date (YYYY-MM-DD). Blank means "no date"; anything else must be a real day.
+const optDate = (v, label) => {
+  const s = str(v, 32); if (!s) return null;
+  const t = /^\d{4}-\d{2}-\d{2}$/.test(s) ? new Date(s + 'T00:00:00Z') : null;
+  if (!t || isNaN(t) || t.toISOString().slice(0, 10) !== s) bad(label + ' must be a real date (YYYY-MM-DD).');
+  return s;
+};
 const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
 const validSig = (s) => s.length <= 200000 && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(s);
 // uploaded files: the type always comes from the extension (never the browser), and only harmless types open inline
@@ -279,6 +287,14 @@ addCol('departments', 'modules', "TEXT NOT NULL DEFAULT ''");
 addCol('departments', 'active', 'INTEGER NOT NULL DEFAULT 1');
 addCol('users', 'email_notify', 'INTEGER NOT NULL DEFAULT 1');
 addCol('sessions', 'created_at', 'TEXT'); addCol('sessions', 'ip', "TEXT NOT NULL DEFAULT ''"); addCol('sessions', 'device', "TEXT NOT NULL DEFAULT ''"); addCol('sessions', 'last_seen', 'TEXT');
+// A13: who accepted a request is kept apart from who finished it (resolved_* now means done or declined only).
+addCol('requests', 'accepted_by', 'INTEGER REFERENCES users(id)'); addCol('requests', 'accepted_at', 'TEXT');
+// Backfill on every start (never a once-only step), so rows written by 1.1 during a rollback are filled after the next upgrade. Only empty values are filled.
+db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`);
+for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined') AND accepted_by IS NULL`)) {
+  const a = q.get(`SELECT user_id, created_at FROM activity WHERE action='request_accepted' AND entity_type='request' AND entity_id=? AND user_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, r.id);
+  if (a) q.run(`UPDATE requests SET accepted_by=?, accepted_at=? WHERE id=? AND accepted_by IS NULL`, a.user_id, a.created_at, r.id);
+}
 db.exec(`
 CREATE TABLE IF NOT EXISTS logins (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, email TEXT NOT NULL,
   event TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
@@ -744,7 +760,8 @@ route('POST', '/api/projects/:id/submissions', (ctx) => {
   if (tid) { const t = q.get(`SELECT * FROM task_templates WHERE id=? AND department_id=?`, tid, p.department_id) || bad('Unknown task.'); name = t.name; }
   if (!name) bad('Give the submission a name.');
   const sig = String(b.signature || ''); if (!validSig(sig)) bad('Sign the submission before sending it.');
-  const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=?`, fid, ctx.user.id)) bad('Attached file not found.');
+  // A7: only the person's own submission file that is not attached anywhere yet, or already attached to this same project (a resubmission)
+  const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND (project_id IS NULL OR project_id=?)`, fid, ctx.user.id, p.id)) bad('Attached file not found.');
   if (tid && q.get(`SELECT id FROM submissions WHERE project_id=? AND template_id=? AND status IN ('submitted','verified')`, p.id, tid)) bad('This task is already submitted or verified. Ask a lead to return it if it needs re-work.');
   const r = q.run(`INSERT INTO submissions (project_id,template_id,name,details,file_id,signature,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?)`,
     p.id, tid || null, name, str(b.details), fid || null, sig, ctx.user.id, now());
@@ -791,8 +808,9 @@ route('POST', '/api/projects/:id/levels', (ctx) => {
   if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO add levels and set timelines.');
   assertLive(p);
   const name = str(ctx.body.name, 120); if (!name) bad('Level name is required.');
+  const sd = optDate(ctx.body.start_date, 'Start date'), ed = optDate(ctx.body.end_date, 'End date'); if (sd && ed && ed < sd) bad('The end date is before the start date.');
   const sort = (q.get(`SELECT COALESCE(MAX(sort),-1) m FROM levels WHERE project_id=?`, p.id).m) + 1;
-  const r = q.run(`INSERT INTO levels (project_id,name,start_date,end_date,sort) VALUES (?,?,?,?,?)`, p.id, name, str(ctx.body.start_date, 10) || null, str(ctx.body.end_date, 10) || null, sort);
+  const r = q.run(`INSERT INTO levels (project_id,name,start_date,end_date,sort) VALUES (?,?,?,?,?)`, p.id, name, sd, ed, sort);
   log(ctx.user, 'level_added', { entity_type: 'level', entity_id: r.lastInsertRowid, department_id: p.department_id, project_id: p.id, detail: `${name} — ${p.name}` });
   mktOnLevelAdded({ id: r.lastInsertRowid, name }, p, ctx.user);
   notify(deptUserIds(p.department_id), 'level', `New level on ${p.name}: ${name}`, 'Timeline set by ' + ctx.user.name, `#/project/${p.id}/levels`, ctx.user.id);
@@ -802,17 +820,29 @@ route('PATCH', '/api/levels/:id', (ctx) => {
   const l = q.get(`SELECT * FROM levels WHERE id=?`, int(ctx.params.id)) || notFound('Level not found.');
   const p = project(l.project_id); assertDept(ctx.user, p.department_id); assertLive(p); // every field, so the progress save is refused too
   const b = ctx.body;
-  if (b.progress !== undefined) {
-    requireModule(ctx.user, p.department_id, 'levels');
-    const prog = Math.min(100, Math.max(0, int(b.progress) || 0));
+  const hasProgress = b.progress !== undefined, hasTimeline = b.name !== undefined || b.start_date !== undefined || b.end_date !== undefined;
+  // Permissions first, then every sent field is validated, and only then is anything written (a bad date never leaves a half-saved progress).
+  if (hasProgress) requireModule(ctx.user, p.department_id, 'levels');
+  if (hasTimeline && !isOversight(ctx.user)) forbid('Only the coordinator or CEO can change names and timelines.');
+  let prog, sd, ed;
+  if (hasProgress) { // A12: "abc", "50%", null and "" are refused, not turned into 0
+    const n = (typeof b.progress === 'number' || (typeof b.progress === 'string' && b.progress.trim() !== '')) ? Number(b.progress) : NaN;
+    if (!Number.isFinite(n)) bad('Progress must be a number from 0 to 100.');
+    prog = Math.min(100, Math.max(0, Math.round(n)));
+  }
+  if (hasTimeline) { // only the dates that were sent are checked, so a rename still works on a row that already holds odd dates
+    sd = b.start_date === undefined ? l.start_date : optDate(b.start_date, 'Start date');
+    ed = b.end_date === undefined ? l.end_date : optDate(b.end_date, 'End date');
+    if ((b.start_date !== undefined || b.end_date !== undefined) && sd && ed && ed < sd) bad('The end date is before the start date.');
+  }
+  if (hasProgress) {
     q.run(`UPDATE levels SET progress=?, updated_by=?, updated_at=? WHERE id=?`, prog, ctx.user.id, now(), l.id);
     log(ctx.user, 'progress_updated', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}: ${l.progress}% → ${prog}%` });
     notify([...oversightIds(), ...leadIds(p.department_id)], 'progress', `${p.name}: ${l.name} at ${prog}%`, `updated by ${ctx.user.name}`, `#/project/${p.id}/levels`, ctx.user.id);
     mktOnProgress(l, p, l.progress, prog, ctx.user);
   }
-  if (b.name !== undefined || b.start_date !== undefined || b.end_date !== undefined) {
-    if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can change names and timelines.');
-    q.run(`UPDATE levels SET name=?, start_date=?, end_date=? WHERE id=?`, str(b.name ?? l.name, 120) || l.name, str(b.start_date ?? l.start_date, 10) || null, str(b.end_date ?? l.end_date, 10) || null, l.id);
+  if (hasTimeline) {
+    q.run(`UPDATE levels SET name=?, start_date=?, end_date=? WHERE id=?`, str(b.name ?? l.name, 120) || l.name, sd, ed, l.id);
     log(ctx.user, 'timeline_changed', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}` });
   }
   return { ok: true };
@@ -908,7 +938,12 @@ route('POST', '/api/requests', (ctx) => {
   if (from === to) bad('Send the request to a different department.');
   requireModule(ctx.user, from, 'requests');
   const title = str(b.title, 200); if (!title) bad('Give the request a title.');
-  const pid = int(b.project_id) || null; if (pid) liveProject(pid);
+  const pid = int(b.project_id) || null;
+  if (pid) { // A13: one answer for "no such project" and "someone else's project", so the request cannot be used to look up another department's project names
+    const lp = q.get(`SELECT * FROM projects WHERE id=?`, pid);
+    if (!lp || (!isOversight(ctx.user) && lp.department_id !== from)) bad("Link one of the requesting department's projects.");
+    assertLive(lp);
+  }
   const tag = int(b.tagged_user_id) || null;
   if (tag && !q.get(`SELECT id FROM users WHERE id=? AND active=1 AND department_id=?`, tag, to)) bad('The tagged person is not in that department.');
   const urgency = clampUrgency(b.urgency);
@@ -918,15 +953,22 @@ route('POST', '/api/requests', (ctx) => {
   notify([...oversightIds(), ...leadIds(to), tag], 'request', `Request from ${deptName(from)}: ${title}`, `Urgency ${urgency}/5 · ${ctx.user.name}`, `#/dept/${to}/requests`, ctx.user.id);
   return { id: r.lastInsertRowid };
 });
+// A13: what a request can move to. Only the coordinator or CEO can reopen one (status 'open').
+const NEXT = { open: ['accepted', 'done', 'declined'], accepted: ['done', 'declined'], done: [], declined: [] };
 route('PATCH', '/api/requests/:id', (ctx) => {
   const r = q.get(`SELECT * FROM requests WHERE id=?`, int(ctx.params.id)) || notFound('Request not found.');
   const u = ctx.user; const status = ctx.body.status;
   const canHandle = isOversight(u) || (u.role === 'lead' && u.department_id === r.to_department_id) || u.id === r.tagged_user_id;
   if (!['accepted', 'done', 'declined', 'open'].includes(status)) bad('Unknown status.');
   if (!canHandle) forbid('Only the receiving department lead, the tagged person, the coordinator or the CEO can respond to a request.');
+  if (!(NEXT[r.status] || []).includes(status) && !(status === 'open' && isOversight(u))) throw new HttpError(409, 'This request is already ' + r.status + '.');
   const response = str(ctx.body.response, 1000);
   if (status === 'declined' && !response) bad('Say why you are declining.');
-  q.run(`UPDATE requests SET status=?, response=?, resolved_by=?, resolved_at=? WHERE id=?`, status, response, u.id, now(), r.id);
+  const finished = status === 'done' || status === 'declined', stamp = now();
+  // accepted_* say who took it on (kept when it is finished, cleared when it is reopened); resolved_* only describe done or declined.
+  q.run(`UPDATE requests SET status=?, response=?, accepted_by=?, accepted_at=?, resolved_by=?, resolved_at=? WHERE id=?`, status, response,
+    status === 'accepted' ? u.id : status === 'open' ? null : r.accepted_by, status === 'accepted' ? stamp : status === 'open' ? null : r.accepted_at,
+    finished ? u.id : null, finished ? stamp : null, r.id);
   log(u, 'request_' + status, { entity_type: 'request', entity_id: r.id, department_id: r.to_department_id, project_id: r.project_id, detail: r.title + (response ? ': ' + response : '') });
   notify([r.created_by, ...leadIds(r.from_department_id), ...oversightIds()], 'request', `Request ${status}: ${r.title}`, `${u.name}${response ? ' — ' + response : ''}`, `#/dept/${r.from_department_id}/requests`, u.id);
   return { ok: true };
@@ -935,12 +977,14 @@ route('PATCH', '/api/requests/:id', (ctx) => {
 // ---------------------------------------------------------------- problems & escalations
 route('POST', '/api/escalations', (ctx) => {
   const b = ctx.body; const u = ctx.user;
-  const pid = int(b.project_id) || null; const p = pid ? liveProject(pid) : null;
+  const pid = int(b.project_id) || null; const p = pid ? project(pid) : null;
   let did = p ? p.department_id : (isOversight(u) ? int(b.department_id) : u.department_id);
   if (!did || !dept(did)) bad('Choose a department.'); assertDept(u, did); requireModule(u, did, 'problems');
+  if (p) assertLive(p); // after the department and tool checks: another department must get 403, never a 409 that reveals the project is archived
   const title = str(b.title, 200); if (!title) bad('Describe the problem in a title.');
   const to = int(b.escalated_to_department_id) || null; if (to && !dept(to)) bad('Unknown department.');
-  const urgency = clampUrgency(b.urgency);
+  if (to && to === did) bad('Escalate to a different department, or leave it blank.'); // A14
+  const urgency = clampUrgency(b.urgency, 3); // A19: a problem with no urgency is a 3
   const r = q.run(`INSERT INTO escalations (department_id,project_id,title,details,urgency,escalated_to_department_id,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`,
     did, pid, title, str(b.details), urgency, to, u.id, now());
   log(u, 'problem_reported', { entity_type: 'escalation', entity_id: r.lastInsertRowid, department_id: did, project_id: pid, detail: `${title} (urgency ${urgency}/5)` });
@@ -1739,10 +1783,10 @@ route('GET', '/api/mkt/episodes', (ctx) => { requireMkt(ctx.user);
   const eps = q.all(`SELECT * FROM mkt_episodes ORDER BY CASE status WHEN 'published' THEN 1 ELSE 0 END, COALESCE(record_date,'9999') , id DESC`); const media = q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.episode_id IS NOT NULL ORDER BY m.created_at`);
   for (const e of eps) e.media = mediaOut(media.filter((m) => m.episode_id === e.id)); return { episodes: eps }; });
 route('POST', '/api/mkt/episodes', (ctx) => { requireMkt(ctx.user); const b = ctx.body; const title = str(b.title, 200); if (!title) bad('Episode title is required.');
-  const r = q.run(`INSERT INTO mkt_episodes (title,guest,status,record_date,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?)`, title, str(b.guest, 120), EP_STATUS.includes(b.status) ? b.status : 'idea', str(b.record_date, 10) || null, str(b.notes, 600), ctx.user.id, now());
+  const r = q.run(`INSERT INTO mkt_episodes (title,guest,status,record_date,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?)`, title, str(b.guest, 120), EP_STATUS.includes(b.status) ? b.status : 'idea', optDate(b.record_date, 'Recording date'), str(b.notes, 600), ctx.user.id, now());
   log(ctx.user, 'episode_added', { entity_type: 'episode', entity_id: r.lastInsertRowid, detail: title }); return { id: r.lastInsertRowid }; });
 route('PATCH', '/api/mkt/episodes/:id', (ctx) => { requireMkt(ctx.user); const e = q.get(`SELECT * FROM mkt_episodes WHERE id=?`, int(ctx.params.id)) || notFound(); const b = ctx.body;
-  q.run(`UPDATE mkt_episodes SET title=?,guest=?,status=?,record_date=?,notes=? WHERE id=?`, str(b.title ?? e.title, 200) || e.title, str(b.guest ?? e.guest, 120), EP_STATUS.includes(b.status) ? b.status : e.status, b.record_date === undefined ? e.record_date : (str(b.record_date, 10) || null), str(b.notes ?? e.notes, 600), e.id); return { ok: true }; });
+  q.run(`UPDATE mkt_episodes SET title=?,guest=?,status=?,record_date=?,notes=? WHERE id=?`, str(b.title ?? e.title, 200) || e.title, str(b.guest ?? e.guest, 120), EP_STATUS.includes(b.status) ? b.status : e.status, b.record_date === undefined ? e.record_date : optDate(b.record_date, 'Recording date'), str(b.notes ?? e.notes, 600), e.id); return { ok: true }; });
 route('DELETE', '/api/mkt/episodes/:id', (ctx) => { requireMkt(ctx.user); const e = q.get(`SELECT * FROM mkt_episodes WHERE id=?`, int(ctx.params.id)) || notFound(); dropMediaFiles(q.all(`SELECT * FROM mkt_media WHERE episode_id=?`, e.id)); q.run(`DELETE FROM mkt_episodes WHERE id=?`, e.id); return { ok: true }; });
 
 

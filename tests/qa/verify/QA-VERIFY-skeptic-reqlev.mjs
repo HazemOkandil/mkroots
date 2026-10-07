@@ -13,7 +13,8 @@ const cnt = async (who, needle) => ((await req(who, 'GET', '/api/notifications')
 out('\n== A12');
 let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY skeptic A12 ${stamp}`, doctor: 'QA-VERIFY', department_id: 2 }); const pid = r.json.id; out('project', r.status, pid);
 const LN = `QA-VERIFY SL-${stamp}`;
-r = await req('admin', 'POST', `/api/projects/${pid}/levels`, { name: LN, start_date: '2026-13-45', end_date: 'abcdefghijklmnop' }); const lid = r.json?.id; out('POST level bad dates', r.status);
+r = await req('admin', 'POST', `/api/projects/${pid}/levels`, { name: LN, start_date: '2026-13-45', end_date: 'abcdefghijklmnop' }); let lid = r.json?.id; out('POST level bad dates', r.status);
+if (!lid) lid = (await req('admin', 'POST', `/api/projects/${pid}/levels`, { name: LN })).json.id; // fixed servers refuse bad dates (A12); carry on with a plain level
 const lvl = async () => (await req('admin', 'GET', `/api/projects/${pid}`)).json.levels.find((l) => l.id === lid);
 out(' stored', JSON.stringify(await lvl()));
 const AL = `BEFORE photo still missing — work started on ${LN}`;
@@ -27,7 +28,8 @@ out('\n== A13');
 const p10 = (await req('admin', 'GET', '/api/projects/10')).json?.project; out('project 10', p10?.name, p10?.department_id);
 out(' dlead GET /api/projects/10 ->', (await req('dlead', 'GET', '/api/projects/10')).status);
 const T = `QA-VERIFY skeptic A13 ${stamp}`;
-r = await req('dlead', 'POST', '/api/requests', { to_department_id: 2, title: T, project_id: 10 }); const rid = r.json?.id; out(' dlead POST req linked to project 10 ->', r.status, rid);
+r = await req('dlead', 'POST', '/api/requests', { to_department_id: 2, title: T, project_id: 10 }); let rid = r.json?.id; out(' dlead POST req linked to project 10 ->', r.status, rid);
+if (!rid) rid = (await req('dlead', 'POST', '/api/requests', { to_department_id: 2, title: T + ' plain' })).json.id; // fixed servers refuse it (A13)
 out(' dlead POST req project_id=999999 ->', (await req('dlead', 'POST', '/api/requests', { to_department_id: 2, title: T + ' probe', project_id: 999999 })).status);
 const dws = (await req('dlead', 'GET', '/api/departments/1/workspace')).json?.requests?.find((x) => x.id === rid); out(' design ws project_name:', JSON.stringify(dws?.project_name));
 const sp = (await req('sales', 'GET', '/api/projects/10')); out(' sales GET project 10 status', sp.status, 'shows request:', !!sp.json?.requests?.find((x) => x.id === rid));
@@ -46,7 +48,8 @@ out(' slead notif count for it:', await cnt('slead', `QA-VERIFY skeptic A14 ${st
 
 // ---- A18
 out('\n== A18');
-r = await req('mkt', 'POST', '/api/mkt/episodes', { title: `QA-VERIFY skeptic A18 ${stamp}`, record_date: 'garbage-date' }); const epid = r.json?.id; out(' POST garbage ->', r.status);
+r = await req('mkt', 'POST', '/api/mkt/episodes', { title: `QA-VERIFY skeptic A18 ${stamp}`, record_date: 'garbage-date' }); let epid = r.json?.id; out(' POST garbage ->', r.status);
+if (!epid) epid = (await req('mkt', 'POST', '/api/mkt/episodes', { title: `QA-VERIFY skeptic A18 plain ${stamp}` })).json.id; // fixed servers refuse it (A18)
 const ep = async () => (await req('mkt', 'GET', '/api/mkt/episodes')).json.episodes.find((e) => e.id === epid);
 out(' stored', JSON.stringify((await ep()).record_date));
 r = await req('mkt', 'PATCH', `/api/mkt/episodes/${epid}`, { record_date: '2026-02-30' }); out(' PATCH 2026-02-30 ->', r.status, JSON.stringify((await ep()).record_date));

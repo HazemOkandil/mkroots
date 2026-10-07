@@ -15,7 +15,7 @@ let r = await upload('smem', `/api/upload?kind=submission&project=${P.site}`, 'Q
 expectStatus("cannot attach someone else's file", await req('dmem', 'POST', `/api/projects/${P.design}/submissions`, { name: 'QA-API steal', file_id: smFile, signature: SIG }), 400);
 // file re-homing: paper on project A attached to a submission on project B
 r = await upload('dmem', `/api/upload?kind=paper&project=${P.design}&title=QA-API%20paperA`, 'QA-API paperA.pdf', '%PDF A'); const pa = r.json.id;
-r = await req('dmem', 'POST', `/api/projects/${W.pid}/submissions`, { name: 'QA-API reuse paper', file_id: pa, signature: SIG }); console.log('   attach paper from project A to submission on B:', r.status);
+r = await req('dmem', 'POST', `/api/projects/${W.pid}/submissions`, { name: 'QA-API reuse paper', file_id: pa, signature: SIG }); expectStatus('reuse paper -> 400 (A7)', r, 400);
 const papersA = (await req('dmem', 'GET', `/api/projects/${P.design}`)).json.papers.map((f) => f.id); const papersB = (await req('dmem', 'GET', `/api/projects/${W.pid}`)).json.papers.map((f) => f.id);
 check('paper stays listed on its original project', papersA.includes(pa), `in A: ${papersA.includes(pa)}, now in B papers: ${papersB.includes(pa)}`);
 // leads acting outside their department

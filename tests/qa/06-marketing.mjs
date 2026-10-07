@@ -59,7 +59,8 @@ expectStatus('design member cannot view device media', await req('dmem', 'GET', 
 // episodes
 r = await req('mkt', 'POST', '/api/mkt/episodes', { title: 'QA-API Ep 1', guest: 'Dr QA', status: 'scheduled', record_date: '2026-11-01' }); expectStatus('add episode', r, 200); const ep = r.json.id;
 r = await upload('mkt', `/api/mkt/upload?line=podcast&episode=${ep}`, 'QA-API ep.mp3', Buffer.from('ID3 qa audio')); expectStatus('episode audio upload', r, 200);
-expectStatus('patch episode published', await req('mkt', 'PATCH', `/api/mkt/episodes/${ep}`, { status: 'published', record_date: 'garbage-date' }), 200);
+expectStatus('garbage record_date -> 400 (A18)', await req('mkt', 'PATCH', `/api/mkt/episodes/${ep}`, { status: 'published', record_date: 'garbage-date' }), 400);
+expectStatus('patch episode published', await req('mkt', 'PATCH', `/api/mkt/episodes/${ep}`, { status: 'published' }), 200);
 const e1 = (await req('mkt', 'GET', '/api/mkt/episodes')).json.episodes.find((x) => x.id === ep); check('episode record_date validated', /^\d{4}-\d{2}-\d{2}$/.test(e1.record_date || ''), `stored "${e1.record_date}"`);
 expectStatus('audio to turnkey -> 400', await upload('dmem', `/api/mkt/upload?line=turnkey&project=${W.pid}`, 'QA-API a.mp3', JPG), 400);
 expectStatus('delete episode (cascades media)', await req('mkt', 'DELETE', `/api/mkt/episodes/${ep}`), 200);
