@@ -1,0 +1,276 @@
+// Tests for server-setup/dbcheck.js: the checked snapshot tool. Every server goes through startDemo (free port, 127.0.0.1,
+// temp DATA_DIR); every other database is built in a temp folder. Nothing here touches live data or port 8080.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
+import { createRequire } from 'node:module';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { startDemo, REPO_ROOT } from '../helpers/demo-server.mjs';
+import { as } from '../helpers/client.mjs';
+import { withDb } from '../helpers/db.mjs';
+
+const TOOL = path.join(REPO_ROOT, 'server-setup', 'dbcheck.js');
+const require = createRequire(import.meta.url);
+
+const run = (...args) => {
+  const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', TOOL, ...args], { encoding: 'utf8', windowsHide: true });
+  return { code: r.status, stdout: r.stdout, stderr: r.stderr };
+};
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dbcheck-test-'));
+const read = (f) => fs.readFileSync(f, 'utf8');
+const sha = (f) => crypto.createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+const hashFiles = (files) => Object.fromEntries(files.map((f) => [path.basename(f), fs.existsSync(f) ? sha(f) : null]));
+const rmrf = (d) => fs.rmSync(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+
+// A small database with the tables dbcheck looks at, in a data folder with real upload files.
+function makeData(dir, { projects = 2, notifications = 1 } = {}) {
+  fs.mkdirSync(path.join(dir, 'uploads'), { recursive: true });
+  fs.mkdirSync(path.join(dir, 'branding'), { recursive: true });
+  const db = new DatabaseSync(path.join(dir, 'dentflow.db'));
+  db.exec(`CREATE TABLE projects (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+    CREATE TABLE notifications (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+    CREATE TABLE files (id INTEGER PRIMARY KEY, stored_name TEXT NOT NULL);
+    CREATE TABLE mkt_media (id INTEGER PRIMARY KEY, stored_name TEXT NOT NULL, thumb_name TEXT NOT NULL DEFAULT '');
+    CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+  for (let i = 1; i <= projects; i++) db.prepare('INSERT INTO projects (name) VALUES (?)').run('P' + i);
+  for (let i = 1; i <= notifications; i++) db.prepare('INSERT INTO notifications (title) VALUES (?)').run('N' + i);
+  fs.writeFileSync(path.join(dir, 'uploads', 'a.pdf'), 'a');
+  fs.writeFileSync(path.join(dir, 'uploads', 'm.jpg'), 'm');
+  fs.writeFileSync(path.join(dir, 'uploads', 'th-m.jpg'), 't');
+  fs.writeFileSync(path.join(dir, 'branding', 'logo-1.png'), 'l');
+  db.prepare('INSERT INTO files (stored_name) VALUES (?)').run('a.pdf');
+  db.prepare('INSERT INTO mkt_media (stored_name, thumb_name) VALUES (?, ?)').run('m.jpg', 'th-m.jpg');
+  db.prepare('INSERT INTO mkt_media (stored_name) VALUES (?)').run('m.jpg'); // empty thumb_name is not a file
+  const set = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)');
+  for (const [k, v] of [['logo_file', 'logo-1.png'], ['backup_dir', 'D:\\Backups'], ['public_url', 'https://erp.example.com'], ['smtp_host', 'smtp.example.com'],
+    ['smtp_port', '587'], ['smtp_secure', 'starttls'], ['smtp_user', 'mailer'], ['smtp_pass', 'SECRET-PASSWORD'], ['smtp_from', 'erp@example.com'], ['backup_hour', '2'], ['company_name', 'Keep Me']]) set.run(k, v);
+  db.close();
+  return path.join(dir, 'dentflow.db');
+}
+const reportOf = (target, out, ...more) => { const r = run('report', target, ...more, '--out', out); return { ...r, text: read(out) }; };
+
+test('snapshot of a database whose recent rows live only in -wal', async () => {
+  const d = await startDemo();
+  const work = tmp();
+  try {
+    const ceo = await as(d, 'ceo');
+    const me = await ceo.req('GET', '/api/me');
+    const made = await ceo.req('POST', '/api/projects', { name: 'WAL-ONLY 1', doctor: 'Dr Wal', details: '', department_id: me.json.departments[0].id });
+    assert.equal(made.status, 200, made.text);
+    const files = ['dentflow.db', 'dentflow.db-wal', 'dentflow.db-shm'].map((f) => path.join(d.dataDir, f));
+    assert.ok(fs.statSync(files[1]).size > 0, 'the recent rows must still be only in the -wal file');
+    const before = hashFiles(files);
+    const out = path.join(work, 'snap', 'dentflow.db'); const rep = path.join(work, 'snap.report.txt');
+    const r = run('snapshot', d.dataDir, out, '--out', rep);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.match(r.stdout, /^SHA256 [0-9a-f]{64}$/m);
+    assert.deepEqual(hashFiles(files), before, 'source db, -wal and -shm must be byte-identical afterwards');
+    withDb(path.dirname(out), (db) => assert.ok(db.prepare("SELECT 1 FROM projects WHERE name='WAL-ONLY 1'").get()));
+    const text = read(rep);
+    assert.match(text, /RESULT: OK\n$/);
+    assert.match(text, /^SHA256 [0-9a-f]{64}\n/);
+    assert.equal(text.match(/^SHA256 ([0-9a-f]{64})/)[1], sha(out), 'the SHA256 line is the hash of the snapshot file');
+    assert.ok(!text.includes('\r'), 'report uses LF only');
+    assert.ok(!fs.existsSync(out + '-wal') && !fs.existsSync(out + '-shm') && !fs.existsSync(out + '.partial'), 'no stray files beside the snapshot');
+    assert.doesNotMatch(r.stdout, /WARNING: opened read-write/);
+    // every table row count in the snapshot equals the live database (nothing was lost)
+    const live = reportOf(d.dataDir, path.join(work, 'live.txt'));
+    assert.equal(live.code, 0, live.stdout);
+    const cmp = run('compare', rep, path.join(work, 'live.txt'));
+    assert.match(cmp.stdout, /ALL SAME\n$/, cmp.stdout);
+    assert.deepEqual(hashFiles(files), before, 'reporting on a data folder also leaves the source untouched');
+  } finally { await d.stop(); rmrf(work); }
+});
+
+test('snapshot refuses an existing output, a missing source, and never creates a database', () => {
+  const dir = tmp();
+  try {
+    makeData(dir);
+    const existing = path.join(dir, 'existing.db'); fs.writeFileSync(existing, 'keep me');
+    const r = run('snapshot', dir, existing);
+    assert.equal(r.code, 2); assert.match(r.stdout + r.stderr, /REFUSED: .*already exists/);
+    assert.equal(read(existing), 'keep me', 'an existing output is never overwritten');
+    const empty = path.join(dir, 'empty'); fs.mkdirSync(empty);
+    const r2 = run('snapshot', empty, path.join(dir, 'x.db'));
+    assert.equal(r2.code, 2); assert.match(r2.stdout + r2.stderr, /REFUSED: .*dentflow\.db/);
+    assert.deepEqual(fs.readdirSync(empty), [], 'a missing source is not created by a fall-back open');
+    assert.ok(!fs.existsSync(path.join(dir, 'x.db')));
+    assert.equal(run('snapshot').code, 2, 'usage error');
+  } finally { rmrf(dir); }
+});
+
+test('snapshot falls back to a normal open when the read-only open fails, and says so', () => {
+  const dir = tmp();
+  try {
+    makeData(dir);
+    // a child process where read-only opens are made to fail, so the fall-back path really runs
+    const script = `const m = require('node:sqlite'); const Real = m.DatabaseSync;
+      m.DatabaseSync = class extends Real { constructor(f, o) { if (o && o.readOnly) throw new Error('simulated read-only failure'); super(...arguments); } };
+      const t = require(${JSON.stringify(TOOL)}); const r = t.snapshot(${JSON.stringify(dir)}, ${JSON.stringify(path.join(dir, 'fb', 'dentflow.db'))}, {});
+      console.log(JSON.stringify({ warnings: r.warnings, ok: r.report.ok }));`;
+    const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', '-e', script], { encoding: 'utf8', windowsHide: true });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const out = JSON.parse(r.stdout.trim().split('\n').pop());
+    assert.ok(out.warnings.includes('WARNING: opened read-write'), JSON.stringify(out));
+    // the report on the copy needs a working read-only open; in this child it fails, which must be reported as a PROBLEM, not a crash
+    assert.equal(out.ok, false);
+    assert.ok(fs.existsSync(path.join(dir, 'fb', 'dentflow.db')), 'the snapshot itself was still written');
+    withDb(path.join(dir, 'fb'), (db) => assert.equal(db.prepare('SELECT COUNT(*) AS n FROM projects').get().n, 2));
+  } finally { rmrf(dir); }
+});
+
+test('report flags a missing upload', () => {
+  const dir = tmp();
+  try {
+    makeData(dir);
+    const ok = reportOf(dir, path.join(dir, 'ok.txt'));
+    assert.equal(ok.code, 0, ok.stdout);
+    assert.match(ok.text, /^INTEGRITY ok\n/);
+    assert.match(ok.text, /\nTABLE files rows=1 maxrowid=1\n/);
+    assert.match(ok.text, /\nTABLE mkt_media rows=2 maxrowid=2\n/);
+    assert.match(ok.text, /\nFILES present=4 missing=0\n/); // a.pdf, m.jpg, th-m.jpg, logo-1.png
+    assert.match(ok.text, /\nSETTING smtp_host=smtp\.example\.com\n/);
+    assert.doesNotMatch(ok.text, /SECRET-PASSWORD|smtp_pass|smtp_user/, 'passwords are never reported');
+    const tables = [...ok.text.matchAll(/^TABLE (\S+)/gm)].map((m) => m[1]);
+    assert.deepEqual(tables, [...tables].sort());
+    assert.match(ok.text, /RESULT: OK\n$/);
+
+    fs.rmSync(path.join(dir, 'uploads', 'a.pdf'));
+    const bad = reportOf(dir, path.join(dir, 'bad.txt'));
+    assert.equal(bad.code, 1);
+    assert.match(bad.text, /MISSING .+\nSETTING /); // the MISSING line comes right after FILES, before the settings
+    assert.match(bad.text, /\nFILES present=3 missing=1\nMISSING a\.pdf\n/);
+    assert.match(bad.text, /MISSING .+\n[\s\S]*RESULT: PROBLEM \(1 missing file\)\n$/);
+
+    fs.rmSync(path.join(dir, 'branding', 'logo-1.png')); fs.rmSync(path.join(dir, 'uploads', 'th-m.jpg'));
+    const worse = reportOf(dir, path.join(dir, 'worse.txt'));
+    assert.match(worse.text, /MISSING logo-1\.png\n/); assert.match(worse.text, /MISSING th-m\.jpg\n/);
+    assert.match(worse.text, /RESULT: PROBLEM \(3 missing files\)\n$/);
+  } finally { rmrf(dir); }
+});
+
+test('report reads a file path too, never changes the database, and flags a damaged database', () => {
+  const dir = tmp();
+  try {
+    const db = makeData(dir);
+    const before = sha(db);
+    const viaFile = reportOf(db, path.join(dir, 'f.txt'), dir);
+    const viaFolder = reportOf(dir, path.join(dir, 'd.txt'));
+    assert.equal(viaFile.text, viaFolder.text);
+    assert.equal(sha(db), before);
+    assert.equal(run('report', path.join(dir, 'nope')).code, 2);
+    // damage the file: keep page 1 (so it still opens) and overwrite every other page with garbage
+    const dmg = tmp();
+    try {
+      makeData(dmg, { projects: 500 });
+      const f = path.join(dmg, 'dentflow.db'); const buf = fs.readFileSync(f);
+      assert.ok(buf.length > 8192, 'fixture has more than one page');
+      buf.fill(0xff, 4096);
+      fs.writeFileSync(f, buf);
+      const r = reportOf(dmg, path.join(dmg, 'r.txt'));
+      assert.notEqual(r.code, 0, r.stdout);
+      assert.doesNotMatch(r.text, /^INTEGRITY ok$/m);
+    } finally { rmrf(dmg); }
+  } finally { rmrf(dir); }
+});
+
+test('compare: SAME/ALL SAME, and DIFFERENT with --ignore', () => {
+  const dir = tmp(); const dir2 = tmp(); const dir3 = tmp(); const dir4 = tmp();
+  try {
+    makeData(dir); makeData(dir2, { projects: 3 }); makeData(dir3, { notifications: 4 });
+    const a = path.join(dir, 'a.txt'); const b = path.join(dir2, 'b.txt'); const c = path.join(dir3, 'c.txt');
+    reportOf(dir, a); reportOf(dir2, b); reportOf(dir3, c);
+    const same = run('compare', a, a);
+    assert.equal(same.code, 0); assert.match(same.stdout, /ALL SAME\n$/);
+    assert.match(same.stdout, /^SAME projects$/m); assert.match(same.stdout, /^FILES /m);
+    const diff = run('compare', a, b);
+    assert.equal(diff.code, 1);
+    assert.match(diff.stdout, /DIFFERENT projects rows 2 -> 3[\s\S]*DIFFERENCES: projects\n$/);
+    const ign = run('compare', a, c, '--ignore', 'notifications');
+    assert.equal(ign.code, 0); assert.match(ign.stdout, /ALL SAME/);
+    const noIgn = run('compare', a, c);
+    assert.equal(noIgn.code, 1); assert.match(noIgn.stdout, /DIFFERENCES: notifications\n$/);
+    // the SHA256 line is ignored, and CRLF copies of a report compare the same
+    fs.writeFileSync(path.join(dir4, 'sha.txt'), 'SHA256 ' + 'a'.repeat(64) + '\n' + read(a));
+    fs.writeFileSync(path.join(dir4, 'crlf.txt'), read(a).replace(/\n/g, '\r\n'));
+    assert.match(run('compare', a, path.join(dir4, 'sha.txt')).stdout, /ALL SAME\n$/);
+    assert.match(run('compare', a, path.join(dir4, 'crlf.txt')).stdout, /ALL SAME\n$/);
+    // same row count but a different last id is still a difference (one deleted, one added)
+    const dir5 = tmp();
+    try {
+      const db5 = makeData(dir5); const x = new DatabaseSync(db5);
+      x.exec("DELETE FROM projects WHERE id=1; INSERT INTO projects (name) VALUES ('P9')"); x.close();
+      reportOf(dir5, path.join(dir5, 'e.txt'));
+      const e = run('compare', a, path.join(dir5, 'e.txt'));
+      assert.equal(e.code, 1); assert.match(e.stdout, /DIFFERENT projects rows 2 -> 2 \(maxrowid 2 -> 3\)/);
+    } finally { rmrf(dir5); }
+    // a missing upload shows as a FILES difference
+    fs.rmSync(path.join(dir2, 'uploads', 'a.pdf')); reportOf(dir2, b);
+    const g = run('compare', a, b, '--ignore', 'projects');
+    assert.equal(g.code, 1); assert.match(g.stdout, /^FILES DIFFERENT/m); assert.match(g.stdout, /DIFFERENCES: files\n$/);
+    assert.equal(run('compare', a).code, 2, 'usage error');
+    assert.equal(run('compare', a, path.join(dir, 'nope.txt')).code, 2);
+  } finally { for (const d of [dir, dir2, dir3, dir4]) rmrf(d); }
+});
+
+test('neutralise blanks settings and refuses unsafe targets', () => {
+  const src = tmp(); const work = tmp();
+  try {
+    makeData(src);
+    const snapDir = path.join(work, 'snap'); const snapDb = path.join(snapDir, 'dentflow.db'); const snapRep = path.join(work, 'snap.txt');
+    assert.equal(run('snapshot', src, snapDb, '--out', snapRep).code, 0);
+    const copy = (name) => { const d = path.join(work, name); fs.mkdirSync(d); fs.copyFileSync(snapDb, path.join(d, 'dentflow.db')); return d; };
+
+    // refusals first, so the real one runs on the untouched snapshot
+    const changed = copy('changed'); withDb(changed, (db) => db.exec("INSERT INTO projects (name) VALUES ('sneaky')"));
+    const r1 = run('neutralise', path.join(changed, 'dentflow.db'), snapRep);
+    assert.equal(r1.code, 2); assert.match(r1.stdout, /^REFUSED: sha256 does not match/m);
+    assert.equal(withDb(changed, (db) => db.prepare("SELECT value FROM settings WHERE key='smtp_host'").get().value), 'smtp.example.com', 'a refused target is left alone');
+
+    const walDir = copy('wal'); fs.writeFileSync(path.join(walDir, 'dentflow.db-wal'), '');
+    const r2 = run('neutralise', path.join(walDir, 'dentflow.db'), snapRep);
+    assert.equal(r2.code, 2); assert.match(r2.stdout, /^REFUSED: a -wal file/m);
+
+    const live = copy('live'); fs.writeFileSync(path.join(live, 'dentflow-data.txt'), 'live data folder');
+    const r3 = run('neutralise', path.join(live, 'dentflow.db'), snapRep);
+    assert.equal(r3.code, 2); assert.match(r3.stdout, /^REFUSED: .*dentflow-data\.txt/m);
+    assert.equal(withDb(live, (db) => db.prepare("SELECT value FROM settings WHERE key='smtp_pass'").get().value), 'SECRET-PASSWORD');
+
+    const noSha = path.join(work, 'nosha.txt'); fs.writeFileSync(noSha, read(snapRep).replace(/^SHA256 .*\n/, ''));
+    assert.match(run('neutralise', snapDb, noSha).stdout, /^REFUSED: .*SHA256/m);
+
+    const r = run('neutralise', snapDb, snapRep);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    withDb(snapDir, (db) => {
+      for (const k of ['smtp_host', 'smtp_user', 'smtp_pass', 'smtp_from', 'backup_dir', 'backup_hour', 'public_url']) {
+        assert.equal(db.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value ?? '', '', k);
+      }
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key='company_name'").get().value, 'Keep Me', 'other settings stay');
+      assert.equal(db.prepare("SELECT value FROM settings WHERE key='smtp_port'").get().value, '587');
+      assert.equal(db.prepare('SELECT COUNT(*) AS n FROM projects').get().n, 2, 'no data rows are touched');
+    });
+    assert.ok(!fs.existsSync(snapDb + '-wal'), 'no -wal left behind');
+    // a second run is refused: the file no longer matches the report it came from
+    assert.match(run('neutralise', snapDb, snapRep).stdout, /^REFUSED: sha256 does not match/m);
+  } finally { rmrf(src); rmrf(work); }
+});
+
+test('exports: snapshot/report/compare/neutralise are callable through require()', () => {
+  const dir = tmp();
+  try {
+    makeData(dir);
+    const tool = require(TOOL);
+    for (const f of ['snapshot', 'report', 'compare', 'neutralise']) assert.equal(typeof tool[f], 'function', f);
+    const rep = tool.report(dir);
+    assert.equal(rep.ok, true); assert.deepEqual(rep.reasons, []);
+    assert.equal(rep.lines[0], 'INTEGRITY ok'); assert.equal(rep.lines.at(-1), 'RESULT: OK');
+    const out = path.join(dir, 'snap', 'dentflow.db');
+    const s = tool.snapshot(dir, out, {});
+    assert.match(s.sha256, /^[0-9a-f]{64}$/); assert.equal(s.sha256, sha(out)); assert.equal(s.report.ok, true);
+    assert.throws(() => tool.snapshot(dir, out, {}), /already exists/);
+  } finally { rmrf(dir); }
+});
