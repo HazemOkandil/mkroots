@@ -10,6 +10,13 @@ const cssUrl = (u) => esc(String(u || '').replace(/["'()\\\s<>]/g, encodeURIComp
 const sigSrc = (s) => (/^data:image\/(png|jpeg|webp|svg\+xml)[;,]/.test(String(s || '')) ? esc(s) : ''); // signatures are image data URLs (drawn PNGs; SVG in demo data); anything else is dropped
 const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const fmtDate = (iso) => (iso ? new Date(iso.length === 10 ? iso + 'T00:00:00' : iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+// Accounting dates: DD/MM/YYYY with Western digits, isolated so the slashes keep their order inside Arabic text (U10). accDate(iso) -> html string; ''/null/not a date -> ''.
+const accDate = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? '')); return m ? `<bdi dir="ltr">${m[3]}/${m[2]}/${m[1]}</bdi>` : ''; };
+// Accounting messages from the server are "<Arabic> — <English>". pickLang(msg, ar) -> the part for the screen: split on the FIRST " — " that has Arabic letters on its left
+// (the English part, or a name inside it, may contain more separators). A message with no such separator is returned whole.
+const pickLang = (msg, ar) => { const s = String(msg ?? ''); for (let i = s.indexOf(' — '); i !== -1; i = s.indexOf(' — ', i + 3)) { if (/[؀-ۿ]/.test(s.slice(0, i))) return ar ? s.slice(0, i) : s.slice(i + 3); } return s; };
+// True when the screen in front of the person is an Arabic accounting screen (journal, accounts, reports, the Finance page in Arabic, the project Finance tab, or an accounting dialog).
+const onAccountingScreen = () => parseHash()[0] === 'finance' || !!document.querySelector('.ar, .fin[dir="rtl"]');
 const ago = (iso) => { const s = (Date.now() - new Date(iso)) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago'; if (s < 86400) return Math.floor(s / 3600) + ' h ago'; if (s < 7 * 86400) return Math.floor(s / 86400) + ' d ago'; return fmtDate(iso); };
 const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
 const ext = (name) => ((name || '').split('.').pop() || 'file').slice(0, 4).toUpperCase();
@@ -50,7 +57,7 @@ const api = {
     const r = await fetch(url, opt);
     let data = null; try { data = await r.json(); } catch { /* not json */ }
     if (r.status === 401 && !url.endsWith('/login')) { S.me = null; render(); throw new Error('Please sign in.'); }
-    if (!r.ok) { const e = new Error((data && data.error) || 'Something went wrong.'); e.status = r.status; throw e; }
+    if (!r.ok) { const e = new Error(data && data.error ? pickLang(data.error, !S.accEn && onAccountingScreen()) : 'Something went wrong.'); e.status = r.status; throw e; }
     return data;
   },
   get: (u) => api.req('GET', u), post: (u, b) => api.req('POST', u, b ?? {}), patch: (u, b) => api.req('PATCH', u, b), del: (u) => api.req('DELETE', u),
@@ -210,7 +217,7 @@ function shellHtml(out, parts) {
         <div class="row" style="margin-top:10px"><button class="btn sm ghost" data-act="my-account">My account</button><button class="btn sm ghost" data-act="logout">Sign out</button></div></div>
     </aside>
     <div class="main">
-      <header class="topbar">
+      <header class="topbar${out.topClass ? ' ' + out.topClass : ''}">
         <button class="btn ghost menu-btn" data-act="rail-open" aria-label="Menu">☰</button>
         <div class="top-title">${out.eyebrow ? `<div class="eyebrow">${out.eyebrow}</div>` : ''}<h1>${out.title}</h1>${out.sub ? `<div class="sub">${out.sub}</div>` : ''}</div>
         <div class="top-actions">${out.actions || ''}
@@ -432,7 +439,7 @@ async function openProject(id, tab, silent) {
       ${archived ? `<div class="archived-banner" role="status">Archived</div>` : `<div class="stepper" style="margin-top:16px" role="group" aria-label="Phase">${PHASES.map(([k, l], i) => {
         // Delivered is guarded both ways (into it and back out of it): only the lead, coordinator or CEO. The step the project is on does nothing.
         const off = k === p.phase || !(inDept || isOversight()) || ((k === 'delivered' || p.phase === 'delivered') && !canEdit);
-        return `<button class="step ${i < phaseIdx ? 'done' : ''} ${k === p.phase ? 'current' : ''}" ${off ? 'aria-disabled="true"' : 'data-act="set-phase"'} data-phase="${k}"${k === p.phase ? 'aria-current="step"' : ''}>${l}</button>`; }).join('')}</div>`}
+        return `<button class="step ${i < phaseIdx ? 'done' : ''} ${k === p.phase ? 'current' : ''}" ${off ? 'aria-disabled="true"' : 'data-act="set-phase"'} data-phase="${k}"${k === p.phase ? ' aria-current="step"' : ''}>${l}</button>`; }).join('')}</div>`}
       <div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${S.projTab === k ? 'active' : ''}" href="#/project/${p.id}/${k}" ${S.projTab === k ? 'aria-current="page"' : ''}>${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div></div>
     <div class="drawer-body">${drawerBody(d, S.projTab, { inDept, canVer, canEdit, archived })}</div></aside>`;
   if (silent) root.querySelector('.drawer-body').scrollTop = prevScroll;
@@ -557,7 +564,7 @@ async function viewMktProject(id) {
       ${d.levels.length ? `<div class="panel"><div class="panel-head"><h3>Site progress</h3><span class="muted tiny">live, read-only</span></div><div class="panel-body stack">${d.levels.map((l) => `<div><div class="row between small"><span>${esc(l.name)}</span><b>${l.progress}%</b></div><div class="progress" style="margin-top:4px"><i style="width:${l.progress}%"></i></div></div>`).join('')}</div></div>` : ''}
       ${d.deliverables.length ? `<div class="panel"><div class="panel-head"><h3>${esc(p.department_name)} deliverables</h3><span class="muted tiny">status only</span></div><div class="panel-body stack small">${d.deliverables.map((x) => `<div class="row between"><span>${esc(x.name)}</span><span class="${(DELIV[x.status] || ['', 'muted'])[1]}">${x.status ? { verified: 'Verified ✓', submitted: 'Submitted', returned: 'Returned' }[x.status] : 'Not started'}</span></div>`).join('')}</div></div>` : ''}
     </div></div>`;
-  return { eyebrow: `Content · ${esc(p.department_name)}`, title: esc(p.name), sub: `${esc(p.doctor)} · ${PHASE_HINT[p.phase]}`, actions: `<a class="btn" href="${mktHome()}">← Pipeline</a>`, html };
+  return { eyebrow: `Content · ${esc(p.department_name)}`, title: esc(p.name), sub: `${esc(p.doctor)} · ${PHASE_HINT[p.phase]}`, actions: `<div class="row"><a class="btn" href="${mktHome()}">← Pipeline</a></div>`, topClass: 'title-wide', html };
 }
 async function tradingView() {
   const { devices } = await api.get('/api/mkt/devices'); devices.forEach((x) => regMedia(x.media));
@@ -645,9 +652,9 @@ function entryRow(e) {
   const st = { draft: [AR.awaiting, 'open'], posted: [AR.posted, 'verified'], void: [AR.voidStatus, 'declined'] }[e.status];
   const mine = e.created_by === S.me.id;
   return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span><span class="serif ttl">${esc(e.memo) || AR.newEntry}</span><span class="status ${st[1]}">${st[0]}</span></div>
-    <div class="muted small">${fmtDate(e.date)} · ${fmtMoney(e.total)} · ${esc(e.created_by_name)}${e.posted_by_name ? ` · ${AR.verifiedBy} ${esc(e.posted_by_name)}` : ''}${e.return_note ? ` · <span class="red">${esc(e.return_note)}</span>` : ''}</div>
+    <div class="muted small">${accDate(e.date)} · ${fmtMoney(e.total)} · ${esc(e.created_by_name)}${e.posted_by_name ? ` · ${AR.verifiedBy} ${esc(e.posted_by_name)}` : ''}${e.return_note ? ` · <span class="red">${esc(e.return_note)}</span>` : ''}</div>
     <table class="tbl lines"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.number)} · ${esc(accName(l))}${l.cost_center_name ? `<span class="muted"> — ${esc(l.cost_center_name)}</span>` : ''}${l.memo ? `<div class="tiny muted">${esc(l.memo)}</div>` : ''}</td><td class="right num">${l.debit ? fmtMoney(l.debit) : ''}</td><td class="right num">${l.credit ? fmtMoney(l.credit) : ''}</td></tr>`).join('')}</tbody></table></div>
-    <div class="row">${e.status === 'draft' && canAccPost() && !(mine && !isOversight()) ? `<button class="btn sm primary" data-act="entry-post" data-id="${e.id}">${AR.verifyPost}</button><button class="btn sm" data-act="entry-return" data-id="${e.id}">${AR.returnW}</button>` : ''}
+    <div class="row">${e.status === 'draft' && canAccPost() && !mine && e.edited_by !== S.me.id ? `<button class="btn sm primary" data-act="entry-post" data-id="${e.id}">${AR.verifyPost}</button>` : ''}${e.status === 'draft' && canAccPost() && !mine ? `<button class="btn sm" data-act="entry-return" data-id="${e.id}">${AR.returnW}</button>` : ''}
       ${e.status === 'draft' && (mine || canAccPost()) ? `<button class="btn sm ghost" data-act="entry-edit" data-id="${e.id}">${AR.edit}</button><button class="btn sm ghost danger" data-act="entry-delete" data-id="${e.id}">${AR.deleteW}</button>` : ''}
       ${e.status === 'posted' && canAccPost() ? `<button class="btn sm ghost danger" data-act="entry-void" data-id="${e.id}">${AR.voidW}</button>` : ''}</div></div></div>`;
 }
@@ -952,16 +959,16 @@ const ACT = {
   'acc-sub': (el) => { S.accSub = el.dataset.sub; reload(); },
   'new-entry': async () => { if (!S.acc) S.acc = await api.get('/api/acc/accounts'); modal(entryForm(null), true); $('#modal-root .modal').classList.add('acc'); jlRefresh(); },
   'new-account': () => modal(rtl(`<h2>${AR.addAccount}</h2><p class="lead">${AR.addAcctLead}</p><form data-form="add-account"><div class="two"><label class="field"><span>${AR.numberLbl}</span><input class="input" name="number" placeholder="${AR.numPh || ''}" required></label><label class="field"><span>${AR.natureLbl}</span><select class="select" name="nature"><option value="">${AR.sameAsGroup}</option><option value="debit">${AR.debit}</option><option value="credit">${AR.credit}</option><option value="both">${AR.debit} / ${AR.credit}</option></select></label></div><label class="field"><span>${AR.nameAr}</span><input class="input" name="name" required></label><label class="field"><span>${AR.nameEn}</span><input class="input" name="name_en"></label><label class="field"><span>${AR.ccRule}</span><select class="select" name="cc_type"><option value="none">${AR.ccNone}</option><option value="devices">${AR.ccDevices}</option><option value="project">${AR.ccProject}</option><option value="any">${AR.ccAny}</option></select></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn primary" type="submit">${AR.add}</button></div></form>`)),
-  'acc-ledger-ar': async (el) => { const d = await api.get(`/api/acc/accounts/${el.dataset.id}/ledger`); modal(rtl(`<h2>${esc(d.account.number)} · ${esc(accName(d.account))}</h2><p class="lead">${AR.ledgerLead}</p><div class="panel" style="overflow-x:auto;max-height:60vh;overflow-y:auto"><table class="tbl"><thead><tr><th>${AR.date}</th><th>${AR.entryCol}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th class="right">${AR.running}</th></tr></thead><tbody>${d.rows.map((r) => `<tr><td>${fmtDate(r.date)}</td><td>#${r.entry_no} ${esc(r.entry_memo)}${r.cost_center_name ? `<div class="tiny muted">${esc(r.cost_center_name)}</div>` : ''}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td><td class="right num">${fmtMoney(r.running)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${AR.noMovements}</td></tr>`}</tbody></table></div><div class="form-actions"><button class="btn" data-act="modal-close">${AR.close}</button></div>`), true); },
+  'acc-ledger-ar': async (el) => { const d = await api.get(`/api/acc/accounts/${el.dataset.id}/ledger`); modal(rtl(`<h2>${esc(d.account.number)} · ${esc(accName(d.account))}</h2><p class="lead">${AR.ledgerLead}</p><div class="panel" style="overflow-x:auto;max-height:60vh;overflow-y:auto"><table class="tbl"><thead><tr><th>${AR.date}</th><th>${AR.entryCol}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th class="right">${AR.running}</th></tr></thead><tbody>${d.rows.map((r) => `<tr><td>${accDate(r.date)}</td><td>#${r.entry_no} ${esc(r.entry_memo)}${r.cost_center_name ? `<div class="tiny muted">${esc(r.cost_center_name)}</div>` : ''}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td><td class="right num">${fmtMoney(r.running)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${AR.noMovements}</td></tr>`}</tbody></table></div><div class="form-actions"><button class="btn" data-act="modal-close">${AR.close}</button></div>`), true); },
   'entry-return-ar': (el) => modal(rtl(`<h2>${AR.returnTitle}</h2><form data-form="entry-return"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>${AR.whatChange}</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn primary" type="submit">${AR.returnW}</button></div></form>`)),
   'entry-void-ar': (el) => modal(rtl(`<h2>${AR.voidTitle}</h2><p class="lead">${AR.voidLead}</p><form data-form="entry-void"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>${AR.reason}</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn danger" type="submit">${AR.voidW}</button></div></form>`)),
-  'entry-edit': async (el) => { if (!S.acc) S.acc = await api.get('/api/acc/accounts'); const { entries } = await api.get('/api/acc/entries?status=draft'); const e = entries.find((x) => x.id === Number(el.dataset.id)); if (!e) return toast('Entry not found', 'err'); modal(entryForm(e), true); $('#modal-root .modal').classList.add('acc'); jlFill($('form[data-form=entry]'), e); },
+  'entry-edit': async (el) => { if (!S.acc) S.acc = await api.get('/api/acc/accounts'); const { entries } = await api.get('/api/acc/entries?status=draft'); const e = entries.find((x) => x.id === Number(el.dataset.id)); if (!e) return toast(L('القيد غير موجود', 'Entry not found'), 'err'); modal(entryForm(e), true); $('#modal-root .modal').classList.add('acc'); jlFill($('form[data-form=entry]'), e); },
   'jl-add': (el) => { const tb = el.closest('table').querySelector('tbody'); const row = tb.lastElementChild.cloneNode(true); row.querySelectorAll('input').forEach((i) => (i.value = '')); row.querySelector('[name=account]').value = ''; jlCC(row, ''); tb.appendChild(row); row.querySelector('[name=account]').focus(); },
   'jl-del': (el) => { const tb = el.closest('tbody'); if (tb.children.length > 2) el.closest('tr').remove(); jlRefresh(); },
-  'entry-post': (el) => confirmModal(AR.postConfirmTitle, AR.postConfirmLead, AR.verifyPost, async () => { await api.post(`/api/acc/entries/${el.dataset.id}/post`); toast('Entry posted'); reload(); }, false, { cancel: AR.cancel, rtl: true }),
+  'entry-post': (el) => confirmModal(AR.postConfirmTitle, AR.postConfirmLead, AR.verifyPost, async () => { await api.post(`/api/acc/entries/${el.dataset.id}/post`); toast(L('تم ترحيل القيد', 'Entry posted')); reload(); }, false, { cancel: AR.cancel, rtl: true }),
   'entry-return': (el) => ACT['entry-return-ar'](el),
   'entry-void': (el) => ACT['entry-void-ar'](el),
-  'entry-delete': (el) => confirmModal(AR.deleteDraftTitle, AR.deleteDraftLead, AR.deleteW, async () => { await api.del(`/api/acc/entries/${el.dataset.id}`); toast('Draft deleted'); reload(); }, true, { cancel: AR.cancel, rtl: true }),
+  'entry-delete': (el) => confirmModal(AR.deleteDraftTitle, AR.deleteDraftLead, AR.deleteW, async () => { await api.del(`/api/acc/entries/${el.dataset.id}`); toast(L('تم حذف المسودة', 'Draft deleted')); reload(); }, true, { cancel: AR.cancel, rtl: true }),
   'acc-ledger': async (el) => ACT['acc-ledger-ar'](el),
   'new-user': () => modal(userForm(null)),
   'my-account': () => modal(`<h2>My account</h2><p class="lead">${esc(S.me.name)} · ${esc(S.me.email)}</p>
@@ -1031,10 +1038,10 @@ const FORM = {
   entry: async (f, d) => { const lines = $$('.jl', f).map((r) => ({ account_id: r.querySelector('[name=account]').value, cost_center_id: r.querySelector('[name=cc]').value, memo: r.querySelector('[name=lmemo]').value.trim(), debit: r.querySelector('[name=debit]').value, credit: r.querySelector('[name=credit]').value }));
     const body = { date: d.date, memo: d.memo, lines }; const id = f.dataset.id;
     if (id) await api.patch(`/api/acc/entries/${id}`, body); else await api.post('/api/acc/entries', body);
-    after(id ? 'Entry updated' : 'Entry submitted for verification'); },
-  'entry-return': async (f, d) => { await api.post(`/api/acc/entries/${d.id}/return`, { note: d.note }); after('Entry returned'); },
-  'entry-void': async (f, d) => { await api.post(`/api/acc/entries/${d.id}/void`, { note: d.note }); after('Entry voided'); },
-  'add-account': async (f, d) => { await api.post('/api/acc/accounts', d); S.acc = null; after('Account added'); },
+    after(id ? L('تم تحديث القيد', 'Entry updated') : L('تم إرسال القيد للمراجعة', 'Entry submitted for verification')); },
+  'entry-return': async (f, d) => { await api.post(`/api/acc/entries/${d.id}/return`, { note: d.note }); after(L('تم إرجاع القيد', 'Entry returned')); },
+  'entry-void': async (f, d) => { await api.post(`/api/acc/entries/${d.id}/void`, { note: d.note }); after(L('تم إلغاء القيد', 'Entry voided')); },
+  'add-account': async (f, d) => { await api.post('/api/acc/accounts', d); S.acc = null; after(L('تمت إضافة الحساب', 'Account added')); },
   'shot-add': async (f, d) => { await api.post(`/api/mkt/projects/${d.project}/shots`, { title: d.title, kind: d.kind, stage: d.stage, assigned_department_id: d.assigned_department_id, note: d.note, required: f.querySelector('[name=required]').checked ? 1 : 0 }); after('Shot added'); },
   'shot-reshoot': async (f, d) => { await api.post(`/api/mkt/shots/${d.id}/review`, { decision: 'reshoot', note: d.note }); after('Reshoot requested'); },
   'mkt-perm': async (f, d) => { await api.patch(`/api/mkt/projects/${d.project}/permission`, { permission: d.permission, note: d.note }); toast('Saved'); reload(); },

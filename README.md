@@ -137,7 +137,7 @@ Files that could run code inside a browser (web pages such as `.html`, and `.svg
 - **Requests.** Any department asks another for something, optionally tagging a specific person and setting urgency (Low → Critical). The receiving lead and tagged person are notified; they accept, mark done, or decline with a reason; the requester is told.
 - **Problems.** Anyone reports a problem on a project or department with an urgency meter, optionally escalating it to another department. The coordinator, CEO and the leads involved are notified until it is resolved.
 - **Notifications.** The bell shows everything addressed to you. The page also refreshes itself when something new arrives.
-- **Activity feed** (coordinator and CEO). Who did what, when. Tick *Document access only* to see just who opened or downloaded which document.
+- **Activity feed** (coordinator; also the CEO if you tick *Also let the CEO see them* in Setup → Access). Who did what, when. Tick *Document access only* to see just who opened or downloaded which document.
 
 ## Fonts and internet
 

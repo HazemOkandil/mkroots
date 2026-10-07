@@ -35,7 +35,8 @@ html, body { margin: 0; height: 100%; color: var(--ink); font: 15px/1.55 var(--s
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: var(--gold-dim); }
-body { background: radial-gradient(1100px 600px at 12% -8%, rgba(212, 173, 120, .09), transparent 60%), radial-gradient(900px 500px at 100% 100%, rgba(212, 173, 120, .05), transparent 55%), var(--bg); background-attachment: fixed; }
+body { background: radial-gradient(1100px 600px at 12% -8%, rgba(212, 173, 120, .09), transparent 60%), radial-gradient(900px 500px at 100% 100%, rgba(212, 173, 120, .05), transparent 55%), var(--bg); background-attachment: fixed; overflow-wrap: anywhere; }
+table { overflow-wrap: normal; } /* data tables keep their natural column widths and scroll sideways inside their own panel (U8) */
 h1, h2, h3, .serif { font-family: var(--serif); font-weight: 500; letter-spacing: 0; margin: 0; }
 h1 { font-size: 32px; line-height: 1.12; }
 h2 { font-size: 24px; line-height: 1.18; }
@@ -134,6 +135,7 @@ select:disabled, input:disabled { opacity: .55; cursor: not-allowed; }
 .btn.primary { background: linear-gradient(135deg, var(--g1), var(--g2) 55%, var(--g3)); border-color: transparent; color: var(--gold-ink); font-weight: 700; box-shadow: 0 6px 18px rgba(212, 173, 120, .18); }
 .btn.primary::after { content: "\2192"; font-weight: 500; margin-left: 2px; transition: transform .2s var(--ease); }
 .btn.primary:hover::after { transform: translateX(3px); }
+.ar .btn.primary::after { content: "\2190"; margin-left: 0; margin-right: 2px; } .ar .btn.primary:hover::after { transform: translateX(-3px); } /* Arabic reads right to left: the arrow points the other way (U10) */
 .btn.primary:hover { box-shadow: 0 10px 26px rgba(212, 173, 120, .28); filter: brightness(1.04); }
 .btn.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
 .btn.ghost:hover { background: var(--panel-2); color: var(--ink); }
@@ -421,6 +423,7 @@ table.tbl { width: 100%; border-collapse: collapse; font-size: 14px; }
   .top-actions > .row::-webkit-scrollbar { display: none; }
   .top-actions > .row:empty { display: none; }
   .top-actions > .row .btn { flex: none; }
+  .topbar.title-wide .menu-btn { order: 0; } .topbar.title-wide .bell { order: 1; margin-left: auto; } .topbar.title-wide .top-title { order: 2; flex: 1 1 100%; } /* the project name gets a full-width line: menu and bell above it, the page buttons below (U2) */
   .cols, .cols.half { grid-template-columns: minmax(0, 1fr); }
   .panel-head { flex-wrap: wrap; }
   .filters.proj-search .input { max-width: none; flex: 1; }
