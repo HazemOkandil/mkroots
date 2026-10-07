@@ -28,7 +28,7 @@ for (const did of [5, 6, 7]) {
   show('  mkt GET /api/mkt/projects/' + p.id, await req('mkt', 'GET', `/api/mkt/projects/${p.id}`));
   show('  mkt GET /api/projects/' + p.id, await req('mkt', 'GET', `/api/projects/${p.id}`));
   const s = await req('mkt', 'GET', `/api/projects/${p.id}/shots`);
-  show('  mkt GET /api/projects/' + p.id + '/shots', s, JSON.stringify(s.json && { project: s.json.project, shots: s.json.shots.length, library: s.json.library.length }));
+  show('  mkt GET /api/projects/' + p.id + '/shots', s, JSON.stringify(s.json && s.json.shots && { project: s.json.project, shots: s.json.shots.length, library: s.json.library.length }));
 }
 const sp = byDept[5];
 let r = await upload('mkt', `/api/mkt/upload?line=turnkey&project=${sp.id}&title=QA-VERIFY%20A4%20upload`, 'QA-VERIFY-A4.jpg', JPG);
@@ -42,7 +42,7 @@ if (a4media) {
 }
 // cleanup A4 media
 { const all = [];
-  for (const did of [5, 6]) { const s = await req('mkt', 'GET', `/api/projects/${byDept[did].id}/shots`); for (const m of s.json.library) if (/^QA-VERIFY/.test(m.title)) all.push(m.id); }
+  for (const did of [5, 6]) { const s = await req('mkt', 'GET', `/api/projects/${byDept[did].id}/shots`); for (const m of (s.json.library || [])) if (/^QA-VERIFY/.test(m.title)) all.push(m.id); }
   for (const id of all) show('  cleanup DELETE media ' + id, await req('mkt', 'DELETE', `/api/mkt/media/${id}`)); }
 
 // ======================= A15

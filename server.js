@@ -641,7 +641,7 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
       WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id),
     papers: q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
       LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT 200`, id),
-    documents: documentRows(ctx.user, id),
+    documents: (!isOversight(ctx.user) && !deptMods(id).includes('documents')) ? [] : documentRows(ctx.user, id), // A5: the Documents tool applies here too
   };
 });
 function documentRows(user, deptId) {
@@ -657,6 +657,7 @@ route('POST', '/api/projects', (ctx) => {
   const { name, doctor, details, department_id } = ctx.body;
   const did = int(department_id); if (!activeDept(did)) bad('Choose a department.');
   if (!isOversight(ctx.user) && !(ctx.user.role === 'lead' && ctx.user.department_id === did)) forbid('Only the coordinator, CEO or the department lead can create projects.');
+  requireModule(ctx.user, did, 'projects'); // A16: leads need the Projects tool; the coordinator and CEO keep their override
   if (!str(name)) bad('Project name is required.');
   const r = q.run(`INSERT INTO projects (name,doctor,details,department_id,created_by,created_at) VALUES (?,?,?,?,?,?)`,
     str(name, 200), str(doctor, 200), str(details), did, ctx.user.id, now());
@@ -822,14 +823,14 @@ route('DELETE', '/api/levels/:id', (ctx) => {
 // ---------------------------------------------------------------- files: papers, documents, attachments
 function fileAccess(user, f) {
   if (isOversight(user)) return true;
-  if (f.kind === 'document') return f.department_id == null || f.department_id === user.department_id;
+  if (f.kind === 'document') return deptMods(user.department_id).includes('documents') && (f.department_id == null || f.department_id === user.department_id); // A5
   return f.department_id === user.department_id;
 }
 route('POST', '/api/upload', async (ctx) => {
   const u = new URL(ctx.req.url, 'http://x'); const kind = u.searchParams.get('kind');
   if (!['paper', 'document', 'submission'].includes(kind)) bad('Unknown upload kind.');
-  const pid = int(u.searchParams.get('project')); let did = u.searchParams.get('department');
-  did = did === 'all' || did === '' || did == null ? null : int(did);
+  const pid = int(u.searchParams.get('project')); const rawDid = u.searchParams.get('department');
+  let did = rawDid == null || rawDid === '' || rawDid === 'all' ? null : (/^\d+$/.test(rawDid) ? Number(rawDid) : bad('Unknown department.')); // A15: a typo is refused, never "everyone"
   const title = str(u.searchParams.get('title'), 200);
   if (kind === 'document') { if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can upload shared documents.'); if (did != null && !dept(did)) bad('Unknown department.'); }
   else if (kind === 'paper') {
@@ -853,7 +854,10 @@ route('POST', '/api/upload', async (ctx) => {
     notify([...oversightIds(), ...leadIds(did)], 'paper', `${ctx.user.name} uploaded ${title || original}`, `${p ? p.name + ' · ' : ''}${deptName(did)}`, p ? `#/project/${pid}/papers` : `#/dept/${did}/papers`, ctx.user.id);
   } else if (kind === 'document') {
     log(ctx.user, 'document_uploaded', { entity_type: 'file', entity_id: fid, department_id: did, detail: title || original });
-    notify(did == null ? q.all(`SELECT id FROM users WHERE active=1`).map(r => r.id) : [...deptUserIds(did), ...oversightIds()], 'document', `New document: ${title || original}`, did == null ? 'Shared with all departments' : `Shared with ${deptName(did)}`, `#/documents`, ctx.user.id);
+    // A5: only people who can open documents are alerted (the coordinator and CEO always can)
+    const docPeople = (did == null ? q.all(`SELECT id, role, department_id FROM users WHERE active=1`) : q.all(`SELECT id, role, department_id FROM users WHERE active=1 AND (department_id=? OR role IN ('admin','ceo'))`, did))
+      .filter((x) => isOversight(x) || deptMods(x.department_id).includes('documents')).map((x) => x.id);
+    notify(docPeople, 'document', `New document: ${title || original}`, did == null ? 'Shared with all departments' : `Shared with ${deptName(did)}`, `#/documents`, ctx.user.id);
   }
   return { id: fid, name: original, size };
 }, { raw: true });
@@ -1515,7 +1519,8 @@ const requireMkt = (u) => { if (!canMkt(u)) forbid('Marketing content is not swi
 const mktIds = () => mktDeptIds().flatMap(deptUserIds);
 // departments that feed the content pipeline: those with the Photo requests tool (Design, Site, Installation by default) — never Sales or Accounting
 const mktFeedSql = () => { const ids = q.all(`SELECT id FROM departments WHERE active=1 AND (','||modules||',') LIKE '%,shots,%'`).map((r) => r.id).filter((id) => !mktDeptIds().includes(id)); return ids.length ? ids.join(',') : '0'; };
-const mktProject = (u, id) => { const p = project(id); if (!isOversight(u) && !mktFeedSql().split(',').map(Number).includes(p.department_id)) notFound('Project not found.'); return p; };
+const inFeed = (did) => mktFeedSql().split(',').map(Number).includes(did);
+const mktProject = (u, id) => { const p = project(id); if (!isOversight(u) && !inFeed(p.department_id)) notFound('Project not found.'); return p; };
 const STAGES = ['before', 'during', 'after', 'vests', 'design', 'other'];
 
 function addShot(pid, o) {
@@ -1532,7 +1537,7 @@ function defaultPlan(deptKey) {
 }
 function levelPlan(lvl) { const started = Number(lvl.progress) > 0; return [[`${lvl.name} — before`, 'before', started ? 0 : 1, started ? 'Work had already started when this plan was created — upload an earlier photo if one exists.' : 'Take this BEFORE work starts — it cannot be retaken afterwards.'], [`${lvl.name} — during`, 'during', 0, 'Work in progress: crew, tools, process.'], [`${lvl.name} — after`, 'after', 1, 'Finished result, same angle as the before shot.']]; }
 function mktOnProjectCreated(p, user, silent) {
-  const d = dept(p.department_id); if (!d || mktDeptIds().includes(d.id)) return;
+  const d = dept(p.department_id); if (!d || !inFeed(d.id)) return; // A4: only content-pipeline departments feed Marketing
   db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
   let n = 0; for (const [title, stage, kind, req, note] of defaultPlan(d.key)) if (addShot(p.id, { title, stage, kind, assigned: d.id, required: req, note, by: user && user.id })) n++;
   if (silent) return;
@@ -1540,13 +1545,13 @@ function mktOnProjectCreated(p, user, silent) {
   if (n) notify(deptUserIds(d.id), 'shots', `Marketing needs ${n} photo${n === 1 ? '' : 's'} for ${p.name}`, 'Open the Photos tab on the project', `#/project/${p.id}/shots`, user && user.id);
 }
 function mktOnLevelAdded(lvl, p, user, silent) {
-  if (mktDeptIds().includes(p.department_id)) return; db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
+  if (!inFeed(p.department_id)) return; db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
   let n = 0; for (const [title, stage, req, note] of levelPlan(lvl)) if (addShot(p.id, { level_id: lvl.id, title, stage, kind: 'photo', assigned: p.department_id, required: req, note, by: user && user.id })) n++;
   if (silent || !n) return;
   notify([...mktIds(), ...deptUserIds(p.department_id)], 'shots', `Level added: ${lvl.name} — ${p.name}`, 'Before, during and after photos are now requested', `#/project/${p.id}/shots`, user && user.id);
 }
 function mktOnProgress(l, p, prev, next, user) {
-  if (mktDeptIds().includes(p.department_id)) return;
+  if (!inFeed(p.department_id)) return;
   const before = q.get(`SELECT * FROM mkt_shots WHERE level_id=? AND stage='before'`, l.id);
   if (prev === 0 && next > 0) {
     if (before && ['open', 'reshoot'].includes(before.status)) notify([...mktIds(), ...deptUserIds(p.department_id)], 'shots', `BEFORE photo still missing — work started on ${l.name}`, `${p.name}: upload it now, the original state is being lost`, `#/project/${p.id}/shots`, user.id);
@@ -1558,7 +1563,7 @@ function mktOnProgress(l, p, prev, next, user) {
   }
 }
 function mktOnPhase(p, phase, user) {
-  if (mktDeptIds().includes(p.department_id)) return;
+  if (!inFeed(p.department_id)) return;
   const label = phase.replace('_', ' '); notify(mktIds(), 'project', `${p.name} moved to ${label}`, dept(p.department_id).name, `#/mkt/${p.id}`, user.id);
   if (phase === 'delivered') {
     const md = mktDeptIds()[0];
@@ -1603,11 +1608,11 @@ route('GET', '/api/mkt/projects/:id', (ctx) => {
     deliverables: q.all(`SELECT t.name, (SELECT s.status FROM submissions s WHERE s.project_id=? AND s.template_id=t.id ORDER BY s.submitted_at DESC LIMIT 1) AS status FROM task_templates t WHERE t.department_id=? ORDER BY t.sort,t.id`, p.id, p.department_id), // names + status only
     shots: shotsWithMedia(p.id),
     library: mediaOut(q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.project_id=? AND m.shot_id IS NULL ORDER BY m.created_at DESC`, p.id)),
-    departments: q.all(`SELECT id,name FROM departments WHERE active=1 ORDER BY sort`),
+    departments: q.all(`SELECT id,name FROM departments WHERE active=1 ORDER BY sort`).filter((d) => deptMods(d.id).includes('shots') || mktDeptIds().includes(d.id)), // A17: only departments that can answer a photo request
   };
 });
 route('GET', '/api/projects/:id/shots', (ctx) => { // the owning department's view: what marketing asked them to capture
-  const p = project(int(ctx.params.id)); if (!canMkt(ctx.user)) { assertDept(ctx.user, p.department_id); requireModule(ctx.user, p.department_id, 'shots'); }
+  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id); requireModule(ctx.user, p.department_id, 'shots'); // A4: Marketing gets no bypass here; it uses /api/mkt/projects/:id
   return { project: { id: p.id, name: p.name, phase: p.phase }, shots: shotsWithMedia(p.id), library: mediaOut(q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.project_id=? AND m.shot_id IS NULL ORDER BY m.created_at DESC`, p.id)) };
 });
 route('GET', '/api/mkt/my-shots', (ctx) => {
@@ -1617,7 +1622,7 @@ route('GET', '/api/mkt/my-shots', (ctx) => {
 });
 route('POST', '/api/mkt/projects/:id/shots', (ctx) => {
   requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); const b = ctx.body; const title = str(b.title, 160); if (!title) bad('Name the shot.');
-  const did = int(b.assigned_department_id) || null; if (did && !activeDept(did)) bad('Choose a department.');
+  const did = int(b.assigned_department_id) || null; if (did && !(activeDept(did) && (deptMods(did).includes('shots') || mktDeptIds().includes(did)))) bad('That department does not have the Photo requests tool.'); // A17
   const id = addShot(p.id, { title, stage: STAGES.includes(b.stage) ? b.stage : 'other', kind: b.kind === 'video' ? 'video' : 'photo', assigned: did, required: b.required ? 1 : 0, note: str(b.note, 300), by: ctx.user.id });
   if (!id) bad('A shot with that name already exists on this project.');
   if (did) notify(deptUserIds(did), 'shots', `Marketing asks for: ${title}`, p.name, `#/project/${p.id}/shots`, ctx.user.id);
@@ -1661,8 +1666,9 @@ route('POST', '/api/mkt/upload', async (ctx) => {
   if (line === 'turnkey') {
     const sid = int(sp.get('shot')); if (sid) { shot = q.get(`SELECT * FROM mkt_shots WHERE id=?`, sid) || notFound('Shot not found.'); pid = shot.project_id; }
     const p = pid ? project(pid) : bad('Choose a project.');
+    if (canMkt(ctx.user) && !canAccessDept(ctx.user, p.department_id)) mktProject(ctx.user, p.id); // A4: Marketing uploads only to content-pipeline projects
     if (!(canMkt(ctx.user) || canAccessDept(ctx.user, p.department_id) || (shot && canAccessDept(ctx.user, shot.assigned_department_id)))) forbid('This project belongs to another department.');
-    if (!canMkt(ctx.user)) requireModule(ctx.user, p.department_id, 'shots');
+    if (!canMkt(ctx.user)) requireModule(ctx.user, ctx.user.department_id, 'shots'); // A17: the uploader's own department needs the tool
     if (shot && shot.kind !== kind) bad(`This shot needs a ${shot.kind}, not a ${kind}.`); if (kind === 'audio') bad('Audio belongs to the podcast.');
   } else { requireMkt(ctx.user); if (line === 'trading' && !q.get(`SELECT id FROM mkt_devices WHERE id=?`, did)) bad('Choose a device.'); if (line === 'podcast' && !q.get(`SELECT id FROM mkt_episodes WHERE id=?`, eid)) bad('Choose an episode.'); pid = null; if (line === 'trading') eid = null; else did = null; }
   const stored = crypto.randomBytes(14).toString('hex') + ext; const dest = path.join(UPLOAD_DIR, stored);
