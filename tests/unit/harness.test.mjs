@@ -4,7 +4,7 @@ import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startDemo, runServer, freePort, buildEnv, REPO_ROOT } from '../helpers/demo-server.mjs';
-import { as, newUser, Client, DEMO, ADMIN } from '../helpers/client.mjs';
+import { as, newUser, Client, DEMO } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const occupy = (port) => new Promise((resolve, reject) => {
@@ -17,11 +17,14 @@ const canConnect = (port) => new Promise((resolve) => {
 
 test('startDemo serves demo data on 127.0.0.1 and stops cleanly', async () => {
   const d = await startDemo();
-  assert.match(d.base, /^http:\/\/127\.0\.0\.1:\d+$/);
-  const c = await as(d, 'dlead'); const me = await c.req('GET', '/api/me');
-  assert.equal(me.status, 200); assert.equal(me.json.user.email, 'design.lead@dentflow.local');
-  const admin = await as(d, 'admin'); assert.equal((await admin.req('GET', '/api/users')).status, 200);
-  await d.stop(); assert.deepEqual(d.errors(), []);
+  try {
+    assert.match(d.base, /^http:\/\/127\.0\.0\.1:\d+$/);
+    const c = await as(d, 'dlead'); const me = await c.req('GET', '/api/me');
+    assert.equal(me.status, 200); assert.equal(me.json.user.email, 'design.lead@dentflow.local');
+    const admin = await as(d, 'admin'); assert.equal((await admin.req('GET', '/api/users')).status, 200);
+  } finally { await d.stop(); }
+  assert.deepEqual(d.errors(), []);
+  assert.equal(await canConnect(d.port), false, 'stop() must leave nothing listening');
 });
 
 test('runServer reports exit code 1 when the port is already taken', async () => {
@@ -47,6 +50,23 @@ test('the env builder refuses the live port 8080 and non-loopback hosts', async 
     assert.notEqual(cfg.dataDir, path.join(REPO_ROOT, 'data'));
   } finally { fs.rmSync(cfg.dataDir, { recursive: true, force: true }); }
   await assert.rejects(buildEnv({ dataDir: path.join(REPO_ROOT, 'data') }), /repo data folder/);
+});
+
+test('the env builder rejects every PORT that the server would not read as a safe test port', async () => {
+  // server.js reads Number(process.env.PORT || 8080): an empty or missing PORT silently means the live port 8080.
+  const bad = [undefined, '', '   ', '08080', '8.08e3', '0x1F90', '8080.0', ' 8080', '0', '-1', '65536', '70000', 'abc', 'not-a-port', '12.5', 8080, null];
+  for (const PORT of bad) {
+    await assert.rejects(buildEnv({ env: { PORT } }), /PORT|8080/, `buildEnv should refuse PORT=${JSON.stringify(PORT)}`);
+    await assert.rejects(runServer({ env: { PORT } }), /PORT|8080/, `runServer should refuse PORT=${JSON.stringify(PORT)}`);
+  }
+  await assert.rejects(startDemo({ env: { PORT: '' } }), /PORT/);
+  await assert.rejects(startDemo({ env: { PORT: undefined } }), /PORT/);
+  await assert.rejects(buildEnv({ port: 45124, env: { PORT: '45125' } }), /disagree/);
+  await assert.rejects(buildEnv({ env: { HOST: 'localhost' } }), /127\.0\.0\.1/);
+  await assert.rejects(buildEnv({ env: { HOST: '::1' } }), /127\.0\.0\.1/);
+  await assert.rejects(buildEnv({ env: { HOST: '' } }), /127\.0\.0\.1/);
+  const ok = await buildEnv({ env: { PORT: '45126' } });
+  try { assert.equal(ok.port, 45126); assert.equal(ok.env.PORT, '45126'); } finally { fs.rmSync(ok.dataDir, { recursive: true, force: true }); }
 });
 
 test('startDemo refuses a port another program already serves, instead of testing against it', async () => {
@@ -96,7 +116,6 @@ test('newUser creates a signed-in member; withDb reads the same data folder', as
     assert.deepEqual({ ...row }, { name: 'Harness Tester', role: 'member' });
     // the admin password was changed to the harness value on first use, so a second as() still works
     assert.equal((await (await as(d, 'admin')).req('GET', '/api/users')).status, 200);
-    assert.equal(ADMIN.email, 'admin@dentflow.local');
   } finally { await d.stop(); }
 });
 

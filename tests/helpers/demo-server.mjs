@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const ERROR_RE = /Unexpected error|Something went wrong|^\s+at .*server\.js/;
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1']);
+const LOOPBACK_HOST = '127.0.0.1';
 // variables that would change what the server does if they leaked in from the caller's shell
 const SCRUB = ['DATA_DIR', 'PORT', 'HOST', 'TRUST_PROXY', 'SESSION_COOKIE', 'MAX_MEDIA_MB', 'DENTFLOW_TEST'];
 
@@ -27,15 +27,21 @@ export function freePort() {
 
 // The one place that decides how a test server is configured. Returns { env, port, dataDir, ownsDataDir }.
 export async function buildEnv(opts = {}) {
-  const port = opts.port ?? (opts.env && opts.env.PORT != null ? Number(opts.env.PORT) : await freePort());
-  const env = { DATA_DIR: opts.dataDir, PORT: String(port), HOST: '127.0.0.1', DENTFLOW_TEST: '1', ...(opts.env || {}) };
-  if (String(env.PORT).trim() === '8080') throw new Error('Refusing to start a test server on port 8080 (the live port).');
-  if (!LOOPBACK.has(String(env.HOST))) throw new Error(`Refusing to start a test server on HOST=${env.HOST}; tests listen on 127.0.0.1 only.`);
+  // Decide the port, merge the overrides, then validate the MERGED value the server will really parse (server.js: Number(process.env.PORT || 8080)).
+  const wanted = opts.port ?? (opts.env && 'PORT' in opts.env ? opts.env.PORT : await freePort());
+  const env = { DATA_DIR: opts.dataDir, PORT: String(wanted), HOST: LOOPBACK_HOST, DENTFLOW_TEST: '1', ...(opts.env || {}) };
+  const rawPort = typeof env.PORT === 'string' || typeof env.PORT === 'number' ? String(env.PORT).trim() : '';
+  const port = /^\d+$/.test(rawPort) ? Number(rawPort) : NaN;
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error(`Refusing to start a test server: PORT must be a whole number from 1 to 65535 (got ${JSON.stringify(env.PORT)}); an empty PORT would make the server use the live port 8080.`);
+  if (port === 8080) throw new Error('Refusing to start a test server on port 8080 (the live port).');
+  if (opts.port != null && Number(opts.port) !== port) throw new Error(`Refusing to start: opts.port (${opts.port}) and env.PORT (${env.PORT}) disagree.`);
+  env.PORT = String(port); // canonical form, so the server and the readiness probe use exactly the same number
+  if (env.HOST !== LOOPBACK_HOST) throw new Error(`Refusing to start a test server on HOST=${env.HOST}; tests listen on ${LOOPBACK_HOST} only.`);
   let ownsDataDir = false;
   if (!env.DATA_DIR) { env.DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-test-')); ownsDataDir = true; }
   env.DATA_DIR = path.resolve(env.DATA_DIR);
   if (env.DATA_DIR === path.join(path.resolve(opts.root || REPO_ROOT), 'data')) throw new Error('Refusing to use the repo data folder as a test DATA_DIR.');
-  return { env, port: Number(env.PORT), dataDir: env.DATA_DIR, ownsDataDir };
+  return { env, port, dataDir: env.DATA_DIR, ownsDataDir };
 }
 
 function launch(cfg, args, root) {
