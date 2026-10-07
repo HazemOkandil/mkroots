@@ -1422,6 +1422,7 @@ route('POST', '/api/acc/entries/:id/post', (ctx) => {
   const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
   if (e.status !== 'draft') bad(bi(`هذا القيد ${e.status === 'void' ? 'ملغي' : 'مرحّل'} بالفعل`, 'This entry is already ' + e.status + '.'));
   if (e.created_by === ctx.user.id || e.edited_by === ctx.user.id) forbid(bi('لا يمكنك ترحيل قيد كتبته أو عدّلته. يجب أن يراجعه رئيس محاسبة آخر أو المنسق أو الرئيس التنفيذي', 'You cannot post an entry you wrote or edited. Another accounting lead, the coordinator or the CEO must verify it.'));
+  entryDate(e.date); // a draft stored before the date and amount limits existed must not reach the books
   validateLines(q.all(`SELECT * FROM acc_lines WHERE entry_id=?`, e.id));
   q.run(`UPDATE acc_entries SET status='posted', posted_by=?, posted_at=? WHERE id=?`, ctx.user.id, now(), e.id);
   log(ctx.user, 'entry_posted', { entity_type: 'entry', entity_id: e.id, detail: `#${e.entry_no} ${e.memo}` });

@@ -4,6 +4,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
 import { as, newUser } from '../helpers/client.mjs';
+import { withDb } from '../helpers/db.mjs';
 
 let d, admin, ceo, acc, rec, lead, accDept, pid, today;
 let A1232, A3111, A12, A4111, A4112, sectorCc, projectCc;
@@ -149,4 +150,29 @@ test('U15/U10: role messages name the CEO and every accounting error is bilingua
   }
   // the "12 requests" of the brief are a floor, not a ceiling
   assert.ok(n >= 12);
+});
+
+test('old drafts that break the limits can never be posted (date, amount, balance)', async () => {
+  const tbBefore = (await lead.req('GET', '/api/acc/reports/trial-balance')).json.totals;
+  const make = async () => (await acc.req('POST', '/api/acc/entries', entry(50))).json.id;
+  const cases = [
+    ['impossible date', 'Enter a valid entry date.', (db, id) => db.prepare('UPDATE acc_entries SET date=? WHERE id=?').run('2026-02-30', id)],
+    ['date out of range', 'Enter a valid entry date.', (db, id) => db.prepare('UPDATE acc_entries SET date=? WHERE id=?').run('0000-01-01', id)],
+    ['absurd amount', 'Amount is too large.', (db, id) => db.prepare('UPDATE acc_lines SET debit=CASE WHEN debit>0 THEN 1e300 ELSE 0 END, credit=CASE WHEN credit>0 THEN 1e300 ELSE 0 END WHERE entry_id=?').run(id)],
+    ['infinite amount', 'Amount is too large.', (db, id) => db.prepare('UPDATE acc_lines SET debit=CASE WHEN debit>0 THEN ? ELSE 0 END, credit=CASE WHEN credit>0 THEN ? ELSE 0 END WHERE entry_id=?').run(Infinity, Infinity, id)],
+    ['unbalanced', 'Entry does not balance: debits 50 vs credits 49.', (db, id) => db.prepare('UPDATE acc_lines SET credit=49 WHERE entry_id=? AND credit>0').run(id)],
+  ];
+  const ids = [];
+  for (const [what, msg, corrupt] of cases) {
+    const id = await make(); ids.push(id);
+    withDb(d.dataDir, (db) => corrupt(db, id));
+    const r = await lead.req('POST', `/api/acc/entries/${id}/post`, {});
+    assert.equal(r.status, 400, what); assert.equal(en(r), msg, what); assert.ok(isBi(r), r.json.error);
+    const ceoTry = await ceo.req('POST', `/api/acc/entries/${id}/post`, {});
+    assert.equal(ceoTry.status, 400, `${what} (CEO)`);
+  }
+  const row = (id) => withDb(d.dataDir, (db) => db.prepare('SELECT status, posted_by FROM acc_entries WHERE id=?').get(id));
+  for (const id of ids) assert.deepEqual({ ...row(id) }, { status: 'draft', posted_by: null }, 'nothing was posted');
+  assert.deepEqual((await lead.req('GET', '/api/acc/reports/trial-balance')).json.totals, tbBefore, 'the books did not move');
+  for (const id of ids) assert.equal((await acc.req('DELETE', `/api/acc/entries/${id}`)).status, 200);
 });
