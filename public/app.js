@@ -63,7 +63,7 @@ const upShow = (t, pct) => { let p = $('#upload-panel'); if (!p) { p = document.
 const upHide = () => { const p = $('#upload-panel'); if (p) p.remove(); };
 
 // ---------------------------------------------------------------- state & routing
-const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '', photo: '' }, me: null, depts: [], allDepts: [], templates: [], unread: 0, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false };
+const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '', photo: '' }, me: null, depts: [], allDepts: [], templates: [], unread: 0, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
 const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 const seesOv = () => !!S.me && !!S.me.sees_overview;
 const isAdmin = () => !!S.me && S.me.role === 'admin';
@@ -116,6 +116,7 @@ async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /*
 
 async function render() {
   const app = $('#app');
+  const popped = S.popNav; S.popNav = false; // Back/Forward restores the scroll position saved for that page; a link or a typed address starts at the top
   if (!S.me) { closeDrawer(); closeModal(); app.innerHTML = loginView(); $('#app input')?.focus(); return; }
   if (S.me.must_change_password) { app.innerHTML = passwordView(); return; }
   const parts = parseHash();
@@ -132,8 +133,11 @@ async function render() {
     if (!ok) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   } else if (!seesOv() && ['overview', 'activity', 'logins'].includes(p[0])) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   else if (p[0] === 'setup' && !isAdmin() && p[1] && p[1] !== 'tasks') p = ['setup'];
+  const moved = (S.baseParts || []).join('/') !== p.join('/'); // a different page or tab; opening or closing the drawer keeps the place
   S.baseParts = p; S.baseQ = parts.length ? hashQuery() : '';
   await renderView(p);
+  if (popped) window.scrollTo(0, S.scrollMap[location.hash] || 0); else if (moved) window.scrollTo(0, 0);
+  tagEntry(); // a redirect above replaced the entry's state
 }
 async function renderView(parts) {
   const [view, a, b] = parts;
@@ -160,7 +164,13 @@ async function renderView(parts) {
   if (S.refocusTo) { $(`#app [data-to="${CSS.escape(S.refocusTo)}"]`)?.focus(); S.refocusTo = null; } // back to the card the drawer was opened from
 }
 async function reload() { if (S.me && !$('#modal-root').firstChild) { S.dirty = false; refreshNote(false); if ($('#drawer-root').firstChild && S.proj) openProject(S.proj.project.id, S.projTab, true); if (S.baseParts) renderView(S.baseParts); } }
-window.addEventListener('hashchange', () => { S.dirty = false; refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); });
+try { history.scrollRestoration = 'manual'; } catch { /* older browsers keep their own restoring */ }
+// Browsers fire popstate for Back/Forward and also for a followed link or a typed #address. Every history entry we have shown carries a tag
+// in its state, so only a return to a tagged entry counts as Back/Forward.
+const tagEntry = () => { try { if (!(history.state && history.state.df)) history.replaceState({ df: ++S.navSeq }, ''); } catch { /* the address bar is not ours to tag */ } };
+window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state.df); });
+window.addEventListener('hashchange', (ev) => { try { S.scrollMap[new URL(ev.oldURL).hash] = window.scrollY; } catch { /* no old address to remember */ }
+  tagEntry(); S.dirty = false; refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); });
 // horizontal tab strips scroll without a bar; a soft fade on the edge shows there is more
 function tabFades() { $$('.tabs, .top-actions > .row').forEach((t) => { const max = t.scrollWidth - t.clientWidth; t.classList.toggle('fade-r', max > 2 && t.scrollLeft < max - 2); t.classList.toggle('fade-l', max > 2 && t.scrollLeft > 2); }); }
 document.addEventListener('scroll', (ev) => { if (ev.target.matches && ev.target.matches('.tabs, .top-actions > .row')) tabFades(); }, true);
@@ -261,7 +271,9 @@ function initSigPads(root) {
     size();
     const pos = (e) => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
     c.addEventListener('pointerdown', (e) => { drawing = true; c.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pos(e)); e.preventDefault(); });
-    c.addEventListener('pointermove', (e) => { if (!drawing) return; ctx.lineTo(...pos(e)); ctx.stroke(); isEmpty = false; ph.classList.add('hide'); });
+    c.addEventListener('pointermove', (e) => { if (!drawing) return; ctx.lineTo(...pos(e)); ctx.stroke();
+      if (isEmpty) { const er = el.closest('form')?.querySelector('.form-error'); if (er && /signature|Sign the submission/i.test(er.textContent)) er.textContent = ''; } // only the "no signature" message; a server error stays
+      isEmpty = false; ph.classList.add('hide'); });
     const up = () => { drawing = false; }; c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
     el.querySelector('.clear').addEventListener('click', () => { ctx.clearRect(0, 0, w, h); isEmpty = true; ph.classList.remove('hide'); });
     el._pad = { isEmpty: () => isEmpty, dataURL: () => { const o = document.createElement('canvas'); o.width = 360; o.height = Math.round(360 * h / w); o.getContext('2d').drawImage(c, 0, 0, o.width, o.height); return o.toDataURL('image/png'); } };
@@ -269,18 +281,34 @@ function initSigPads(root) {
 }
 
 // ---------------------------------------------------------------- shared row renderers
+// One meaning of "verified" everywhere (U4). With checklist items: "N of M checklist items verified · K waiting for verification · X extra verified" (zero parts hidden).
+// Without them: "N verified submissions" (or "1 verified submission"), plus the waiting part.
+function progressLine({ templates = 0, verifiedTemplates = 0, waiting = 0, extraVerified = 0, verifiedSubmissions = 0 } = {}) {
+  const wait = waiting > 0 ? ` · ${waiting} waiting for verification` : '';
+  if (templates > 0) return `${verifiedTemplates} of ${templates} checklist items verified${wait}${extraVerified > 0 ? ` · ${extraVerified} extra verified` : ''}`;
+  return `${verifiedSubmissions} verified submission${verifiedSubmissions === 1 ? '' : 's'}${wait}`;
+}
+// the same counts from a project card/row (projectRows) and from the open project (GET /api/projects/:id)
+const rowProgress = (p) => progressLine({ templates: p.tpl_total, verifiedTemplates: p.tpl_verified, waiting: p.added, extraVerified: p.extra_verified, verifiedSubmissions: p.done });
+function projectProgress(d) {
+  const latest = (t) => d.submissions.find((s) => s.template_id === t.id); // submissions arrive newest first
+  return progressLine({ templates: d.templates.length, verifiedTemplates: d.templates.filter((t) => (latest(t) || {}).status === 'verified').length,
+    waiting: d.submissions.filter((s) => s.status === 'submitted').length, verifiedSubmissions: d.submissions.filter((s) => s.status === 'verified').length,
+    extraVerified: d.submissions.filter((s) => s.status === 'verified' && !d.templates.some((t) => t.id === s.template_id)).length });
+}
 const goAttrs = (to, label) => `data-act="go" data-to="${esc(to)}" tabindex="0" role="link" aria-label="${esc(label)}"`; // clickable cards/rows: focusable, Enter/Space open them
 const projectCard = (p) => `<div class="card" style="--c:${esc(p.department_color)}" ${goAttrs('#/project/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} data-q="${esc((p.name + ' ' + (p.doctor || '')).toLowerCase())}">
   <div class="row between"><span class="phase ${esc(p.phase)}"><i></i>${esc(phaseLabel(p.phase))}</span>${isOversight() ? `<span class="muted tiny">${esc(p.department_name)}</span>` : ''}</div>
   <h3>${esc(p.name)}</h3><div class="doctor">${esc(p.doctor)}</div>
   <div class="sigs">${p.first_signature ? `<img src="${sigSrc(p.first_signature)}" alt="Signature">` : ''}${p.members ? `<span class="muted tiny">${p.members} signed on</span>` : '<span class="none">No one has signed on yet</span>'}</div>
-  <div class="meta"><span>Added <b>${p.added}</b></span><span>Done <b>${p.done}</b></span><span class="${p.open_issues ? 'warn' : ''}">Issues <b>${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div>
+  <div class="progress-text">${esc(rowProgress(p))}</div>
+  <div class="meta"><span class="${p.open_issues ? 'warn' : ''}">Issues <b>${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div>
   ${p.progress != null ? `<div class="mini-bar"><i style="width:${p.progress}%"></i></div>` : ''}</div>`;
 
 const projectRow = (p) => `<div class="item clickable" ${goAttrs('#/project/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} style="box-shadow:inset 3px 0 0 ${esc(p.department_color)}">
   <div class="row between wrap"><div class="grow"><div class="row"><span class="serif pname">${esc(p.name)}</span><span class="phase ${p.phase}"><i></i>${phaseLabel(p.phase)}</span></div>
-  <div class="muted small">${esc(p.doctor)} · ${esc(p.department_name)}${p.members ? ` · ${p.members} signed on` : ''}</div></div>
-  <div class="counts"><span>Added <b class="gold">${p.added}</b></span><span>Done <b>${p.done}</b></span><span>Issues <b class="${p.open_issues ? 'red' : ''}">${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div></div></div>`;
+  <div class="muted small">${esc(p.doctor)} · ${esc(p.department_name)}${p.members ? ` · ${p.members} signed on` : ''}</div><div class="progress-text muted small">${esc(rowProgress(p))}</div></div>
+  <div class="counts"><span>Issues <b class="${p.open_issues ? 'red' : ''}">${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div></div></div>`;
 
 // quick client-side search over a project grid (name or doctor); the text survives auto-refresh
 const PQ = {};
@@ -388,9 +416,10 @@ async function openProject(id, tab, silent) {
   const wasOpen = !!$('#drawer-root').firstChild; if (!wasOpen) S.drawerOpener = document.activeElement;
   S.proj = d; S.projTab = tab || 'overview';
   const p = d.project, inDept = S.me.department_id === p.department_id, canVer = isOversight() || (S.me.role === 'lead' && inDept), canEdit = canVer;
-  const verifiedT = d.templates.filter((t) => d.submissions.some((s) => s.template_id === t.id && s.status === 'verified')).length;
+  const archived = !!p.archived; // an archived project takes no new work: no Sign, Submit or phase stepper (A6)
+  const progress = projectProgress(d);
   const pm = d.modules || [];
-  const tabsAll = [['overview', 'Overview'], ['tasks', `Submissions`, d.templates.length ? `${verifiedT}/${d.templates.length}` : d.submissions.length || ''], ['levels', 'Levels', d.levels.length || ''], ['papers', 'Papers', d.papers.length || ''], ['problems', 'Problems', d.escalations.filter((e) => e.status === 'open').length || ''], ['requests', 'Requests', d.requests.filter((r) => r.status === 'open' || r.status === 'accepted').length || ''], ['shots', 'Photos'], ['finance', 'Finance']];
+  const tabsAll = [['overview', 'Overview'], ['tasks', 'Checklist', progress], ['levels', 'Levels', d.levels.length || ''], ['papers', 'Papers', d.papers.length || ''], ['problems', 'Problems', d.escalations.filter((e) => e.status === 'open').length || ''], ['requests', 'Requests', d.requests.filter((r) => r.status === 'open' || r.status === 'accepted').length || ''], ['shots', 'Photos'], ['finance', 'Finance']];
   const tabs = tabsAll.filter(([k]) => k === 'overview' || pm.includes(k) || (k === 'finance' && (isOversight() || modsOf(S.me.department_id).includes('accounting'))));
   if (!tabs.some((t) => t[0] === S.projTab)) S.projTab = 'overview';
   const phaseIdx = PHASES.findIndex((x) => x[0] === p.phase);
@@ -399,9 +428,13 @@ async function openProject(id, tab, silent) {
     <button class="btn ghost close" data-act="drawer-close" aria-label="Close">✕</button>
     <div class="drawer-head"><div class="row"><i class="dot" style="background:${esc(p.department_color)}"></i><span class="muted small">${esc(p.department_name)}</span></div>
       <h1 id="drawer-title">${esc(p.name)}</h1><div class="doctor">${esc(p.doctor)}</div>
-      <div class="stepper" style="margin-top:16px" role="group" aria-label="Phase">${PHASES.map(([k, l], i) => `<button class="step ${i < phaseIdx ? 'done' : ''} ${k === p.phase ? 'current' : ''}" data-act="set-phase" data-phase="${k}" ${k === p.phase ? 'aria-current="step"' : ''} ${(inDept || isOversight()) ? '' : 'disabled'}>${l}</button>`).join('')}</div>
+      <div class="progress-text muted small">${esc(progress)}</div>
+      ${archived ? `<div class="archived-banner" role="status">Archived</div>` : `<div class="stepper" style="margin-top:16px" role="group" aria-label="Phase">${PHASES.map(([k, l], i) => {
+        // Delivered is guarded both ways (into it and back out of it): only the lead, coordinator or CEO. The step the project is on does nothing.
+        const off = k === p.phase || !(inDept || isOversight()) || ((k === 'delivered' || p.phase === 'delivered') && !canEdit);
+        return `<button class="step ${i < phaseIdx ? 'done' : ''} ${k === p.phase ? 'current' : ''}" ${off ? 'aria-disabled="true"' : 'data-act="set-phase"'} data-phase="${k}"${k === p.phase ? 'aria-current="step"' : ''}>${l}</button>`; }).join('')}</div>`}
       <div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${S.projTab === k ? 'active' : ''}" href="#/project/${p.id}/${k}" ${S.projTab === k ? 'aria-current="page"' : ''}>${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div></div>
-    <div class="drawer-body">${drawerBody(d, S.projTab, { inDept, canVer, canEdit })}</div></aside>`;
+    <div class="drawer-body">${drawerBody(d, S.projTab, { inDept, canVer, canEdit, archived })}</div></aside>`;
   if (silent) root.querySelector('.drawer-body').scrollTop = prevScroll;
   else if (wasOpen) $('.drawer .tab.active', root)?.focus(); else $('.drawer', root).focus();
   tabFades();
@@ -421,10 +454,10 @@ function drawerBody(d, tab, o) {
   const p = d.project;
   if (tab === 'overview') {
     const mine = d.members.find((m) => m.user_id === S.me.id);
-    return `<div class="kv"><div><div class="n gold">${d.submissions.filter((s) => s.status === 'submitted').length}</div><div class="l">Awaiting verification</div></div><div><div class="n">${d.submissions.filter((s) => s.status === 'verified').length}</div><div class="l">Verified</div></div><div><div class="n ${d.escalations.some((e) => e.status === 'open') ? 'red' : ''}">${d.escalations.filter((e) => e.status === 'open').length}</div><div class="l">Open problems</div></div></div>
+    return `<div class="kv"><div><div class="n gold">${d.submissions.filter((s) => s.status === 'submitted').length}</div><div class="l">Awaiting verification</div></div><div><div class="n">${d.submissions.filter((s) => s.status === 'verified').length}</div><div class="l">Verified submissions</div></div><div><div class="n ${d.escalations.some((e) => e.status === 'open') ? 'red' : ''}">${d.escalations.filter((e) => e.status === 'open').length}</div><div class="l">Open problems</div></div></div>
     <div class="section-title"><h2>Project details</h2>${o.canEdit ? `<button class="btn sm" data-act="edit-project">Edit</button>` : ''}</div>
     <div class="detail-box"><dl><dt>Doctor</dt><dd>${esc(p.doctor) || '—'}</dd><dt>Department</dt><dd>${esc(p.department_name)}</dd><dt>Phase</dt><dd>${phaseLabel(p.phase)}</dd><dt>Created</dt><dd>${fmtDate(p.created_at)}${p.created_by_name ? ' by ' + esc(p.created_by_name) : ''}</dd><dt>Details</dt><dd>${esc(p.details) || '<span class="muted">No details yet.</span>'}</dd></dl></div>
-    <div class="section-title" style="margin-top:26px"><h2>Working on this project</h2>${o.inDept || isOversight() ? `<div class="row">${mine ? `<button class="btn sm ghost" data-act="unsign">Remove my signature</button>` : ''}<button class="btn sm ${mine ? '' : 'primary'}" data-act="sign">${mine ? 'Sign again' : 'Sign onto this project'}</button></div>` : ''}</div>
+    <div class="section-title" style="margin-top:26px"><h2>Working on this project</h2>${o.inDept || isOversight() ? `<div class="row">${mine ? `<button class="btn sm ghost" data-act="unsign">Remove my signature</button>` : ''}${o.archived ? '' : `<button class="btn sm ${mine ? '' : 'primary'}" data-act="sign">${mine ? 'Sign again' : 'Sign onto this project'}</button>`}</div>` : ''}</div>
     <div class="panel" style="padding:4px 18px">${d.members.length ? d.members.map((m) => `<div class="member"><img class="sig-img" src="${sigSrc(m.signature)}" alt="Signature of ${esc(m.name)}"><div><div>${esc(m.name)}</div><div class="muted small">${ROLE[m.role]} · signed on ${fmtDate(m.signed_at)}</div></div></div>`).join('') : `<div class="empty">No one has signed on yet.${o.inDept ? ' Your signature here tells the coordinator you are working on it.' : ''}</div>`}</div>`;
   }
   if (tab === 'tasks') {
@@ -432,9 +465,9 @@ function drawerBody(d, tab, o) {
     const custom = d.submissions.filter((s) => !s.template_id || !d.templates.some((t) => t.id === s.template_id));
     const total = d.templates.length, done = d.templates.filter((t) => (latest(t) || {}).status === 'verified').length;
     const pct = total ? Math.round(done / total * 100) : 0;
-    return `${total ? `<div class="progress-line"><div class="progress"><i style="width:${pct}%"></i></div><div class="pct">${pct}%</div></div><p class="muted small" style="margin-bottom:14px">${done} of ${total} verified. A box only fills once a lead, the coordinator or the CEO has checked the work.</p>` : `<p class="muted small" style="margin-bottom:14px">No standard tasks are defined for ${esc(p.department_name)} yet${isOversight() ? ' — add them in Setup' : ''}. You can still add submissions below.</p>`}
+    return `${total ? `<div class="progress-line"><div class="progress"><i style="width:${pct}%"></i></div><div class="pct">${pct}%</div></div><p class="muted small" style="margin-bottom:14px">${esc(projectProgress(d))}. A box only fills once a lead, the coordinator or the CEO has checked the work.</p>` : `<p class="muted small" style="margin-bottom:14px">${esc(projectProgress(d))}. No checklist items are defined for ${esc(p.department_name)} yet${isOversight() ? ' — add them in Setup' : ''}. You can still add submissions below.</p>`}
       <div class="panel" style="padding:2px 18px">${d.templates.map((t) => checkRow(t.name, latest(t), t.id, o)).join('')}${custom.map((s) => checkRow(s.name, s, null, o)).join('')}</div>
-      ${o.inDept || isOversight() ? `<div style="margin-top:14px"><button class="btn" data-act="submit-task" data-name="">Add another submission</button></div>` : ''}`;
+      ${(o.inDept || isOversight()) && !o.archived ? `<div style="margin-top:14px"><button class="btn" data-act="submit-task" data-name="">Add another submission</button></div>` : ''}`;
   }
   if (tab === 'levels') {
     const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -452,14 +485,14 @@ function drawerBody(d, tab, o) {
       ${isOversight() ? `<div style="margin-top:14px"><button class="btn primary" data-act="add-level">Add level</button></div>` : ''}`;
   }
   if (tab === 'papers') return `${o.inDept || isOversight() ? `<div style="margin-bottom:14px"><button class="btn primary" data-act="upload-paper" data-project="${p.id}">Upload paper</button></div>` : ''}<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f)).join('') : empty('No papers on this project', 'PDFs, photos and site papers uploaded here are visible to your department, the coordinator and the CEO.')}</div>`;
-  if (tab === 'problems') return `${o.inDept || isOversight() ? `<div style="margin-bottom:14px"><button class="btn primary" data-act="new-problem" data-project="${p.id}">Report a problem</button></div>` : ''}<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems on this project')}</div>`;
+  if (tab === 'problems') return `${o.inDept || isOversight() ? `<div style="margin-bottom:14px"><button class="btn primary" data-act="new-problem" data-project="${p.id}" data-dept="${p.department_id}">Report a problem</button></div>` : ''}<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems on this project')}</div>`;
   if (tab === 'shots') return `<div id="shots-tab">${empty('Loading…')}</div>`;
   if (tab === 'finance') return `<div id="fin-tab">${empty('Loading…')}</div>`;
   if (tab === 'requests') return `${o.inDept || isOversight() ? `<div style="margin-bottom:14px"><button class="btn primary" data-act="new-request" data-project="${p.id}" data-from="${p.department_id}">New request</button></div>` : ''}<div class="panel list">${d.requests.length ? d.requests.map(reqRow).join('') : empty('No requests on this project')}</div>`;
   return '';
 }
 function checkRow(name, s, templateId, o) {
-  const st = s ? s.status : 'none'; const canSubmit = (o.inDept || isOversight()) && (st === 'none' || st === 'returned');
+  const st = s ? s.status : 'none'; const canSubmit = (o.inDept || isOversight()) && !o.archived && (st === 'none' || st === 'returned');
   let who = 'Not submitted yet';
   if (st === 'submitted') who = `Submitted by <b>${esc(s.submitted_by_name)}</b>, ${ago(s.submitted_at)} · awaiting verification`;
   if (st === 'verified') who = `Verified by <b>${esc(s.verified_by_name)}</b>, ${fmtDate(s.verified_at)} · submitted by ${esc(s.submitted_by_name)}`;
@@ -715,7 +748,7 @@ async function viewSetup(section) {
       <div class="panel" style="overflow-x:auto"><table class="tbl"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Department</th><th></th></tr></thead><tbody>
       ${users.map((x) => `<tr class="${x.active ? '' : 'inactive'}"><td>${esc(x.name)}${x.active ? '' : ' <span class="tiny">(deactivated)</span>'}</td><td>${esc(x.email)}</td><td>${ROLE[x.role]}</td><td>${x.department_id ? esc(deptOf(x.department_id).name) : '—'}</td><td class="right"><button class="btn sm ghost" data-act="email-login" data-id="${x.id}" data-name="${esc(x.name)}" data-email="${esc(x.email)}">Email login</button> <button class="btn sm" data-act="edit-user" data-id="${x.id}" data-user='${esc(JSON.stringify(x))}'>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
   } else if (section === 'tasks') {
-    body = `<p class="muted small" style="margin-bottom:16px">These are the standard submissions each department must complete on every project — for example Design: 2D Layout, 3D Model, Moat Board, MEP Submission. Ask each department what their steps are and add them here.</p>
+    body = `<p class="muted small" style="margin-bottom:16px">These are the standard submissions each department must complete on every project — for example Design: 2D Layout, 3D Model, Mood Board, MEP Submission. Ask each department what their steps are and add them here.</p>
       <div class="grid">${S.allDepts.map((dp) => `<div class="panel"><div class="panel-head"><div class="row"><i class="dot" style="background:${esc(dp.color)}"></i><h3>${esc(dp.name)}</h3></div></div>
         <div class="list">${S.templates.filter((t) => t.department_id === dp.id).map((t) => `<div class="item row"><span class="grow">${esc(t.name)}</span><button class="btn sm ghost danger" data-act="del-template" data-id="${t.id}" aria-label="Remove">✕</button></div>`).join('') || '<div class="empty small">No standard tasks yet.</div>'}</div>
         <form class="row" style="padding:10px 14px;border-top:1px solid var(--line)" data-form="add-template"><input type="hidden" name="department_id" value="${dp.id}"><input class="input grow" name="name" placeholder="New task, e.g. Site survey" required><button class="btn sm" type="submit">Add</button></form></div>`).join('')}</div>`;
@@ -817,7 +850,7 @@ let lastUnread = null;
 const busyEditing = () => S.dirty || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName);
 function startPolling() {
   setInterval(async () => {
-    if (!S.me || document.hidden) return;
+    if (!S.me || S.me.must_change_password || document.hidden) return;
     try {
       const d = await api.get('/api/notifications');
       if (lastUnread !== null && d.unread > lastUnread) { const n = d.notifications[0]; if (n) toast(n.title); if (busyEditing() || $('#modal-root').firstChild) refreshNote(true); else reload(); }
@@ -851,9 +884,13 @@ const ACT = {
   'edit-project': () => { const p = S.proj.project; modal(`<h2>Edit project</h2><form data-form="edit-project"><label class="field"><span>Project name</span><input class="input" name="name" value="${esc(p.name)}" required></label><label class="field"><span>Doctor</span><input class="input" name="doctor" value="${esc(p.doctor)}"></label><label class="field"><span>Details</span><textarea class="textarea" name="details">${esc(p.details)}</textarea></label>
     <div class="form-error"></div><div class="form-actions">${isOversight() ? `<button class="btn ghost danger" type="button" data-act="archive-project">Archive</button>` : ''}<span class="grow"></span><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
   'archive-project': () => confirmModal('Archive this project?', 'It disappears from every list. The coordinator can restore it from the database later.', 'Archive', async () => { await api.patch(`/api/projects/${S.proj.project.id}`, { archived: 1 }); toast('Project archived'); go(basePath()); }, true),
-  'set-phase': async (el) => { if (el.disabled || el.classList.contains('current')) return; const pid = S.proj.project.id, phase = el.dataset.phase;
+  'set-phase': async (el) => { if (el.getAttribute('aria-disabled') === 'true' || el.classList.contains('current')) return; const pid = S.proj.project.id, phase = el.dataset.phase;
     const save = async () => { await api.patch(`/api/projects/${pid}`, { phase }); toast('Phase updated'); reload(); };
-    if (phase === 'delivered') return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, 'Marketing is notified straight away and a walkthrough video is requested for this project.', 'Mark delivered', save);
+    if (phase === 'delivered') { // warns, never blocks: lists the checklist items whose latest submission is not verified
+      const latest = (t) => S.proj.submissions.find((s) => s.template_id === t.id);
+      const open = S.proj.templates.filter((t) => (latest(t) || {}).status !== 'verified').map((t) => esc(t.name));
+      return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away and a walkthrough video is requested for this project.`, 'Mark delivered', save);
+    }
     try { await save(); } catch (e) { toast(e.message, 'err'); } },
   sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign">${sigPad()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
   unsign: () => confirmModal('Remove your signature?', 'You will no longer be listed as working on this project.', 'Remove', async () => { await api.del(`/api/projects/${S.proj.project.id}/sign`); toast('Signature removed'); reload(); }),
@@ -886,7 +923,7 @@ const ACT = {
   'req-decline': (el) => modal(`<h2>Decline this request</h2><form data-form="req-decline"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Why?</span><textarea class="textarea" name="response" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Decline</button></div></form>`),
   'new-problem': (el) => { const pid = el.dataset.project, did = el.dataset.dept; modal(`<h2>Report a problem</h2><p class="lead">The coordinator, the CEO and your lead are notified immediately. Set how urgent it is.</p><form data-form="add-problem">${pid ? `<input type="hidden" name="project_id" value="${pid}">` : `<input type="hidden" name="department_id" value="${did}"><label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions()}</select></label>`}
     <label class="field"><span>Problem</span><input class="input" name="title" placeholder="e.g. Compressor delivery delayed two weeks" required></label><label class="field"><span>Details</span><textarea class="textarea" name="details"></textarea></label>
-    <div class="field"><span>Urgency</span>${urgencyPicker(3)}</div><label class="field"><span>Escalate to another department (optional)</span><select class="select" name="escalated_to_department_id"><option value="">No</option>${deptOptions()}</select></label>
+    <div class="field"><span>Urgency</span>${urgencyPicker(3)}</div><label class="field"><span>Escalate to another department (optional)</span><select class="select" name="escalated_to_department_id"><option value="">No</option>${S.allDepts.filter((x) => String(x.id) !== String(did)).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Report</button></div></form>`); },
   'esc-resolve': (el) => modal(`<h2>Resolve this problem</h2><form data-form="esc-resolve"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>How was it resolved?</span><textarea class="textarea" name="resolution" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Mark resolved</button></div></form>`),
   'esc-reopen': async (el) => { try { await api.patch(`/api/escalations/${el.dataset.id}`, { status: 'open' }); toast('Problem reopened'); reload(); } catch (e) { toast(e.message, 'err'); } },
@@ -1077,5 +1114,5 @@ const brandHtml = () => { const w = S.branding.name.trim().split(/\s+/); const f
 (async function boot() {
   await loadBranding();
   try { setMe(await api.get('/api/me')); lastUnread = S.unread; } catch { S.me = null; }
-  render(); startPolling();
+  tagEntry(); render(); startPolling();
 })();

@@ -609,6 +609,11 @@ function projectRows(where, ...params) {
       (SELECT COUNT(*) FROM submissions s WHERE s.project_id=p.id AND s.status='submitted') AS added,
       (SELECT COUNT(*) FROM submissions s WHERE s.project_id=p.id AND s.status='verified') AS done,
       (SELECT COUNT(*) FROM submissions s WHERE s.project_id=p.id AND s.status='returned') AS returned,
+      (SELECT COUNT(*) FROM task_templates t WHERE t.department_id=p.department_id) AS tpl_total,
+      (SELECT COUNT(*) FROM task_templates t WHERE t.department_id=p.department_id
+         AND (SELECT s.status FROM submissions s WHERE s.project_id=p.id AND s.template_id=t.id ORDER BY s.submitted_at DESC, s.id DESC LIMIT 1)='verified') AS tpl_verified,
+      (SELECT COUNT(*) FROM submissions s WHERE s.project_id=p.id AND s.status='verified'
+         AND (s.template_id IS NULL OR s.template_id NOT IN (SELECT t.id FROM task_templates t WHERE t.department_id=p.department_id))) AS extra_verified,
       (SELECT COUNT(*) FROM escalations e WHERE e.project_id=p.id AND e.status='open') AS open_issues,
       (SELECT COUNT(*) FROM project_members m WHERE m.project_id=p.id) AS members,
       (SELECT ROUND(AVG(progress)) FROM levels l WHERE l.project_id=p.id) AS progress,
@@ -697,7 +702,7 @@ route('GET', '/api/projects/:id', (ctx) => {
     templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, p.department_id),
     submissions: q.all(`SELECT s.*, u.name AS submitted_by_name, v.name AS verified_by_name, f.original_name AS file_name, f.size AS file_size
       FROM submissions s JOIN users u ON u.id=s.submitted_by LEFT JOIN users v ON v.id=s.verified_by LEFT JOIN files f ON f.id=s.file_id
-      WHERE s.project_id=? ORDER BY s.submitted_at DESC`, p.id),
+      WHERE s.project_id=? ORDER BY s.submitted_at DESC, s.id DESC`, p.id),
     levels: q.all(`SELECT l.*, u.name AS updated_by_name FROM levels l LEFT JOIN users u ON u.id=l.updated_by WHERE l.project_id=? ORDER BY l.sort, l.id`, p.id),
     papers: q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id),
     escalations: q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by

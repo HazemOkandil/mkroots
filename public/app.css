@@ -324,7 +324,7 @@ select:disabled, input:disabled { opacity: .55; cursor: not-allowed; }
 .step { padding: 9px 6px; text-align: center; border: 1px solid var(--line); background: var(--panel); color: var(--muted); font-size: 13px; border-radius: var(--r-sm); transition: all .18s; }
 .step.done { border-color: var(--gold-dim); color: var(--ink-2); }
 .step.current { background: linear-gradient(135deg, var(--g1), var(--g2)); border-color: transparent; color: var(--gold-ink); font-weight: 700; box-shadow: 0 4px 14px rgba(212, 173, 120, .2); }
-.step[disabled] { cursor: default; }
+.step[disabled], .step[aria-disabled="true"] { cursor: default; }
 
 /* drawer */
 .drawer-back { position: fixed; inset: 0; background: rgba(0, 0, 0, .62); z-index: 20; animation: fade .25s both; backdrop-filter: blur(2px); }
@@ -333,6 +333,10 @@ select:disabled, input:disabled { opacity: .55; cursor: not-allowed; }
 .drawer-head h1 { font-size: 32px; font-weight: 400; }
 .drawer-head .doctor { color: var(--ink-2); margin-top: 2px; }
 .drawer-head .tabs { margin: 18px 0 0; border-bottom: 0; }
+@media (min-width: 961px) { .drawer-head .tabs { flex-wrap: wrap; } }
+.drawer-head .progress-text { margin-top: 6px; }
+.archived-banner { margin-top: 12px; padding: 8px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-sm); background: var(--panel-2); color: var(--ink-2); font-size: 13px; font-weight: 600; }
+.card .progress-text { margin-top: 8px; font-size: 13px; color: var(--muted); }
 .drawer-body { padding: 22px 30px 40px; overflow-y: auto; flex: 1; }
 .drawer-body > * { animation: rise .4s var(--ease) both; }
 .drawer .close { position: absolute; top: 16px; right: 18px; }
