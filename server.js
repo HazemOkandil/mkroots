@@ -664,7 +664,12 @@ const withProjectVisible = (u, rows) => { if (isOversight(u)) return rows.map((r
 const REQ_EXTRA_COLS = ', ab.name AS accepted_by_name, rb.name AS done_by_name, df.id AS df_id, df.original_name AS df_name';
 const REQ_EXTRA_JOINS = ' LEFT JOIN users ab ON ab.id=r.accepted_by LEFT JOIN users rb ON rb.id=r.resolved_by LEFT JOIN files df ON df.id=r.done_file_id';
 const shapeReq = ({ df_id, df_name, ...r }) => ({ ...r, done_file: df_id ? { id: df_id, original_name: df_name } : null });
-const requestRows = (u, rows) => withProjectVisible(u, rows.map(shapeReq));
+// done_file.can_open: whether THIS viewer may download it (the same rule as fileAccess), so the card shows a link only when it will work.
+const requestRows = (u, rows) => withProjectVisible(u, rows.map(shapeReq).map((r) => {
+  if (!r.done_file) return r;
+  const f = q.get(`SELECT * FROM files WHERE id=?`, r.done_file.id);
+  return { ...r, done_file: { ...r.done_file, can_open: !!f && fileAccess(u, f) } };
+}));
 route('GET', '/api/overview', (ctx) => {
   if (!seesOverview(ctx.user)) forbid('Only the coordinator can see the overview.');
   const view = (rows) => withProjectVisible(ctx.user, rows);
@@ -925,7 +930,7 @@ function fileAccess(user, f) {
   if (f.kind === 'document') return deptMods(user.department_id).includes('documents') && (f.department_id == null || f.department_id === user.department_id); // A5
   if (f.department_id === user.department_id) return true;
   // 17.11: the done file of a request is also open to both departments of that request (and to no one else)
-  return f.kind === 'submission' && user.department_id != null && !!q.get(`SELECT id FROM requests WHERE done_file_id=? AND (from_department_id=? OR to_department_id=?)`, f.id, user.department_id, user.department_id);
+  return f.kind === 'submission' && user.department_id != null && !!q.get(`SELECT id FROM requests WHERE done_file_id=? AND status='done' AND (from_department_id=? OR to_department_id=?)`, f.id, user.department_id, user.department_id);
 }
 route('POST', '/api/upload', async (ctx) => {
   const u = new URL(ctx.req.url, 'http://x'); const kind = u.searchParams.get('kind');

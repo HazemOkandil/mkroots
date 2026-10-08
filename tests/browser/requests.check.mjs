@@ -186,3 +186,71 @@ test('long and mixed Arabic/English names stay inside the card (no sideways scro
     assert.deepEqual(clean(page), []);
   } finally { await d.stop(); }
 });
+
+// Fix round 1 (M1): a failed PATCH followed by a retry reuses the uploaded file; a cancelled dialog never marks the request done.
+const openDone = async (page, title) => {
+  await clickIn(page, title, '[data-act=req-done]');
+  await page.waitFor(`!!document.querySelector('#modal-root form[data-form=req-done]')`);
+  await new Promise((r) => setTimeout(r, 400));
+};
+
+test('Mark done: a failed PATCH and a retry upload the file once, and the request ends with that one file', async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dmem = await as(d, 'dmem'); const admin = await as(d, 'admin');
+    const id = await makeRequest(dmem, 'Retry with file');
+    const page = await newPage();
+    await page.goto(d.base + '/');
+    await signIn(page, d, 'slead');
+    await openRequests(page, SITE);
+    await openDone(page, 'Retry with file');
+    assert.equal(await attachFile(page, 'retry.pdf', '%PDF-1.4 retry'), 1);
+    // the first PATCH is refused before it reaches the server; the second goes through
+    await page.eval(`(() => { const f = window.fetch; let n = 0; window.fetch = async (u, o) => { if (o && o.method === 'PATCH' && /\\/api\\/requests\\//.test(String(u)) && n++ === 0)
+      return new Response(JSON.stringify({ error: 'Boom, try again.' }), { status: 409, headers: { 'content-type': 'application/json' } }); return f.call(window, u, o); }; })()`);
+    const mark = page.requests.length;
+    await page.click('#modal-root form [type=submit]');
+    await page.waitFor(`/Boom, try again\\./.test(document.querySelector('#modal-root .form-error')?.textContent || '')`, 8000);
+    assert.equal(await count(page, '#modal-root form[data-form=req-done]'), 1, 'the dialog stays open with what was typed');
+    await page.waitFor(`!document.querySelector('#modal-root form [type=submit]').disabled`);
+    await page.click('#modal-root form [type=submit]');
+    await page.waitFor(`document.querySelectorAll('#modal-root form').length === 0`, 8000);
+    await page.waitFor(`/Done by Karim/.test((${card('Retry with file')} || { textContent: '' }).textContent)`, 8000);
+    await page.settle();
+    const sent = page.requests.slice(mark).filter((r) => r.method !== 'GET');
+    assert.equal(sent.filter((r) => /\/api\/upload\?/.test(r.url)).length, 1, 'exactly one upload: ' + JSON.stringify(sent));
+    assert.equal(sent.filter((r) => r.method === 'PATCH').length, 1, 'one PATCH reached the server');
+    const row = (await admin.req('GET', `/api/departments/${SITE}/workspace`)).json.requests.find((x) => x.id === id);
+    assert.equal(row.status, 'done'); assert.equal(row.done_file.original_name, 'retry.pdf');
+    assert.deepEqual(clean(page).filter((e) => !/409/.test(e)), []);
+    assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});
+
+test('Mark done: cancelling the dialog while the file is going up does not mark the request done', async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dmem = await as(d, 'dmem'); const admin = await as(d, 'admin');
+    const id = await makeRequest(dmem, 'Cancelled upload');
+    const page = await newPage();
+    await page.goto(d.base + '/');
+    await signIn(page, d, 'slead');
+    await openRequests(page, SITE);
+    await openDone(page, 'Cancelled upload');
+    assert.equal(await attachFile(page, 'cancel.pdf', '%PDF-1.4 cancel'), 1);
+    await page.eval(`(() => { const s = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function (b) { setTimeout(() => s.call(this, b), 800); }; })()`); // a slow upload
+    const mark = page.requests.length;
+    await page.click('#modal-root form [type=submit]');
+    await page.click('#modal-root [data-act=modal-close]');
+    await page.waitFor(`document.querySelectorAll('#modal-root form').length === 0`);
+    await new Promise((r) => setTimeout(r, 2500)); await page.settle();
+    const sent = page.requests.slice(mark).filter((r) => r.method !== 'GET');
+    assert.equal(sent.filter((r) => /\/api\/upload\?/.test(r.url)).length, 1, 'the upload itself was already under way: ' + JSON.stringify(sent));
+    assert.equal(sent.filter((r) => /\/api\/requests\//.test(r.url)).length, 0, 'no PATCH after Cancel: ' + JSON.stringify(sent));
+    assert.equal(sent.filter((r) => r.method === 'DELETE' && /\/api\/files\//.test(r.url)).length, 1, 'the unused upload is removed again');
+    const row = (await admin.req('GET', `/api/departments/${SITE}/workspace`)).json.requests.find((x) => x.id === id);
+    assert.equal(row.status, 'open'); assert.equal(row.done_file, null);
+    assert.deepEqual(clean(page), []);
+    assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});

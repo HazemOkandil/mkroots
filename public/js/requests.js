@@ -1,7 +1,7 @@
 /* DentFlow requests and problems: their rows, and accept, done, decline, report, escalate, resolve and reopen. */
 import { S, ACT, FORM, api, $, $$, modal, toast, reload, after, isOversight } from './core.js';
 import { esc, ago, fmtDate, fmtTime, urgencyMeter, URGENCY, STATUS, ROLE, projectLink, icon } from './format.js';
-import { dropzone, withFile } from './upload.js';
+import { dropzone } from './upload.js';
 
 // "Accepted by <name> · 8 Oct 2026 09:05 PM" (spec 17.11). Names go inside <bdi>, the date and time are the fixed Western-digit text.
 const stamp = (iso) => (iso ? ` · ${fmtDate(iso)} ${fmtTime(iso)}` : '');
@@ -14,7 +14,7 @@ export function reqRow(r) {
   return `<div class="item"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(r.urgency)}<span class="ttl" dir="auto">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
     <div class="muted small"><bdi>${esc(r.from_name)}</bdi> asked <bdi>${esc(r.to_name)}</bdi>${r.tagged_name ? ` (<bdi>${esc(r.tagged_name)}</bdi>)` : ''}${r.project_name ? ` · ${projectLink(r.project_name, r.project_id, 'requests', r.project_visible)}` : ''} · <bdi>${esc(r.created_by_name)}</bdi>, ${ago(r.created_at)}</div>
-    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${who.length ? `<div class="small muted mt-4">${who.join(' · ')}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">${NOTE_LABEL[r.status] || 'Response'}: ${esc(r.response)}</div>` : ''}${r.done_file ? `<div class="small mt-4">${icon('file')} <a href="/api/files/${r.done_file.id}/download" dir="auto">${esc(r.done_file.original_name)}</a></div>` : ''}</div>
+    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${who.length ? `<div class="small muted mt-4">${who.join(' · ')}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">${NOTE_LABEL[r.status] || 'Response'}: ${esc(r.response)}</div>` : ''}${r.status === 'done' && r.done_file ? `<div class="small mt-4">${icon('file')} ${r.done_file.can_open ? `<a href="/api/files/${r.done_file.id}/download" dir="auto">${esc(r.done_file.original_name)}</a>` : `<span dir="auto">${esc(r.done_file.original_name)}</span>`}</div>` : ''}</div>
     ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm" data-act="req-done" data-id="${r.id}">Mark done</button><button class="btn sm quiet danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
   </div></div>`;
 }
@@ -59,7 +59,24 @@ Object.assign(ACT, {
 Object.assign(FORM, {
   'add-request': async (f, d) => { await api.post('/api/requests', d); after('Request sent'); },
   // the file is uploaded as kind "submission" with no project (17.11), then linked by the PATCH that marks the request done
-  'req-done': async (f, d) => { const up = await withFile(f, { kind: 'submission' }); await api.patch(`/api/requests/${d.id}`, { status: 'done', response: d.response, ...(up ? { done_file_id: up.id } : {}) }); after('Request done'); },
+  // The uploaded id stays on the form (f.dataset.upId), so a retry after a failed PATCH reuses it instead of uploading a second copy. If the dialog was
+  // closed or cancelled while the file was going up, the request is NOT marked done and the new file is removed again (best effort).
+  'req-done': async (f, d) => {
+    const file = f.querySelector('input[type=file]')?.files[0]; let fid = null;
+    if (file) {
+      const key = `${file.name}|${file.size}|${file.lastModified}`;
+      if (f.dataset.upId && f.dataset.upKey === key) fid = f.dataset.upId;
+      else {
+        const old = f.dataset.upId; delete f.dataset.upId; delete f.dataset.upKey;
+        if (old) api.del(`/api/files/${old}`).catch(() => {}); // another file was chosen after a failed try: the first copy is not needed
+        const up = await api.upload(file, { kind: 'submission' });
+        if (!f.isConnected) { api.del(`/api/files/${up.id}`).catch(() => {}); return; }
+        f.dataset.upKey = key; f.dataset.upId = up.id; fid = up.id;
+      }
+    }
+    await api.patch(`/api/requests/${d.id}`, { status: 'done', response: d.response, ...(fid ? { done_file_id: Number(fid) } : {}) });
+    after('Request done');
+  },
   'req-decline': async (f, d) => { await api.patch(`/api/requests/${d.id}`, { status: 'declined', response: d.response }); after('Request declined'); },
   'add-problem': async (f, d) => { await api.post('/api/escalations', d); after('Problem reported'); },
   'esc-resolve': async (f, d) => { await api.patch(`/api/escalations/${d.id}`, { status: 'resolved', resolution: d.resolution }); after('Problem resolved'); },

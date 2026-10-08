@@ -67,7 +67,7 @@ test('done with a note and a file: stored, and the requesting department can dow
   assert.equal((await slead.req('PATCH', `/api/requests/${id}`, { status: 'done', response: 'Layout attached', done_file_id: fid })).status, 200);
   const row = await rowOf(id);
   assert.equal(row.response, 'Layout attached');
-  assert.deepEqual({ ...row.done_file }, { id: fid, original_name: 'chair-layout.pdf' });
+  assert.deepEqual({ ...row.done_file }, { id: fid, original_name: 'chair-layout.pdf', can_open: true });
   assert.equal(row.status, 'done');
   // requesting department (member and lead) and receiving department
   for (const [who, c] of [['requesting member', dmem], ['requesting lead', dlead], ['handler', slead], ['receiving member', smem], ['admin', admin]]) {
@@ -197,4 +197,38 @@ test('accepted_by backfill (every start): a 1.1-style row is filled, a request r
     // the index the backfill lookups use exists
     assert.ok(withDb(dir, (db) => db.prepare(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_activity_entity'`).get()));
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});
+
+// Fix round 1 (M2): a done file stays open only while the request IS done (a 1.1 rollback can leave done_file_id on a request that was re-marked).
+test('M2: done_file_id on a request that is not done grants nothing', async () => {
+  const id = await newRequest('rolled back');
+  const fid = await upload(slead, 'rolled-back.pdf');
+  assert.equal((await slead.req('PATCH', `/api/requests/${id}`, { status: 'done', done_file_id: fid })).status, 200);
+  assert.equal((await dmem.req('GET', `/api/files/${fid}/download`)).status, 200);
+  // what 1.1 does: change the status and leave done_file_id alone
+  withDb(d.dataDir, (db) => db.prepare(`UPDATE requests SET status='declined' WHERE id=?`).run(id));
+  assert.equal((await dmem.req('GET', `/api/files/${fid}/download`)).status, 403, 'the requester loses access');
+  assert.equal((await dmem.req('GET', `/api/files/${fid}/view`)).status, 403);
+  assert.equal((await admin.req('GET', `/api/files/${fid}/download`)).status, 200, 'oversight is unchanged');
+  assert.equal((await slead.req('GET', `/api/files/${fid}/download`)).status, 200, 'the uploader department keeps its own file');
+});
+
+// Fix round 1 (M3): done_file.can_open says whether this viewer's download will work, so a card never shows a dead link.
+test('M3: done_file.can_open is per viewer; a third department that sees the row through the project cannot open the file', async () => {
+  const ilead = await as(d, 'ilead');
+  const third = (await ilead.req('GET', '/api/me')).json.user.department_id;
+  assert.ok(third && third !== DESIGN && third !== SITE);
+  const p = (await admin.req('POST', '/api/projects', { name: 'T25 third dept project', department_id: third })).json.id;
+  // the coordinator may tie any project to a request (design asks site, the project belongs to a third department)
+  const mk = await admin.req('POST', '/api/requests', { from_department_id: DESIGN, to_department_id: SITE, title: 'Third dept row', project_id: p });
+  assert.equal(mk.status, 200, mk.text);
+  const fid = await upload(slead, 'third.pdf');
+  assert.equal((await slead.req('PATCH', `/api/requests/${mk.json.id}`, { status: 'done', done_file_id: fid })).status, 200);
+  const pick = (rows) => rows.find((x) => x.id === mk.json.id).done_file;
+  const seen = pick((await ilead.req('GET', `/api/projects/${p}`)).json.requests);
+  assert.deepEqual({ ...seen }, { id: fid, original_name: 'third.pdf', can_open: false });
+  assert.equal((await ilead.req('GET', `/api/files/${fid}/download`)).status, 403, 'consistent with the flag');
+  assert.equal(pick((await workspace(dmem, DESIGN)).requests).can_open, true, 'requesting department');
+  assert.equal(pick((await workspace(smem, SITE)).requests).can_open, true, 'receiving department');
+  assert.equal(pick((await admin.req('GET', `/api/projects/${p}`)).json.requests).can_open, true, 'oversight');
 });
