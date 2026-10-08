@@ -555,6 +555,8 @@ route('POST', '/api/branding/:kind', async (ctx) => {
 route('DELETE', '/api/branding/:kind', (ctx) => { requireAdmin(ctx.user); const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound(); const old = brandFile(k); q.run(`DELETE FROM settings WHERE key=?`, k + '_file'); if (old) fs.rm(path.join(BRAND_DIR, old), () => {}); return { ok: true }; });
 
 // ---------------------------------------------------------------- auth & profile
+// True when the users row read before a password check is still active and still carries the same password hash.
+const sameAccount = (u) => { const cur = q.get(`SELECT active, password FROM users WHERE id=?`, u.id); return !!cur && cur.active === 1 && cur.password === u.password; };
 route('POST', '/api/login', async (ctx) => {
   const { email, password } = ctx.body;
   const em = str(email, 200).toLowerCase(); const ip = clientIp(ctx.req), device = deviceOf(ctx.req.headers['user-agent']);
@@ -569,6 +571,9 @@ route('POST', '/api/login', async (ctx) => {
     u = q.get(`SELECT * FROM users WHERE lower(email)=? AND active=1`, em);
     ok = await verifyPasswordAsync(String(password || ''), u ? u.password : DUMMY_HASH) && !!u; // an unknown email still pays for a hash
   } finally { inFlightDrop(loginInFlight, em); }
+  // The hash ran on the thread pool, so the account may have changed meanwhile (deactivated, or given a new password by the coordinator).
+  // Only the account as it is now counts: still active, and still the very hash that was just checked. Nothing awaits from here on.
+  if (ok && !sameAccount(u)) ok = false;
   if (!ok) {
     q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, u ? u.id : null, em, 'failed', ip, device, now());
     if (failCount() === 8) notify(overviewIds(), 'security', `Account locked for 15 minutes: 8 failed sign-ins for ${em}`, `${device} · ${ip}`, '#/logins'); // the 8th failure alerts, exactly once
