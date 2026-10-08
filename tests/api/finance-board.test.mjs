@@ -5,6 +5,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
 import { as } from '../helpers/client.mjs';
+import { withDb } from '../helpers/db.mjs';
 
 let d, admin, ceo, acc, accounts;
 const today = new Date().toISOString().slice(0, 10);
@@ -63,6 +64,17 @@ test('after an entry on the oldest project, the board lists that project first (
   assert.equal(now.projects[0].id, other.id, 'the project edited last is first');
   assert.equal(now.projects[1].id, oldest.id);
   assertSorted(now.projects);
+});
+
+test('the latest activity per project is read through an index on activity(project_id, created_at)', () => {
+  const r = withDb(d.dataDir, (db) => ({
+    index: db.prepare(`SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_activity_project'`).get(),
+    plan: db.prepare(`EXPLAIN QUERY PLAN SELECT project_id, MAX(created_at) AS t FROM activity WHERE project_id IS NOT NULL GROUP BY project_id`).all().map((x) => x.detail).join(' | '),
+  }));
+  assert.ok(r.index, 'the index exists');
+  assert.match(r.index.sql, /ON activity\s*\(\s*project_id\s*,\s*created_at\s*\)/i);
+  assert.match(r.plan, /idx_activity_project/, `the board's sub-query uses it: ${r.plan}`);
+  assert.doesNotMatch(r.plan, /TEMP B-TREE/, `no temporary sort: ${r.plan}`);
 });
 
 test('the overview no longer returns the 84-day heatmap', async () => {

@@ -238,6 +238,100 @@ test('entry form: Debit/Credit headings, a 280 px account picker, a searchable c
   } finally { await page.close(); }
 });
 
+// ------------------------------------------------------------------------------------------------ fix round 1: what the box says is what is booked
+test('a typed cost center that is not chosen from the list is never booked: Submit is refused; an exact name (either language, any case) is chosen', async () => {
+  const page = await openApp('ceo');
+  try {
+    const smile = A.cost_centers.find((c) => c.kind === 'project' && /Smile/.test(c.name));
+    await openFinance(page, 'en', 'journal');
+    // count the entries the page sends
+    await page.eval(`(() => { window.__posts = 0; const f = window.fetch; window.fetch = (u, o) => { if (/\\/api\\/acc\\/entries$/.test(String(u)) && o && /POST|PATCH/.test(o.method || '')) window.__posts++; return f(u, o); }; })()`);
+    await page.click('[data-act=new-entry]');
+    await page.waitFor(FORM_READY());
+    await page.type(`${FORM} [name=memo]`, 'Task 28 C1 entry');
+    await setLine(page, 0, { account: '1232', debit: 75 });
+    await setLine(page, 1, { account: '2113', credit: 75 }); // customer advances: a sector or a project
+    // the sector's Arabic name typed on the English screen, then Tab: an exact name, so it is chosen
+    await typeInPicker(page, 1, 'قطاع الأجهزة الطبية'); await page.press('Tab');
+    let s = await pickerState(page, 1);
+    assert.deepEqual([s.value, s.text, s.open], [String(SECTOR.id), 'Medical Devices', false], 'an exact name in the other language picks the center');
+    // a name that matches nothing: the live region says so
+    await typeInPicker(page, 1, 'zzzz');
+    assert.deepEqual(await page.eval(`(() => { const st = ${picker(1)}.querySelector('.ccp-status'); return [st.getAttribute('role'), st.getAttribute('aria-live'), st.textContent]; })()`), ['status', 'polite', 'No match']);
+    await page.press('Escape');
+    s = await pickerState(page, 1);
+    assert.deepEqual([s.value, s.text], [String(SECTOR.id), 'Medical Devices'], 'Escape goes back to the chosen center, text and id together');
+    // C1: the sector is chosen, then "Smile" is typed (only a partial name) and Submit is clicked with the mouse
+    await typeInPicker(page, 1, 'Smile');
+    assert.ok((await pickerState(page, 1)).shown.some((o) => o.v === String(smile.id)), 'Smile is offered');
+    await page.click(`${FORM} [type=submit]`);
+    await page.waitFor(`document.querySelector('${FORM} .form-error')?.textContent.trim() !== ''`);
+    assert.equal(await page.eval(`document.querySelector('${FORM} .form-error').textContent.trim()`), 'Choose a cost center from the list.');
+    s = await pickerState(page, 1);
+    assert.deepEqual([s.value, s.text], ['', 'Smile'], 'the old center is dropped, the typed text stays');
+    assert.equal(await page.eval(`${picker(1)}.querySelector('[role=combobox]').getAttribute('aria-invalid')`), 'true');
+    // the box is marked in the error colour (after its 150 ms border transition)
+    await page.waitFor(`getComputedStyle(${picker(1)}.querySelector('[role=combobox]')).borderTopColor === getComputedStyle(document.querySelector('${FORM} .form-error')).borderTopColor`, 2000);
+    assert.equal(await page.eval('window.__posts'), 0, 'nothing was sent');
+    assert.equal((await ceo.req('GET', '/api/acc/entries')).json.entries.some((e) => e.memo === 'Task 28 C1 entry'), false, 'nothing was saved');
+    // the full name typed exactly (any case, extra spaces), then Submit with the mouse: Smile is booked
+    await typeInPicker(page, 1, `  ${smile.name.toUpperCase()}  `);
+    await page.click(`${FORM} [type=submit]`);
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.trim() === 'Entry submitted for verification')`);
+    assert.equal(await page.eval('window.__posts'), 1);
+    const e = (await ceo.req('GET', '/api/acc/entries?status=draft')).json.entries.find((x) => x.memo === 'Task 28 C1 entry');
+    assert.deepEqual(e.lines.map((l) => [l.number, l.cost_center_id]), [['1232', null], ['2113', smile.id]], 'the center whose name was typed is the one booked');
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});
+
+test('the open list stays open when its scrollbar or padding is pressed (M1); the Arabic chart of accounts keeps the English names as data (I1); Arabic error states and the sector name without loaded accounts (M4)', async () => {
+  const page = await openApp('ceo');
+  try {
+    await openFinance(page, 'en', 'journal');
+    await page.click('[data-act=new-entry]');
+    await page.waitFor(FORM_READY());
+    await page.eval(`${picker(0)}.querySelector('[role=combobox]').focus()`);
+    await page.press('ArrowDown');
+    const box = await page.eval(`(() => { const l = ${picker(0)}.querySelector('[role=listbox]'), r = l.getBoundingClientRect(); return { right: r.right, left: r.left, top: r.top, h: r.height, scrolls: l.scrollHeight > l.clientHeight }; })()`);
+    for (const [x, y, where] of [[box.right - 3, box.top + box.h / 2, box.scrolls ? 'scrollbar' : 'right padding'], [box.left + 2, box.top + 2, 'top-left padding']]) {
+      await page.drag(x, y, x, y, 1);
+      const st = await pickerState(page, 0);
+      assert.equal(st.open, true, `pressing the ${where} keeps the list open`);
+      assert.equal(await page.eval(`document.activeElement === ${picker(0)}.querySelector('[role=combobox]')`), true, `the box keeps the focus (${where})`);
+      assert.equal(st.value, '', 'nothing was picked');
+    }
+    await page.press('Escape');
+    await page.click('[data-act=modal-close]');
+
+    // I1: Arabic chart of accounts: each account's English name under the Arabic one, as data
+    await openFinance(page, 'ar', 'accounts');
+    const row = await page.eval(`(() => { const tr = [...document.querySelectorAll('.fin table.tbl tbody tr')].find((r) => r.cells[0].textContent.trim() === '1232'); return { ar: tr.cells[1].querySelector(':scope > .latin-ok')?.textContent, en: tr.cells[1].querySelector('.tiny.muted .latin-ok')?.textContent }; })()`);
+    assert.deepEqual(row, { ar: 'البنوك (الحسابات الجارية والاعتمادات)', en: 'Banks' });
+
+    // M4: the sector's two-language name shows one language even before the cost centers are loaded, and is not hidden in .latin-ok
+    const seed = await page.eval(`(async () => { const m = await import('/js/accounting.js'); const n = 'قطاع الأجهزة الطبية — Medical Devices'; return { text: m.ccText(n, []), html: m.ccHtml(n, []), project: m.ccHtml('Smile Clinic #204', []) }; })()`);
+    assert.deepEqual(seed, { text: 'قطاع الأجهزة الطبية', html: 'قطاع الأجهزة الطبية', project: '<span class="latin-ok" dir="auto">Smile Clinic #204</span>' });
+    // M4: "Could not load" in Arabic on the Arabic Finance overview and board
+    await page.block(['*/api/fin/overview*', '*/api/fin/projects*']);
+    for (const sub of ['overview', 'projects']) {
+      await page.eval(`location.hash = '#/'`); await page.waitFor(`!!document.querySelector('.shell')`, 10000);
+      await page.eval(`location.hash = '#/finance/${sub}'`);
+      await page.waitFor(`!!document.querySelector('#fin-body .empty')`, 10000);
+      assert.equal(await page.eval(`document.querySelector('#fin-body .empty-title').textContent.trim()`), 'تعذّر التحميل', sub);
+    }
+    await page.block([]);
+    // M4: the project drawer's Finance tab in Arabic, with a failing load
+    const pid = A.cost_centers.find((c) => c.kind === 'project').project_id;
+    await page.block([`*/api/projects/${pid}/finance*`]);
+    await page.eval(`location.hash = '#/'`); await page.waitFor(`!!document.querySelector('.shell')`, 10000);
+    await page.eval(`location.hash = '#/project/${pid}/finance'`);
+    await page.waitFor(`!!document.querySelector('#fin-tab .empty-title')`, 10000);
+    assert.equal(await page.eval(`document.querySelector('#fin-tab .empty-title').textContent.trim()`), 'تعذّر التحميل');
+    await page.block([]);
+  } finally { await page.close(); }
+});
+
 // ------------------------------------------------------------------------------------------------ P&L dates, banner, jump control, phone menu
 test('P&L and trial balance dates are labelled From / To (Arabic: من / إلى)', async () => {
   const page = await openApp('ceo');

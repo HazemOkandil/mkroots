@@ -3,12 +3,12 @@
    It registers VIEWS.finance and HOOKS.leaveFinance (DentFlow's own accounting screens go back to Arabic when you leave Finance). */
 import { S, VIEWS, HOOKS, ACT, FORM, api, $, $$, modal, reload, after, empty, isOversight, homeParts } from './core.js';
 import { esc, fmtMoney, stripBidi, icon, accDate } from './format.js';
-import { accountingView, accLang, rtl, canAccPost, ccText, ccSorted } from './accounting.js';
+import { accountingView, accLang, rtl, canAccPost, ccText, ccHtml, ccSorted } from './accounting.js';
 
 const FIN = { range: '12w', scope: '', chart: 'bar', data: null, ccs: null, focus: null, seq: 0 };
 const FIN_T = {
   en: { brandSub: 'Finance', nav_overview: 'Overview', nav_projects: 'Project board', nav_journal: 'Journal', nav_accounts: 'Chart of accounts', nav_trial: 'Trial balance', nav_pnl: 'Profit & loss',
-    back: 'Back to DentFlow', lang: 'Language', newEntry: 'New entry', queue: 'awaiting verification', open: 'Open', loading: 'Loading…',
+    back: 'Back to DentFlow', lang: 'Language', newEntry: 'New entry', queue: 'awaiting verification', open: 'Open', loading: 'Loading…', loadFail: 'Could not load',
     overviewSub: 'Live from the posted ledger', netResult: 'Net result', profit: 'Profit', loss: 'Loss', income: 'Total income', expenses: 'Total expenses', cashBank: 'Cash & bank', vsPrev: 'vs previous period', vsStart: 'vs start of period', wholeNote: 'whole company',
     r7d: 'Last 7 days', r4w: 'Last 4 weeks', r12w: 'Last 12 weeks', r12m: 'Last 12 months', whole: 'Whole company', period: 'Period', costCenter: 'Cost center', jumpPick: 'Choose a project…', chartType: 'Chart type', bars: 'Bars', line: 'Line', lgIncome: 'Income', lgExpenses: 'Expenses', net: 'Net',
     accounts: 'Your accounts', accNo: 'No.', accName: 'Account', accBal: 'Balance', bank: 'Bank', cash: 'Cash box', recv: 'Customers owe you', pay: 'You owe suppliers', asOf: 'As of', companyWide: 'company-wide', jump: 'Jump to a project',
@@ -21,7 +21,7 @@ const FIN_T = {
     setBudget: 'Set budget', editBudget: 'Edit budget', budgetLead: 'The amount you expect to spend on this project. Costs booked are compared with it and with the site progress.', save: 'Save', cancel: 'Cancel', sector: 'Medical Devices sector', noProjects: 'No projects yet',
     costAhead: 'Costs are ahead of site progress', onTrack: 'On track', over: 'Over budget', noBudget: 'No budget', phase: { brief: 'Brief', in_progress: 'In progress', review: 'Review', delivered: 'Delivered' }, totalBudget: 'Total budgets' },
   ar: { brandSub: 'المالية', nav_overview: 'نظرة عامة', nav_projects: 'لوحة المشروعات', nav_journal: 'دفتر اليومية', nav_accounts: 'شجرة الحسابات', nav_trial: 'ميزان المراجعة', nav_pnl: 'قائمة الدخل',
-    back: 'العودة إلى DentFlow', lang: 'اللغة', newEntry: 'قيد جديد', queue: 'في انتظار المراجعة', open: 'فتح', loading: 'جارٍ التحميل…',
+    back: 'العودة إلى DentFlow', lang: 'اللغة', newEntry: 'قيد جديد', queue: 'في انتظار المراجعة', open: 'فتح', loading: 'جارٍ التحميل…', loadFail: 'تعذّر التحميل',
     overviewSub: 'مباشرة من القيود المرحّلة', netResult: 'صافي النتيجة', profit: 'ربح', loss: 'خسارة', income: 'إجمالي الإيرادات', expenses: 'إجمالي المصروفات', cashBank: 'النقدية والبنوك', vsPrev: 'مقارنة بالفترة السابقة', vsStart: 'مقارنة ببداية الفترة', wholeNote: 'الشركة بالكامل',
     r7d: 'آخر 7 أيام', r4w: 'آخر 4 أسابيع', r12w: 'آخر 12 أسبوعاً', r12m: 'آخر 12 شهراً', whole: 'الشركة بالكامل', period: 'الفترة', costCenter: 'مركز التكلفة', jumpPick: 'اختر مشروعاً…', chartType: 'نوع الرسم', bars: 'أعمدة', line: 'خط', lgIncome: 'الإيرادات', lgExpenses: 'المصروفات', net: 'الصافي',
     accounts: 'حساباتك', accNo: 'الرقم', accName: 'الحساب', accBal: 'الرصيد', bank: 'البنوك', cash: 'الخزينة', recv: 'مستحق من العملاء', pay: 'مستحق للموردين', asOf: 'حتى', companyWide: 'على مستوى الشركة', jump: 'انتقل إلى مشروع',
@@ -106,7 +106,7 @@ async function finLoadOverview(enter = true) {
     if (a) FIN.ccs = a.cost_centers || [];
     if (FIN.scope && !FIN.ccs.some((c) => String(c.id) === String(FIN.scope))) { FIN.scope = ''; return finLoadOverview(enter); }
     finPaint(d, enter);
-  } catch (e) { if (my !== FIN.seq) return; const el = $('#fin-body'); if (el) el.innerHTML = `<div class="fp">${empty('Could not load', esc(e.message))}</div>`; }
+  } catch (e) { if (my !== FIN.seq) return; const el = $('#fin-body'); if (el) el.innerHTML = `<div class="fp">${empty(finT().loadFail, esc(e.message))}</div>`; }
 }
 // one chart column for a screen reader: its period, then income, expenses and net in the page's language ("6 Oct – 12 Oct: Income 1,200.00, …")
 const finPeriodName = (b) => stripBidi(b.kind === 'week' ? `${finDate(b.from)} – ${finDate(b.to, { day: 'numeric', month: 'short', year: 'numeric' })}` : b.kind === 'month' ? finDate(b.from, { month: 'long', year: 'numeric' }) : finDate(b.from, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
@@ -164,7 +164,7 @@ function finPaint(d, enter) {
     <section class="fp fgauge"><div class="flabel">${T.margin}</div><div class="fbig"><span class="num">${margin == null ? '—' : margin.toFixed(1) + '%'}</span></div>
       <div class="progress"><i style="width:${margin == null ? 0 : Math.max(0, Math.min(100, margin))}%"></i></div><p class="fsmall">${T.marginNote}</p></section>
     <section class="fp fatt"><div class="fp-head"><h3>${T.needs}</h3></div>${d.attention.length ? d.attention.slice(0, 6).map(att).join('') : `<div class="fempty ok">${icon('check')}<span>${T.allClear}</span></div>`}</section>
-    <section class="fp frec"><div class="fp-head"><h3>${T.recent}</h3><a class="flink" href="#/finance/journal">${T.openJournal}</a></div>${d.recent.length ? d.recent.slice(0, 5).map((r) => `<a class="frow" href="#/finance/journal"><i class="fdot"></i><div><b class="latin-ok" dir="auto">${esc(r.memo || '—')}</b><small>${accDate(r.date)}${r.cost_center ? ` · <span class="latin-ok" dir="auto">${esc(ccText(r.cost_center, FIN.ccs))}</span>` : ''} · #${r.entry_no}</small></div><span class="famt num">${fmtMoney(r.total)}</span></a>`).join('') : `<div class="fempty">${T.noEntries}</div>`}</section></div>`;
+    <section class="fp frec"><div class="fp-head"><h3>${T.recent}</h3><a class="flink" href="#/finance/journal">${T.openJournal}</a></div>${d.recent.length ? d.recent.slice(0, 5).map((r) => `<a class="frow" href="#/finance/journal"><i class="fdot"></i><div><b class="latin-ok" dir="auto">${esc(r.memo || '—')}</b><small>${accDate(r.date)}${r.cost_center ? ` · ${ccHtml(r.cost_center, FIN.ccs)}` : ''} · #${r.entry_no}</small></div><span class="famt num">${fmtMoney(r.total)}</span></a>`).join('') : `<div class="fempty">${T.noEntries}</div>`}</section></div>`;
   $('#fin-body').innerHTML = html;
   const q = $('#fin-queue'); if (q) { q.classList.toggle('hide', !d.drafts); $('#fin-queue-n').textContent = d.drafts; }
   finAfterPaint();
@@ -217,7 +217,7 @@ async function finLoadBoard() {
       <div class="fboard">${d.projects.length ? d.projects.map(card).join('') : `<div class="fp">${empty(T.noProjects)}</div>`}</div>`;
     finAfterPaint();
     if (FIN.focus) { const c = $('#fpc-' + FIN.focus); FIN.focus = null; if (c) { c.scrollIntoView({ block: 'center', behavior: 'smooth' }); c.classList.add('pulse'); setTimeout(() => c.classList.remove('pulse'), 2400); } }
-  } catch (e) { const el = $('#fin-body'); if (my === FIN.seq && el) el.innerHTML = `<div class="fp">${empty('Could not load', esc(e.message))}</div>`; }
+  } catch (e) { const el = $('#fin-body'); if (my === FIN.seq && el) el.innerHTML = `<div class="fp">${empty(T.loadFail, esc(e.message))}</div>`; }
 }
 ACT['fin-budget'] = (el) => { const T = finT(), h = `<h2>${T.setBudget}</h2><p class="lead">${esc(el.dataset.name)} — ${T.budgetLead}</p><form data-form="fin-budget"><input type="hidden" name="id" value="${esc(el.dataset.id)}">
   <label class="field"><span>${T.tBudget}</span><input class="input num" name="budget" type="number" min="0" step="any" inputmode="decimal" value="${Number(el.dataset.v) || ''}" placeholder="0" autofocus required></label><div class="form-error"></div>

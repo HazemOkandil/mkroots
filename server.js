@@ -297,6 +297,7 @@ addCol('projects', 'job_type', 'TEXT'); // 1.2 decision 16: 'clinic' | 'lab'; NU
 db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`); // cheap and index-free: runs on every start, only empty values are filled
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_activity_entity ON activity(entity_type, entity_id, action);
+CREATE INDEX IF NOT EXISTS idx_activity_project ON activity(project_id, created_at); -- 1.2: the Finance board's "latest activity per project" (plain index; 1.1 ignores it)
 
 CREATE TABLE IF NOT EXISTS logins (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, email TEXT NOT NULL,
   event TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);

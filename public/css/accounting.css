@@ -29,6 +29,7 @@
 .ccp-opt:hover { background: var(--line-strong); }
 .ccp-opt.active { background: var(--line-strong); outline: 1px solid var(--muted); outline-offset: -1px; }
 .ccp-opt[aria-selected="true"] { font-weight: var(--fw-strong); }
+.ccp-in[aria-invalid="true"], .ccp-in[aria-invalid="true"]:focus { border-color: var(--st-problem-fg); } /* typed text that is not a center from the list: the error colour of .form-error */
 .ccp-empty { padding: var(--sp-8) var(--sp-12); font-size: var(--fs-13); color: var(--muted); }
 
 /* the From / To dates of the trial balance and the P&L, with their words */

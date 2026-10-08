@@ -12,7 +12,12 @@ const accName = (a) => (S.accEn && (a.name_en || a.account_name_en || accById(a.
 export const typed = (html, tag = 'span') => `<${tag} class="latin-ok" dir="auto">${html}</${tag}>`;
 // A cost center's name for the screen. The sector is named in both languages ("قطاع الأجهزة الطبية — Medical Devices"): it shows the part for
 // the screen's language. A project's cost center is the project's own name and is shown whole. list: the cost centers the page has loaded.
-export const ccText = (name, list = S.acc && S.acc.cost_centers) => ((list || []).some((c) => c.kind === 'sector' && c.name === name) ? pickLang(name, !S.accEn) : name || '');
+// Before the cost centers are loaded, the sector is still known by the name DentFlow gives it at start-up (server.js), so it never shows both languages.
+const SECTOR_SEED = 'قطاع الأجهزة الطبية — Medical Devices';
+const isSector = (name, list) => (list && list.length ? list.some((c) => c.kind === 'sector' && c.name === name) : name === SECTOR_SEED);
+export const ccText = (name, list = S.acc && S.acc.cost_centers) => (isSector(name, list) ? pickLang(name, !S.accEn) : name || '');
+// the same as html for a line or a ledger row: the sector's name in the screen's language as plain text; a project's own name as typed data
+export const ccHtml = (name, list = S.acc && S.acc.cost_centers) => (isSector(name, list) ? esc(ccText(name, list)) : typed(esc(name || '')));
 export const AR = {
   journal: 'دفتر اليومية', accounts: 'شجرة الحسابات', trial: 'ميزان المراجعة', pnl: 'قائمة الدخل',
   newEntry: 'قيد جديد', addAccount: 'إضافة حساب', ledger: 'كشف الحساب', edit: 'تعديل', deleteW: 'حذف', cancel: 'إلغاء', close: 'إغلاق',
@@ -59,7 +64,7 @@ function entryRow(e) {
   const mine = e.created_by === S.me.id;
   return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span>${e.memo ? `<span class="ttl latin-ok" dir="auto">${esc(e.memo)}</span>` : `<span class="ttl">${AR.newEntry}</span>`}<span class="status ${st[1]}">${st[0]}</span></div>
     <div class="muted small">${accDate(e.date)} · <span class="num">${fmtMoney(e.total)}</span> · ${typed(esc(e.created_by_name), 'bdi')}${e.posted_by_name ? ` · ${AR.verifiedBy} ${typed(esc(e.posted_by_name), 'bdi')}` : ''}${e.return_note ? ` · <span class="red latin-ok" dir="auto">${esc(e.return_note)}</span>` : ''}</div>
-    <div class="tbl-wrap"><table class="tbl lines"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.number)} · ${typed(esc(accName(l)))}${l.cost_center_name ? `<span class="muted"> — ${typed(esc(ccText(l.cost_center_name)))}</span>` : ''}${l.memo ? `<div class="tiny muted latin-ok" dir="auto">${esc(l.memo)}</div>` : ''}</td><td class="right num">${l.debit ? fmtMoney(l.debit) : ''}</td><td class="right num">${l.credit ? fmtMoney(l.credit) : ''}</td></tr>`).join('')}</tbody></table></div></div>
+    <div class="tbl-wrap"><table class="tbl lines"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.number)} · ${typed(esc(accName(l)))}${l.cost_center_name ? `<span class="muted"> — ${ccHtml(l.cost_center_name)}</span>` : ''}${l.memo ? `<div class="tiny muted latin-ok" dir="auto">${esc(l.memo)}</div>` : ''}</td><td class="right num">${l.debit ? fmtMoney(l.debit) : ''}</td><td class="right num">${l.credit ? fmtMoney(l.credit) : ''}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="row">${e.status === 'draft' && canAccPost() && !mine && e.edited_by !== S.me.id ? `<button class="btn sm" data-act="entry-post" data-id="${e.id}">${AR.verifyPost}</button>` : ''}${e.status === 'draft' && canAccPost() && !mine ? `<button class="btn sm" data-act="entry-return" data-id="${e.id}">${AR.returnW}</button>` : ''}
       ${e.status === 'draft' && (mine || canAccPost()) ? `<button class="btn sm quiet" data-act="entry-edit" data-id="${e.id}">${AR.edit}</button><button class="btn sm quiet danger" data-act="entry-delete" data-id="${e.id}">${AR.deleteW}</button>` : ''}
       ${e.status === 'posted' && canAccPost() ? `<button class="btn sm quiet danger" data-act="entry-void" data-id="${e.id}">${AR.voidW}</button>` : ''}</div></div></div>`;
@@ -77,7 +82,7 @@ export async function accountingView(dep, sub) {
   if (sub === 'accounts') {
     const CC = { none: '', devices: AR.ccDevices, project: AR.ccProject, any: AR.ccAny };
     return rtl(nav + `<div class="row between mb-12"><p class="muted small">${AR.seededNote}</p>${canAccPost() ? `<button class="btn sm" data-act="new-account">${AR.addAccount}</button>` : ''}</div>
-      <div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>${AR.number}</th><th>${AR.account}</th><th>${AR.nature}</th><th>${AR.costCenter}</th><th></th></tr></thead><tbody>${A.accounts.map((a) => `<tr class="lvl-${esc(a.level)} ${a.active ? '' : 'inactive'}"><td>${esc(a.number)}</td><td class="indent">${S.accEn && a.name_en ? `${typed(esc(a.name_en))}<div class="tiny muted" dir="rtl" lang="ar">${esc(a.name)}</div>` : typed(esc(a.name))}</td><td class="muted">${a.nature === 'debit' ? AR.debit : a.nature === 'credit' ? AR.credit : AR.debit + ' / ' + AR.credit}</td><td class="muted small">${CC[a.cc_type]}</td><td class="right">${a.level === 'detail' ? `<button class="btn sm quiet" data-act="acc-ledger" data-id="${a.id}">${AR.ledger}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`);
+      <div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>${AR.number}</th><th>${AR.account}</th><th>${AR.nature}</th><th>${AR.costCenter}</th><th></th></tr></thead><tbody>${A.accounts.map((a) => `<tr class="lvl-${esc(a.level)} ${a.active ? '' : 'inactive'}"><td>${esc(a.number)}</td><td class="indent">${S.accEn && a.name_en ? `${typed(esc(a.name_en))}<div class="tiny muted" dir="rtl" lang="ar">${esc(a.name)}</div>` : `${typed(esc(a.name))}${a.name_en ? `<div class="tiny muted">${typed(esc(a.name_en))}</div>` : ''}`}</td><td class="muted">${a.nature === 'debit' ? AR.debit : a.nature === 'credit' ? AR.credit : AR.debit + ' / ' + AR.credit}</td><td class="muted small">${CC[a.cc_type]}</td><td class="right">${a.level === 'detail' ? `<button class="btn sm quiet" data-act="acc-ledger" data-id="${a.id}">${AR.ledger}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`);
   }
   const ccSel = `<select class="select cc-pick" data-acc-cc aria-label="${AR.costCenter}"><option value="">${AR.wholeCompany}</option>${ccSorted(A.cost_centers).map((c) => `<option value="${c.id}"${c.kind === 'project' ? ' class="latin-ok"' : ''} ${String(S.accCC || '') === String(c.id) ? 'selected' : ''}>${esc(ccText(c.name))}</option>`).join('')}</select>`;
   // the period of the report: two dates with their words beside them (From / To), not only a screen-reader label
@@ -101,12 +106,12 @@ export async function accountingView(dep, sub) {
 // the Finance tab of a project drawer
 export async function loadFinance(pid) {
   const el = $('#fin-tab'); if (!el) return;
-  try { const f = await api.get(`/api/projects/${pid}/finance`);
+  try { const [f, a] = await Promise.all([api.get(`/api/projects/${pid}/finance`), S.acc ? null : api.get('/api/acc/accounts').catch(() => null)]); if (a) S.acc = a; // the accounts name the sector in one language
     el.innerHTML = rtl(`<div class="kv"><div><div class="n num">${fmtMoney(f.revenue)}</div><div class="l">${AR.revenueBooked}</div></div><div><div class="n num">${fmtMoney(f.costs)}</div><div class="l">${AR.costsBooked}</div></div><div><div class="n num ${f.net < 0 ? 'red' : 'positive'}">${fmtMoney(f.net)}</div><div class="l">${AR.netProject}</div></div></div>
       <p class="muted small mb-16">${AR.costCenterNote(f.cost_center_id)}</p>
       ${f.rows.length ? `<div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>${AR.account}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th></tr></thead><tbody>${f.rows.map((r) => `<tr><td>${esc(r.number)} · ${typed(esc(accName(r)))}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td></tr>`).join('')}</tbody></table></div>` : `<div class="panel">${empty(AR.nothingBooked, AR.nothingBookedSub)}</div>`}
       ${f.entries.length ? `<div class="section-title spaced"><h2>${AR.entriesTitle}</h2></div><div class="panel list">${f.entries.map(entryRow).join('')}</div>` : ''}`);
-  } catch (e) { el.innerHTML = empty('Could not load', esc(e.message)); }
+  } catch (e) { el.innerHTML = rtl(empty(L('تعذّر التحميل', 'Could not load'), esc(e.message))); }
 }
 function entryForm(e) {
   const A = S.acc; const opts = A.accounts.filter((a) => a.level === 'detail' && a.active).map((a) => `<option value="${a.id}" data-cc="${esc(a.cc_type)}" class="latin-ok">${esc(a.number)} · ${esc(accName(a))}</option>`).join('');
@@ -135,9 +140,12 @@ export function ccPicker(name, selected, type) {
   const cur = opts.find((o) => o.v && o.v === sel);
   return `<div class="ccp" data-type="${esc(type || '')}"><input class="input ccp-in" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}" autocomplete="off" spellcheck="false" aria-label="${AR.costCenter}" placeholder="${none ? AR.noCC : blank || ''}" value="${cur ? esc(cur.t) : ''}"${none ? ' disabled' : ''}>`
     + `<input type="hidden" name="${esc(name)}" value="${sel}"><ul class="ccp-list" id="${id}" role="listbox" aria-label="${AR.costCenter}" hidden>`
-    + opts.map((o, i) => `<li role="option" id="${id}-${i}" class="ccp-opt${o.kind === 'project' ? ' latin-ok' : ''}" data-v="${o.v}" data-q="${esc(`${o.t} ${o.q}`.toLowerCase())}" aria-selected="${o.v === sel}"${o.kind === 'project' ? ' dir="auto"' : ''}>${esc(o.t)}</li>`).join('')
-    + `<li class="ccp-empty" role="presentation" hidden>${L('لا يوجد تطابق', 'No match')}</li></ul></div>`;
+    + opts.map((o, i) => `<li role="option" id="${id}-${i}" class="ccp-opt${o.kind === 'project' ? ' latin-ok' : ''}" data-v="${o.v}" data-q="${esc(`${o.t} ${o.q}`.toLowerCase())}" data-full="${esc(o.q)}" aria-selected="${o.v === sel}"${o.kind === 'project' ? ' dir="auto"' : ''}>${esc(o.t)}</li>`).join('')
+    + `<li class="ccp-empty" role="presentation" hidden>${L('لا يوجد تطابق', 'No match')}</li></ul><span class="sr-only ccp-status" role="status" aria-live="polite"></span></div>`;
 }
+// The names a typed text may equal exactly (trimmed, any case): the name on screen, the full name, and each language's part of a two-language name.
+const ccpNames = (o) => { const full = o.dataset.full || ''; return [o.textContent, full, pickLang(full, true), pickLang(full, false)].map((s) => s.trim().toLowerCase()).filter(Boolean); };
+const CC_FROM_LIST = () => L('اختر مركز تكلفة من القائمة.', 'Choose a cost center from the list.');
 const ccpParts = (p) => ({ inp: p.querySelector('.ccp-in'), val: p.querySelector('input[type=hidden]'), list: p.querySelector('.ccp-list') });
 const ccpShown = (p) => [...p.querySelectorAll('.ccp-opt')].filter((o) => !o.hidden);
 // the list floats over the dialog (position: fixed), under the box, or above it when there is no room below; as wide as the box, at least 280 px
@@ -160,6 +168,7 @@ function ccpOpen(p, filter) {
   const { inp, list } = ccpParts(p), f = String(filter || '').trim().toLowerCase();
   for (const o of p.querySelectorAll('.ccp-opt')) o.hidden = !!f && !(o.dataset.v && o.dataset.q.includes(f));
   const shown = ccpShown(p); p.querySelector('.ccp-empty').hidden = shown.length > 0;
+  p.querySelector('.ccp-status').textContent = shown.length ? '' : L('لا يوجد تطابق', 'No match'); // read out by screen readers (a polite live region)
   list.hidden = false; inp.setAttribute('aria-expanded', 'true'); ccpPlace(p);
   ccpActive(p, f ? shown[0] : shown.find((o) => o.getAttribute('aria-selected') === 'true') || shown[0]);
 }
@@ -168,13 +177,23 @@ function ccpClose(p, revert) {
   if (revert) { const o = [...p.querySelectorAll('.ccp-opt')].find((x) => x.dataset.v && x.dataset.v === val.value); inp.value = o ? o.textContent : ''; }
 }
 function ccpPick(p, o) {
-  const { inp, val } = ccpParts(p); val.value = o.dataset.v; inp.value = o.dataset.v ? o.textContent : '';
+  const { inp, val } = ccpParts(p); val.value = o.dataset.v; inp.value = o.dataset.v ? o.textContent : ''; inp.removeAttribute('aria-invalid');
   p.querySelectorAll('.ccp-opt').forEach((x) => x.setAttribute('aria-selected', String(x === o))); ccpClose(p, false);
 }
-// leaving the box: an emptied box means "no cost center" where that is allowed; anything else typed but not picked goes back to the choice
-function ccpLeave(p) {
-  const { inp } = ccpParts(p), blank = p.querySelector('.ccp-opt[data-v=""]');
-  if (!inp.value.trim() && blank) ccpPick(p, blank); else ccpClose(p, true);
+// Settles what the box says against what it will send, so the two can never differ (money is booked to the id, not to the words on screen):
+// - the text still names the chosen center: kept;
+// - the text equals exactly one center's name (either language, any case): that center is chosen;
+// - an empty box: "no cost center" (the server still asks for one where the account needs it);
+// - anything else: nothing is chosen, the box is marked invalid and Submit is refused ("Choose a cost center from the list").
+// A partial match is never picked by itself: a guess on a money entry is worse than asking.
+function ccpResolve(p) {
+  const { inp, val, list } = ccpParts(p); if (inp.disabled) return; if (!list.hidden) ccpClose(p, false);
+  const text = inp.value.trim().toLowerCase(), opts = [...p.querySelectorAll('.ccp-opt')], chosen = opts.find((o) => o.dataset.v && o.dataset.v === val.value);
+  if (!text) { const blank = opts.find((o) => !o.dataset.v); if (blank) ccpPick(p, blank); else { val.value = ''; inp.value = ''; opts.forEach((x) => x.setAttribute('aria-selected', 'false')); inp.removeAttribute('aria-invalid'); } return; }
+  if (chosen && ccpNames(chosen).includes(text)) { inp.value = chosen.textContent; inp.removeAttribute('aria-invalid'); return; }
+  const exact = opts.filter((o) => o.dataset.v && ccpNames(o).includes(text));
+  if (exact.length === 1) return ccpPick(p, exact[0]);
+  val.value = ''; opts.forEach((x) => x.setAttribute('aria-selected', 'false')); inp.setAttribute('aria-invalid', 'true');
 }
 function jlCC(row, keep) { const a = row.querySelector('[name=account]'), td = row.querySelector('.jl-cc'); const type = a.value ? a.selectedOptions[0].dataset.cc : '';
   td.innerHTML = ccPicker('cc', keep ?? td.querySelector('[name=cc]').value, type); }
@@ -187,7 +206,7 @@ Object.assign(ACT, {
   'acc-sub': (el) => { S.accSub = el.dataset.sub; reload(); },
   'new-entry': async () => { if (!S.acc) S.acc = await api.get('/api/acc/accounts'); modal(entryForm(null), true); $('#modal-root .modal').classList.add('acc'); jlRefresh(); },
   'new-account': () => modal(rtl(`<h2>${AR.addAccount}</h2><p class="lead">${AR.addAcctLead}</p><form data-form="add-account"><div class="two"><label class="field"><span>${AR.numberLbl}</span><input class="input" name="number" placeholder="${AR.numPh || ''}" required></label><label class="field"><span>${AR.natureLbl}</span><select class="select" name="nature"><option value="">${AR.sameAsGroup}</option><option value="debit">${AR.debit}</option><option value="credit">${AR.credit}</option><option value="both">${AR.debit} / ${AR.credit}</option></select></label></div><label class="field"><span>${AR.nameAr}</span><input class="input" name="name" required></label><label class="field"><span>${AR.nameEn}</span><input class="input" name="name_en"></label><label class="field"><span>${AR.ccRule}</span><select class="select" name="cc_type"><option value="none">${AR.ccNone}</option><option value="devices">${AR.ccDevices}</option><option value="project">${AR.ccProject}</option><option value="any">${AR.ccAny}</option></select></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn primary" type="submit">${AR.add}</button></div></form>`)),
-  'acc-ledger-ar': async (el) => { const d = await api.get(`/api/acc/accounts/${el.dataset.id}/ledger`); modal(rtl(`<h2>${esc(d.account.number)} · ${typed(esc(accName(d.account)))}</h2><p class="lead">${AR.ledgerLead}</p><div class="panel tbl-wrap tall"><table class="tbl"><thead><tr><th>${AR.date}</th><th>${AR.entryCol}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th class="right">${AR.running}</th></tr></thead><tbody>${d.rows.map((r) => `<tr><td>${accDate(r.date)}</td><td>#${r.entry_no} ${typed(esc(r.entry_memo))}${r.cost_center_name ? `<div class="tiny muted">${typed(esc(ccText(r.cost_center_name)))}</div>` : ''}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td><td class="right num">${fmtMoney(r.running)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${AR.noMovements}</td></tr>`}</tbody></table></div><div class="form-actions"><button class="btn" data-act="modal-close">${AR.close}</button></div>`), true); },
+  'acc-ledger-ar': async (el) => { const d = await api.get(`/api/acc/accounts/${el.dataset.id}/ledger`); modal(rtl(`<h2>${esc(d.account.number)} · ${typed(esc(accName(d.account)))}</h2><p class="lead">${AR.ledgerLead}</p><div class="panel tbl-wrap tall"><table class="tbl"><thead><tr><th>${AR.date}</th><th>${AR.entryCol}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th class="right">${AR.running}</th></tr></thead><tbody>${d.rows.map((r) => `<tr><td>${accDate(r.date)}</td><td>#${r.entry_no} ${typed(esc(r.entry_memo))}${r.cost_center_name ? `<div class="tiny muted">${ccHtml(r.cost_center_name)}</div>` : ''}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td><td class="right num">${fmtMoney(r.running)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${AR.noMovements}</td></tr>`}</tbody></table></div><div class="form-actions"><button class="btn" data-act="modal-close">${AR.close}</button></div>`), true); },
   'entry-return-ar': (el) => modal(rtl(`<h2>${AR.returnTitle}</h2><form data-form="entry-return"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>${AR.whatChange}</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn primary" type="submit">${AR.returnW}</button></div></form>`)),
   'entry-void-ar': (el) => modal(rtl(`<h2>${AR.voidTitle}</h2><p class="lead">${AR.voidLead}</p><form data-form="entry-void"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>${AR.reason}</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn danger" type="submit">${AR.voidW}</button></div></form>`)),
   'entry-edit': async (el) => { if (!S.acc) S.acc = await api.get('/api/acc/accounts'); const { entries } = await api.get('/api/acc/entries?status=draft'); const e = entries.find((x) => x.id === Number(el.dataset.id)); if (!e) return toast(L('القيد غير موجود', 'Entry not found'), 'err'); modal(entryForm(e), true); $('#modal-root .modal').classList.add('acc'); jlFill($('form[data-form=entry]'), e); },
@@ -200,7 +219,11 @@ Object.assign(ACT, {
   'acc-ledger': async (el) => ACT['acc-ledger-ar'](el),
 });
 Object.assign(FORM, {
-  entry: async (f, d) => { const lines = $$('.jl', f).map((r) => ({ account_id: r.querySelector('[name=account]').value, cost_center_id: r.querySelector('[name=cc]').value, memo: r.querySelector('[name=lmemo]').value.trim(), debit: r.querySelector('[name=debit]').value, credit: r.querySelector('[name=credit]').value }));
+  entry: async (f, d) => {
+    // a cost-center box whose text is not a center from the list sends nothing: the entry waits until one is chosen
+    $$('.ccp', f).forEach(ccpResolve); const bad = $('.ccp-in[aria-invalid="true"]', f);
+    if (bad) { bad.focus(); throw new Error(CC_FROM_LIST()); }
+    const lines = $$('.jl', f).map((r) => ({ account_id: r.querySelector('[name=account]').value, cost_center_id: r.querySelector('[name=cc]').value, memo: r.querySelector('[name=lmemo]').value.trim(), debit: r.querySelector('[name=debit]').value, credit: r.querySelector('[name=credit]').value }));
     const body = { date: d.date, memo: d.memo, lines }; const id = f.dataset.id;
     if (id) await api.patch(`/api/acc/entries/${id}`, body); else await api.post('/api/acc/entries', body);
     after(id ? L('تم تحديث القيد', 'Entry updated') : L('تم إرسال القيد للمراجعة', 'Entry submitted for verification')); },
@@ -216,19 +239,20 @@ document.addEventListener('change', (ev) => {
   if (t.matches('[data-acc-to]')) { S.accTo = t.value; reload(); }
 });
 document.addEventListener('input', (ev) => { if (ev.target.matches('.ccp-in')) ccpOpen(ev.target.closest('.ccp'), ev.target.value); if (ev.target.closest('form[data-form=entry]')) jlRefresh(); });
-// the cost-center picker from the keyboard: Down/Up move through the list (Down opens it), Enter picks, Escape closes it (and not the dialog),
-// Tab takes the highlighted match when something was typed. Capture phase, so Escape and Enter never reach the dialog or the form.
+// the cost-center picker from the keyboard: Down/Up move through the list (Down opens it), Enter picks the highlighted center, Escape closes
+// the list (and not the dialog) and goes back to the chosen center; Tab just leaves (ccpResolve). Capture phase, so Escape and Enter never
+// reach the dialog or the form.
 document.addEventListener('keydown', (ev) => {
   const inp = ev.target; if (!(inp instanceof HTMLElement) || !inp.matches('.ccp-in')) return;
   const p = inp.closest('.ccp'), { list, val } = ccpParts(p), open = !list.hidden, shown = ccpShown(p), cur = p.querySelector('.ccp-opt.active'), i = shown.indexOf(cur);
   if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); if (!open) return ccpOpen(p, ''); if (shown.length) ccpActive(p, shown[(i + (ev.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length]); }
-  else if (ev.key === 'Enter' && open) { ev.preventDefault(); ev.stopPropagation(); if (cur) ccpPick(p, cur); else ccpClose(p, true); }
-  else if (ev.key === 'Escape' && open) { ev.preventDefault(); ev.stopPropagation(); ccpClose(p, true); }
-  else if (ev.key === 'Tab' && open) { const chosen = [...p.querySelectorAll('.ccp-opt')].find((o) => o.dataset.v === val.value); if (cur && inp.value.trim() && inp.value !== (chosen ? chosen.textContent : '')) ccpPick(p, cur); else ccpLeave(p); }
+  else if (ev.key === 'Enter' && open) { ev.preventDefault(); ev.stopPropagation(); if (cur) ccpPick(p, cur); else ccpResolve(p); }
+  else if (ev.key === 'Escape' && open) { ev.preventDefault(); ev.stopPropagation(); ccpClose(p, true); inp.removeAttribute('aria-invalid'); } // back to the chosen center, text and id together
 }, true);
-document.addEventListener('mousedown', (ev) => { const o = ev.target.closest && ev.target.closest('.ccp-opt'); if (!o) return; ev.preventDefault(); ccpPick(o.closest('.ccp'), o); }); // keeps the focus in the box
+// a press anywhere on the open list (an option, its scrollbar or its padding) keeps the focus in the box; only an option is picked
+document.addEventListener('mousedown', (ev) => { const l = ev.target.closest && ev.target.closest('.ccp-list'); if (!l) return; ev.preventDefault(); const o = ev.target.closest('.ccp-opt'); if (o) ccpPick(l.closest('.ccp'), o); });
 document.addEventListener('click', (ev) => { const inp = ev.target.closest && ev.target.closest('.ccp-in'); if (inp && !inp.disabled) { const p = inp.closest('.ccp'); if (ccpParts(p).list.hidden) ccpOpen(p, ''); } });
-document.addEventListener('focusout', (ev) => { if (ev.target.matches && ev.target.matches('.ccp-in') && ev.target.isConnected) ccpLeave(ev.target.closest('.ccp')); });
+document.addEventListener('focusout', (ev) => { if (ev.target.matches && ev.target.matches('.ccp-in') && ev.target.isConnected) ccpResolve(ev.target.closest('.ccp')); });
 // the open list follows its box when the dialog or the lines scroll, and when the window changes size
 const ccpFollow = (ev) => { const l = document.querySelector('.ccp-list:not([hidden])'); if (l && !(ev && ev.target instanceof Node && l.contains(ev.target))) ccpPlace(l.closest('.ccp')); };
 document.addEventListener('scroll', ccpFollow, true); window.addEventListener('resize', () => ccpFollow());
