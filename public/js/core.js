@@ -35,7 +35,17 @@ export const modsOf = (id) => (S.allDepts.find((d) => d.id === Number(id)) || {}
 export const deptOf = (id) => S.allDepts.find((d) => d.id === id) || { name: 'Unknown', color: '#888' };
 export const canFinUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('accounting'));
 export const canMktUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('marketing'));
-export const homeParts = () => seesOv() ? ['overview'] : ['dept', String(isOversight() ? (S.depts[0] || {}).id : S.me.department_id)];
+// Where each person lands (spec 7.2): the coordinator on the Overview, everyone else on their department's main tool. Accounting and Marketing
+// come first (their department's main tool is its own page), then the standard tab order; a department added later follows the same rule.
+export const LANDING_ORDER = ['accounting', 'marketing', ...TAB_ORDER.filter((m) => m !== 'accounting' && m !== 'marketing')];
+export const firstTool = (deptId) => LANDING_ORDER.find((m) => modsOf(deptId).includes(m)) || 'team';
+// a department with the Levels tool opens its projects on Levels (site and installation work is tracked there), the others on Overview
+export const projectDefaultTab = (deptId) => (modsOf(deptId).includes('levels') ? 'levels' : 'overview');
+export const homeParts = () => {
+  if (seesOv()) return ['overview'];
+  const id = isOversight() ? (S.depts[0] || {}).id : S.me.department_id;
+  return id == null ? ['documents'] : ['dept', String(id), firstTool(id)];
+};
 export const parseHash = () => (location.hash || '').split('?')[0].replace(/^#\/?/, '').split('/').filter(Boolean);
 export const hashQuery = () => (location.hash || '').split('?')[1] || '';
 export const basePath = () => '#/' + (S.baseParts || []).join('/') + (S.baseQ ? '?' + S.baseQ : '');
@@ -57,8 +67,13 @@ export const api = {
   get: (u) => api.req('GET', u), post: (u, b) => api.req('POST', u, b ?? {}), patch: (u, b) => api.req('PATCH', u, b), del: (u) => api.req('DELETE', u),
 };
 
-const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, d.user.sees_overview, d.user.active, d.departments.map((x) => [x.id, x.modules.join(',')])]);
-export async function syncMe() { try { const d = await api.get('/api/me'); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator'); render(); } } catch { /* offline, or signed out */ } }
+// What "your access" means: role, department, tools (each department's switched-on modules) and Overview access. Nothing else: names, counts,
+// the notification number or a password change must never raise the "access updated" message.
+export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !!d.user.sees_overview, d.departments.map((x) => [x.id, x.modules.join(',')])]);
+// A page left open through an update: /api/me names the running version. When it differs from this page's own, the "New updates" note
+// appears once (Refresh then reloads the whole page, so the new files are fetched).
+function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.staleSeen !== d.version) { S.staleSeen = d.version; S.stale = true; refreshNote(true); } }
+export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator'); render(); } } catch { /* offline, or signed out */ } }
 export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.mediaLimitMB = d.media_limit_mb || 1024; }
 export async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /* ignore */ } }
 
@@ -86,11 +101,12 @@ export async function render() {
   const home = homeParts();
   if (parts[0] === 'project') {
     if (!$('#app .shell')) await renderView(S.baseParts || home);
-    UI.openProject(Number(parts[1]), parts[2] || 'overview');
+    UI.openProject(Number(parts[1]), parts[2]); // no tab in the address: the drawer picks its own opening tab (Levels for departments with that tool)
     return;
   }
   closeDrawer();
   let p = parts.length ? parts : home;
+  if (!parts.length) history.replaceState(null, '', '#/' + home.join('/')); // the opening page shows its own address (Back never returns to a bare "#/")
   if (!isOversight()) {
     const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'documents' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI());
     if (!ok) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
@@ -111,20 +127,20 @@ export async function renderView(parts) {
     out = Object.hasOwn(VIEWS, view) ? await VIEWS[view](a, b) : { title: 'Not found', html: empty('That page does not exist.') };
   } catch (e) { out = { title: 'Could not load', html: empty('Could not load this page.', esc(e.message)) }; }
   const md = await meP; if (!S.me) return;
-  if (md) { if (S.meSig && meSig(md) !== S.meSig) { setMe(md); toast('Your access was updated by the coordinator'); return render(); } setMe(md); }
+  if (md) { checkVersion(md); if (S.meSig && meSig(md) !== S.meSig) { setMe(md); toast('Your access was updated by the coordinator'); return render(); } setMe(md); }
   $('#app').innerHTML = out.fullPage ? UI.testStripHtml() + out.html : UI.shellHtml(out, parts);
   if (out.after) out.after();
   HOOKS.afterRender?.();
   if (S.refocusTo) { $(`#app [data-to="${CSS.escape(S.refocusTo)}"]`)?.focus(); S.refocusTo = null; } // back to the card the drawer was opened from
 }
-export async function reload() { if (S.me && !$('#modal-root').firstChild) { S.dirty = false; refreshNote(false); if ($('#drawer-root').firstChild && S.proj) UI.openProject(S.proj.project.id, S.projTab, true); if (S.baseParts) renderView(S.baseParts); } }
+export async function reload() { if (S.me && !$('#modal-root').firstChild) { S.dirty = false; if (!S.stale) refreshNote(false); if ($('#drawer-root').firstChild && S.proj) UI.openProject(S.proj.project.id, S.projTab, true); if (S.baseParts) renderView(S.baseParts); } }
 try { history.scrollRestoration = 'manual'; } catch { /* older browsers keep their own restoring */ }
 // Browsers fire popstate for Back/Forward and also for a followed link or a typed #address. Every history entry we have shown carries a tag
 // in its state, so only a return to a tagged entry counts as Back/Forward.
 export const tagEntry = () => { try { if (!(history.state && history.state.df)) history.replaceState({ df: ++S.navSeq }, ''); } catch { /* the address bar is not ours to tag */ } };
 window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state.df); });
 window.addEventListener('hashchange', (ev) => { try { S.scrollMap[new URL(ev.oldURL).hash] = window.scrollY; } catch { /* no old address to remember */ }
-  tagEntry(); S.dirty = false; refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); });
+  tagEntry(); S.dirty = false; if (!S.stale) refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); }); // a "new version" note stays: moving about does not fetch the new files
 // "New updates" note shown instead of re-rendering while someone is typing in a form
 export function refreshNote(show) { let el = $('#refresh-note'); if (!show) { if (el) el.remove(); return; } if (el) return; el = document.createElement('div'); el.id = 'refresh-note'; el.className = 'toast action';
   el.innerHTML = '<span>New updates</span><button type="button" class="btn sm" data-act="apply-refresh">Refresh</button><button type="button" class="btn sm quiet" data-act="dismiss-refresh" aria-label="Dismiss">' + icon('x') + '</button>'; $('#toast-root').appendChild(el); }
@@ -172,7 +188,8 @@ export const fd = (form) => Object.fromEntries(new FormData(form).entries());
 
 Object.assign(ACT, {
   go: (el) => go(el.dataset.to),
-  'apply-refresh': () => { refreshNote(false); S.dirty = false; reload(); }, 'dismiss-refresh': () => refreshNote(false),
+  'apply-refresh': () => { if (S.stale) { location.reload(); return; } refreshNote(false); S.dirty = false; reload(); }, // a new version needs the new files: a whole-page reload
+  'dismiss-refresh': () => { S.stale = false; refreshNote(false); },
   'modal-close': () => closeModal(),
   'modal-back': (el, ev) => { if (ev.target === el) closeModal(); },
   'drawer-close': () => go(basePath()),
@@ -181,18 +198,30 @@ Object.assign(ACT, {
 });
 
 // ---------------------------------------------------------------- global event wiring (areas add their own change/input listeners)
+// Runs one data-act handler. While it is still working, a second click or tap on the same element is ignored (data-busy="1", aria-busy),
+// so an impatient double-click on Accept, Mark all read, Verify & post and the like sends one request, never two (Review Focus 4).
+// The handler starts in this same tick, so preventDefault() inside it still works. A thrown error becomes an error toast.
+export async function runAct(name, el, ev) {
+  const fn = ACT[name]; if (!fn) return;
+  if (el.dataset.busy === '1') return;
+  el.dataset.busy = '1'; el.setAttribute('aria-busy', 'true');
+  try { await fn(el, ev); }
+  catch (e) { if (S.me) toast((e && e.message) || 'Something went wrong.', 'err'); }
+  finally { delete el.dataset.busy; el.removeAttribute('aria-busy'); }
+}
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-act]'); if (!el) return;
   // A click on a button, link or field inside a clickable container (card, backdrop) belongs to that control, not the container.
   if (el !== ev.target && !el.matches('button,a') && ev.target.closest('button,a,input,select,textarea,label,form')) return;
-  const fn = ACT[el.dataset.act]; if (!fn) return;
+  if (!ACT[el.dataset.act]) return;
   if (el.tagName !== 'A') ev.preventDefault();
-  fn(el, ev);
+  runAct(el.dataset.act, el, ev);
 });
 // The one submit handler (the sign-in page has no other, so a sign-in is never posted twice). The button is off while the form
 // is sent (an impatient second Enter or click sends nothing), the form is aria-busy, and the sign-in button says "Signing in…".
-// On a sign-in page error the empty required fields are marked aria-invalid, so screen readers hear which one is missing, and
+// On a sign-in page or dialog error the empty required fields are marked aria-invalid, so screen readers hear which one is missing, and
 // the cursor goes to the first of them (or back to the password after a refused password, even when the button was clicked).
+const FIELD_PAGES = '.signin-page, #modal-root';
 document.addEventListener('submit', async (ev) => {
   const f = ev.target; const name = f.dataset.form; if (!name || !FORM[name]) return; ev.preventDefault();
   const btn = f.querySelector('[type=submit]'), err = f.querySelector('.form-error');
@@ -204,9 +233,9 @@ document.addEventListener('submit', async (ev) => {
     f.setAttribute('aria-busy', 'true');
     await FORM[name](f, fd(f)); S.dirty = false;
   } catch (e) {
-    if (f.closest('.signin-page')) {
-      for (const i of f.querySelectorAll('input[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
-      (f.querySelector('input[aria-invalid="true"]') || f.querySelector('[name=password], [name=next]'))?.focus();
+    if (f.closest(FIELD_PAGES)) { // the sign-in pages and dialog forms: a refused form marks its empty required fields and the cursor goes to the first one
+      for (const i of f.querySelectorAll('input[required], textarea[required], select[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
+      (f.querySelector('[aria-invalid="true"]') || f.querySelector('[name=password], [name=current], [name=next]'))?.focus();
     }
     if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else toast(e.message, 'err');
   } finally { if (btn) { btn.disabled = false; if (name === 'login') btn.textContent = label; } f.removeAttribute('aria-busy'); }
@@ -214,14 +243,14 @@ document.addEventListener('submit', async (ev) => {
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Tab') return trapTab(ev);
   // clickable cards and rows (role=link) open with Enter or Space, like a link
-  if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('[data-act][role=link]')) { ev.preventDefault(); const fn = ACT[ev.target.dataset.act]; if (fn) fn(ev.target, ev); return; }
+  if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('[data-act][role=link]')) { ev.preventDefault(); runAct(ev.target.dataset.act, ev.target, ev); return; }
   if (ev.key === 'Escape') { if ($('#modal-root').firstChild) closeModal(); else if ($('#notif-panel') && !$('#notif-panel').classList.contains('hide')) { ACT['notif-close'](); $('.bell')?.focus(); } else if (S.railOpen) { ACT['rail-close'](); $('.menu-btn')?.focus(); } else if ($('#drawer-root').firstChild) go(basePath()); }
 });
 // edits not yet saved: auto-refresh waits (see startPolling) instead of wiping them
 const markDirty = (ev) => { const t = ev.target; if (t.closest && (t.closest('#app form, #drawer-root form') || t.matches('input[data-level]'))) S.dirty = true; };
 document.addEventListener('input', markDirty); document.addEventListener('change', markDirty);
-// a sign-in field marked as missing is no longer missing once something is typed into it
-document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches && t.matches('.signin-page input[aria-invalid="true"]')) t.setAttribute('aria-invalid', 'false'); });
+// a field marked as missing is no longer missing once something is typed into it
+document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches && t.matches('[aria-invalid="true"]') && t.closest(FIELD_PAGES)) t.setAttribute('aria-invalid', 'false'); });
 
 // ---------------------------------------------------------------- boot
 // On a test copy the server says so (test: true). The page then carries a fixed TEST COPY strip and "TEST · " before the title.

@@ -85,6 +85,7 @@ function userForm(u) {
     <form data-form="${isNew ? 'add-user' : 'edit-user'}">${isNew ? '' : `<input type="hidden" name="id" value="${u.id}">`}
     <label class="field"><span>Full name</span><input class="input" name="name" value="${esc(u.name || '')}" required></label>
     <label class="field"><span>Company email</span><input class="input" name="email" type="email" value="${esc(u.email || '')}" required></label>
+    <label class="field"><span>Phone (optional)</span><input class="input" name="phone" type="tel" maxlength="40" value="${esc(u.phone || '')}" placeholder="+20 …" autocomplete="off"></label>
     <div class="two"><label class="field"><span>Role</span><select class="select" name="role" ${self ? 'disabled' : ''}>${['member', 'lead', 'ceo', 'admin'].map((r) => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${ROLE[r]}</option>`).join('')}</select></label>
     <label class="field ${u.role === 'admin' || u.role === 'ceo' ? 'hide' : ''}" data-dept-field><span>Department</span><select class="select" name="department_id">${deptOptions(u.department_id)}</select></label></div>
     <label class="field"><span>${isNew ? 'Temporary password (leave empty to make one up)' : 'New temporary password (leave empty to keep)'}</span><input class="input" name="temp_pw" minlength="8" autocomplete="off" data-lpignore="true" placeholder="${isNew ? 'e.g. changeme123' : ''}"></label>
@@ -102,6 +103,7 @@ Object.assign(ACT, {
   'new-user': () => modal(userForm(null)),
   'my-account': () => modal(`<h2>My account</h2><p class="lead">${esc(S.me.name)} · ${esc(S.me.email)}</p>
     <form data-form="my-prefs" class="mb-16"><label class="check"><input type="checkbox" name="email_notify" ${S.me.email_notify ? 'checked' : ''}> Email me my notifications</label></form>
+    <form data-form="my-phone" class="mb-16"><label class="field"><span>Phone (shown to your team)</span><input class="input" name="phone" type="tel" maxlength="40" value="${esc(S.me.phone || '')}" placeholder="+20 …" autocomplete="tel"></label><div class="form-error"></div><div class="form-actions"><button class="btn sm" type="submit">Save phone</button></div></form>
     <form data-form="change-password"><h3 class="mb-12">Change password</h3><label class="field"><span>Current password</span><input class="input" name="current" type="password" required></label><label class="field"><span>New password (8+ characters)</span><input class="input" name="next" type="password" minlength="8" required></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button><button class="btn primary" type="submit">Save password</button></div></form>`),
   'del-department': (el) => confirmModal(`Remove ${esc(el.dataset.name)}?`, 'If it has no people or history it is deleted. Otherwise it is hidden from everyone and its history is kept — you can restore it later.', 'Remove', async () => { const r = await api.del(`/api/departments/${el.dataset.id}`); await refreshMe(); toast(r.hidden ? 'Department hidden' : 'Department removed'); reload(); }, true),
   'restore-department': async (el) => { try { await api.patch(`/api/departments/${el.dataset.id}`, { active: 1 }); await refreshMe(); toast('Department restored'); reload(); } catch (e) { toast(e.message, 'err'); } },
@@ -117,6 +119,7 @@ Object.assign(ACT, {
 });
 Object.assign(FORM, {
   'change-password': async (f, d) => { await api.post('/api/me/password', d); after('Password changed', () => {}); },
+  'my-phone': async (f, d) => { const v = String(d.phone || '').trim().slice(0, 40); await api.patch('/api/me', { phone: v }); S.me.phone = v; toast(v ? 'Phone saved' : 'Phone removed'); },
   'my-prefs': async (f) => { const v = f.querySelector('[name=email_notify]').checked; await api.patch('/api/me', { email_notify: v ? 1 : 0 }); S.me.email_notify = v ? 1 : 0; toast(v ? 'Emails on' : 'Emails off'); },
   'settings-email': async (f, d) => { d.smtp_strict = f.querySelector('[name=smtp_strict]').checked ? '0' : '1'; if (!d.smtp_pass) delete d.smtp_pass; await api.patch('/api/settings', d); toast('Saved'); reload(); },
   'settings-email2': async (f, d) => { const types = ['requests', 'problems', 'submissions', 'file_access', 'updates'].filter((k) => f.querySelector(`[name=type_${k}]`).checked); await api.patch('/api/settings', { email_domain: d.email_domain.replace(/^@/, ''), public_url: d.public_url, email_types: types.join(',') }); toast('Saved'); reload(); },

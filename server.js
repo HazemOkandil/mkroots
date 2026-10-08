@@ -279,7 +279,7 @@ const project = (id) => q.get(`SELECT * FROM projects WHERE id=?`, id) || notFou
 // A6: an archived project accepts no new work. Reading, removing own work and restoring stay on project().
 const assertLive = (p) => { if (p.archived) throw new HttpError(409, 'This project is archived. Ask the coordinator to restore it first.'); return p; };
 const liveProject = (id) => assertLive(project(id));
-const publicUser = (u) => u && ({ id: u.id, name: u.name, email: u.email, role: u.role, department_id: u.department_id, active: u.active, must_change_password: u.must_change_password, email_notify: u.email_notify });
+const publicUser = (u) => u && ({ id: u.id, name: u.name, email: u.email, role: u.role, department_id: u.department_id, active: u.active, must_change_password: u.must_change_password, email_notify: u.email_notify, phone: u.phone || '' });
 
 // ---------------------------------------------------------------- migrations (safe on every start)
 const hasCol = (t, c) => q.all(`PRAGMA table_info(${t})`).some((r) => r.name === c);
@@ -287,6 +287,7 @@ const addCol = (t, c, def) => { if (!hasCol(t, c)) db.exec(`ALTER TABLE ${t} ADD
 addCol('departments', 'modules', "TEXT NOT NULL DEFAULT ''");
 addCol('departments', 'active', 'INTEGER NOT NULL DEFAULT 1');
 addCol('users', 'email_notify', 'INTEGER NOT NULL DEFAULT 1');
+addCol('users', 'phone', 'TEXT'); // 1.2: shown on the Team tab beside the work email
 addCol('sessions', 'created_at', 'TEXT'); addCol('sessions', 'ip', "TEXT NOT NULL DEFAULT ''"); addCol('sessions', 'device', "TEXT NOT NULL DEFAULT ''"); addCol('sessions', 'last_seen', 'TEXT');
 // A13: who accepted a request is kept apart from who finished it (resolved_* now means done or declined only).
 addCol('requests', 'accepted_by', 'INTEGER REFERENCES users(id)'); addCol('requests', 'accepted_at', 'TEXT');
@@ -595,11 +596,13 @@ route('GET', '/api/me', (ctx) => {
     unread: q.get(`SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read=0`, u.id).n,
     media_limit_mb: MAX_MEDIA_MB,
     test: TEST_COPY,
+    version: APP_VERSION, // a page left open through an update compares this with its own APP_VERSION (the "New updates" note)
   };
 });
 
 route('PATCH', '/api/me', (ctx) => {
   if (ctx.body.email_notify !== undefined) q.run(`UPDATE users SET email_notify=? WHERE id=?`, ctx.body.email_notify ? 1 : 0, ctx.user.id);
+  if (ctx.body.phone !== undefined) q.run(`UPDATE users SET phone=? WHERE id=?`, str(ctx.body.phone, 40), ctx.user.id);
   return { ok: true };
 });
 route('POST', '/api/me/password', async (ctx) => {
@@ -642,8 +645,15 @@ function projectRows(where, ...params) {
       (SELECT signature FROM project_members m WHERE m.project_id=p.id ORDER BY m.signed_at LIMIT 1) AS first_signature
     FROM projects p JOIN departments d ON d.id=p.department_id WHERE p.archived=0 AND d.active=1 AND (${where}) ORDER BY p.created_at DESC`, ...params);
 }
+// Can this person open the project a request or problem row names? The app shows the name as plain text when not (spec 7.1, no dead ends).
+// Rows with no project are "visible" (there is nothing to hide). Same test as the project drawer itself: canAccessDept.
+const withProjectVisible = (u, rows) => { const dep = new Map(); return rows.map((r) => {
+  if (!r.project_id) return { ...r, project_visible: true };
+  if (!dep.has(r.project_id)) dep.set(r.project_id, (q.get(`SELECT department_id FROM projects WHERE id=?`, r.project_id) || {}).department_id);
+  return { ...r, project_visible: canAccessDept(u, dep.get(r.project_id)) }; }); };
 route('GET', '/api/overview', (ctx) => {
   if (!seesOverview(ctx.user)) forbid('Only the coordinator can see the overview.');
+  const view = (rows) => withProjectVisible(ctx.user, rows);
   return {
     stats: {
       projects: q.get(`SELECT COUNT(*) n FROM projects p JOIN departments d ON d.id=p.department_id WHERE p.archived=0 AND d.active=1`).n,
@@ -653,14 +663,14 @@ route('GET', '/api/overview', (ctx) => {
       open_requests: q.get(`SELECT COUNT(*) n FROM requests WHERE status IN ('open','accepted')`).n,
     },
     projects: projectRows('1=1'),
-    escalations: q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
+    escalations: view(q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
       FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
       JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
-      WHERE e.status='open' ORDER BY e.urgency DESC, e.created_at DESC LIMIT 20`),
-    requests: q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name
+      WHERE e.status='open' ORDER BY e.urgency DESC, e.created_at DESC LIMIT 20`)),
+    requests: view(q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name
       FROM requests r JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id
       LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id
-      WHERE r.status IN ('open','accepted') ORDER BY r.urgency DESC, r.created_at DESC LIMIT 20`),
+      WHERE r.status IN ('open','accepted') ORDER BY r.urgency DESC, r.created_at DESC LIMIT 20`)),
     activity: activityRows('1=1', 12),
   };
 });
@@ -675,18 +685,18 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
     mkt_to_review: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE status='submitted'`).n,
     logs: q.all(`SELECT l.*, u.name AS created_by_name FROM logs l JOIN users u ON u.id=l.created_by WHERE l.department_id=? ORDER BY l.created_at DESC LIMIT 300`, id),
     projects: projectRows('p.department_id=?', id),
-    members: q.all(`SELECT id,name,role FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, id),
+    members: q.all(`SELECT id,name,role,email,COALESCE(phone,'') AS phone FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, id),
     templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, id),
-    requests: q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name
+    requests: withProjectVisible(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name
       FROM requests r JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id
       LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id
-      WHERE r.from_department_id=? OR r.to_department_id=? ORDER BY (r.status IN ('open','accepted')) DESC, r.urgency DESC, r.created_at DESC LIMIT 100`, id, id),
-    escalations: q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
+      WHERE r.from_department_id=? OR r.to_department_id=? ORDER BY (r.status IN ('open','accepted')) DESC, r.urgency DESC, r.created_at DESC LIMIT 100`, id, id)),
+    escalations: withProjectVisible(ctx.user, q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
       FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
       JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
-      WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id),
-    papers: q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
-      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT 200`, id),
+      WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id)),
+    papers: withProjectVisible(ctx.user, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
+      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT 200`, id)),
     documents: (!isOversight(ctx.user) && !deptMods(id).includes('documents')) ? [] : documentRows(ctx.user, id), // A5: the Documents tool applies here too
   };
 });
@@ -729,9 +739,9 @@ route('GET', '/api/projects/:id', (ctx) => {
     papers: q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id),
     escalations: q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by
       LEFT JOIN departments t ON t.id=e.escalated_to_department_id WHERE e.project_id=? ORDER BY (e.status='open') DESC, e.created_at DESC`, p.id),
-    requests: q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, u.name AS created_by_name, g.name AS tagged_name FROM requests r
+    requests: withProjectVisible(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, u.name AS created_by_name, g.name AS tagged_name FROM requests r
       JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id JOIN users u ON u.id=r.created_by
-      LEFT JOIN users g ON g.id=r.tagged_user_id WHERE r.project_id=? ORDER BY r.created_at DESC`, p.id),
+      LEFT JOIN users g ON g.id=r.tagged_user_id WHERE r.project_id=? ORDER BY r.created_at DESC`, p.id)),
   };
 });
 
@@ -1081,7 +1091,7 @@ route('GET', '/api/activity', (ctx) => {
 // ---------------------------------------------------------------- people, templates, departments (admin)
 route('GET', '/api/users', (ctx) => {
   const u = new URL(ctx.req.url, 'http://x'); const did = int(u.searchParams.get('department'));
-  if (isOversight(ctx.user) && !did) return { users: q.all(`SELECT id,name,email,role,department_id,active,email_notify,created_at FROM users ORDER BY active DESC, role='admin' DESC, role='ceo' DESC, department_id, role='lead' DESC, name`) };
+  if (isOversight(ctx.user) && !did) return { users: q.all(`SELECT id,name,email,COALESCE(phone,'') AS phone,role,department_id,active,email_notify,created_at FROM users ORDER BY active DESC, role='admin' DESC, role='ceo' DESC, department_id, role='lead' DESC, name`) };
   // Members may look up names in any department, so they can tag people on requests.
   return { users: q.all(`SELECT id,name,role,department_id FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, did || ctx.user.department_id) };
 });
@@ -1096,7 +1106,7 @@ route('POST', '/api/users', async (ctx) => {
   if (password.length < 8) bad('Password must be at least 8 characters.');
   const hash = await hashPasswordAsync(password); // before the duplicate check, so the check and the insert below run with no await between them
   if (q.get(`SELECT id FROM users WHERE lower(email)=?`, email)) bad('That email is already in use.');
-  const r = q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at) VALUES (?,?,?,?,?,1,?)`, name, email, hash, role, (role === 'admin' || role === 'ceo') ? null : did, now());
+  const r = q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at,phone) VALUES (?,?,?,?,?,1,?,?)`, name, email, hash, role, (role === 'admin' || role === 'ceo') ? null : did, now(), str(b.phone, 40));
   log(ctx.user, 'user_created', { entity_type: 'user', entity_id: r.lastInsertRowid, department_id: did, detail: `${name} (${role})` });
   let emailed = false, emailError = null;
   if (b.send_email) {
@@ -1143,6 +1153,7 @@ route('PATCH', '/api/users/:id', async (ctx) => {
   }
   q.run(`UPDATE users SET name=?, email=?, role=?, department_id=?, active=?, email_notify=? WHERE id=?`, str(b.name ?? u.name, 120) || u.name, email, role, did,
     b.active === undefined ? u.active : (b.active ? 1 : 0), b.email_notify === undefined ? u.email_notify : (b.email_notify ? 1 : 0), u.id);
+  if (b.phone !== undefined) q.run(`UPDATE users SET phone=? WHERE id=?`, str(b.phone, 40), u.id);
   if (newHash) { q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, newHash, u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id); }
   if (b.active === 0 || b.active === false) q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
   log(ctx.user, 'user_updated', { entity_type: 'user', entity_id: u.id, department_id: did, detail: `${u.name} → ${role}${b.active === 0 || b.active === false ? ', deactivated' : ''}` });

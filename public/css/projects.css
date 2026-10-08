@@ -20,7 +20,7 @@
 .dept-chip .ring circle { fill: none; stroke-width: 3; }
 .dept-chip .ring .track { stroke: var(--line-strong); }
 .dept-chip .ring .val { stroke: var(--st-done-fg); stroke-linecap: round; transition: stroke-dashoffset var(--dur) var(--ease); }
-.dept-chip .name { font-weight: var(--fw-strong); font-size: var(--fs-16); line-height: 1.2; }
+.dept-chip .name { font-weight: var(--fw-strong); font-size: var(--fs-16); line-height: 1.2; overflow-wrap: anywhere; } /* a long department name wraps; it is never cut off (1280 px) */
 .dept-chip .l { color: var(--muted); font-size: var(--fs-12); margin-top: 2px /* off-scale: tight caption */; }
 
 /* ---------- project cards ---------- */

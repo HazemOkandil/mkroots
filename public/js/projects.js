@@ -1,5 +1,5 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
-import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI } from './core.js';
+import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
 import { esc, sigSrc, fmtDate, ago, fmtSize, PHASES, phaseLabel, progressLine, STATUS, ROLE, icon } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow } from './requests.js';
@@ -34,7 +34,8 @@ export async function openProject(id, tab, silent) {
     toast(e.message, 'err'); go(basePath()); return;
   }
   const wasOpen = !!$('#drawer-root').firstChild; if (!wasOpen) S.drawerOpener = document.activeElement;
-  S.proj = d; S.projTab = tab || 'overview';
+  // no tab in the address: the coordinator and CEO open on Overview; a department with the Levels tool (Site, Installation, or one added later) on Levels (spec 7.2)
+  S.proj = d; S.projTab = tab || (isOversight() ? 'overview' : projectDefaultTab(d.project.department_id));
   const p = d.project, inDept = S.me.department_id === p.department_id, canVer = isOversight() || (S.me.role === 'lead' && inDept), canEdit = canVer;
   const archived = !!p.archived; // an archived project takes no new work: no Sign, Submit or phase stepper (A6)
   const progress = projectProgress(d);

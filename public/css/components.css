@@ -148,6 +148,11 @@ td.muted { color: var(--muted); }
 .file-row { display: flex; align-items: stretch; gap: var(--sp-12); } /* every cell starts on the same line */
 .file-row .icon { width: 40px; height: 40px; border: 1px solid var(--line-strong); border-radius: var(--radius); display: grid; place-items: center; color: var(--muted); font-weight: var(--fw-strong); font-size: var(--fs-12); flex: none; background: var(--raised); }
 .file-row > .row { flex: none; min-height: 40px; }
+.file-row .danger { margin-inline-start: var(--sp-24); } /* Delete is set apart from View and Download (spec 7.1) */
+.team-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-4) var(--sp-16); }
+.team-row .who { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+.team-row .contact { display: flex; flex-wrap: wrap; gap: var(--sp-4) var(--sp-16); font-size: var(--fs-13); min-width: 0; }
+.team-row .contact a { overflow-wrap: anywhere; }
 
 /* ---------- tabs: an underline, with a muted count. Wide screens wrap them; narrower ones scroll sideways between
    visible edge arrows (tabArrows in shell.js). Never faded out or silently cut off. ---------- */

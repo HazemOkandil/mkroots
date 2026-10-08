@@ -18,6 +18,7 @@
 .nav { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-8) var(--sp-12); border-radius: var(--radius); color: var(--muted); border-left: 2px solid transparent; transition: background var(--dur-fast), color var(--dur-fast); }
 .nav:hover { background: var(--raised); color: var(--text); }
 .nav.active { background: var(--raised); color: var(--text); border-left-color: var(--gold); font-weight: var(--fw-strong); }
+.nav .label { overflow-wrap: anywhere; } /* names wrap, never cut off (1280 px) */
 .nav .count { margin-left: auto; color: var(--muted); font-size: var(--fs-12); font-weight: var(--fw-regular); }
 .nav .count.alert { color: var(--st-problem-fg); }
 .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
@@ -47,6 +48,7 @@
 .notif-panel .notif-filter .tab { font-size: var(--fs-13); }
 .notif { display: block; padding: var(--sp-12) var(--sp-16); border-bottom: 1px solid var(--hairline); border-left: 2px solid transparent; color: var(--muted); transition: background var(--dur-fast); }
 .notif:last-child { border-bottom: 0; }
+.notif:not([href]) { cursor: pointer; } /* a row with no address (another department's project) still acts on click */
 .notif:hover { background: var(--panel); color: var(--text); }
 .notif.unread { border-left-color: var(--text); color: var(--text); }
 .notif .t { display: block; font-weight: var(--fw-strong); }

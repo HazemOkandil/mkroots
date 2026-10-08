@@ -1,0 +1,421 @@
+// Task 23 (spec 7.1, 7.2, 17.16; Review Focus 4): where each person lands, which tab a project opens on, red problem badges only,
+// the one "access updated" message, no dead-end links, Delete set apart, 1280 px, the Team tab, the "New updates" note, and
+// double-clicks that must send one request.
+// Run: node --test --test-concurrency=1 tests/browser/shell.check.mjs
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startDemo } from '../helpers/demo-server.mjs';
+import { as, newUser } from '../helpers/client.mjs';
+import { withDb } from '../helpers/db.mjs';
+import { launchEdge } from './cdp.mjs';
+import { signIn } from './ui.mjs';
+
+const SIGNED_OUT_ME = /^Failed to load resource: the server responded with a status of 401 \(Unauthorized\) \(http:\/\/127\.0\.0\.1:\d+\/api\/me\)$/;
+const REFUSED_PROJECT = /^Failed to load resource: the server responded with a status of 400 \(Bad Request\) \(http:\/\/127\.0\.0\.1:\d+\/api\/projects\)$/; // the empty project name this check sends on purpose
+const OTHER_DEPT_PROJECT = /^Failed to load resource: the server responded with a status of 403 \(Forbidden\) \(http:\/\/127\.0\.0\.1:\d+\/api\/projects\/\d+\)$/; // a Marketing person following a link to another department's project: the answer is the Marketing page
+const FONTS = ['*fonts.googleapis.com*', '*fonts.gstatic.com*'];
+const PDF = Buffer.from('%PDF-1.4\n%test\n');
+const SITE_P = 5, DESIGN_P = 1; // --demo: projects 1..3 Design, 4 Installation, 5 Site
+const ACCESS = 'Your access was updated by the coordinator';
+const USER_PW = 'TestUser!2026b';
+let edge, demo, admin;
+
+const clean = (page, extra = []) => page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e) && !extra.some((x) => x.test(e)));
+const open = async (who, size = { width: 1440, height: 900 }) => {
+  const page = await edge.newPage(size); await page.block(FONTS); await page.goto(demo.base + '/'); await signIn(page, demo, who);
+  await page.waitFor(`!!document.querySelector('#app .shell') && location.hash !== ''`); return page;
+};
+// every toast that appears, in order (a toast is gone after 4 s, so a spy is the only way to know none ever showed)
+const spyToasts = (page) => page.eval(`(() => { window.__toasts = []; new MutationObserver((ms) => { for (const m of ms) for (const n of m.addedNodes) { if (n.nodeType !== 1) continue;
+  for (const t of (n.matches('.toast') ? [n] : n.querySelectorAll('.toast'))) window.__toasts.push(t.textContent.trim()); } }).observe(document.getElementById('toast-root'), { childList: true, subtree: true }); })()`);
+const toasts = (page) => page.eval('window.__toasts');
+const syncMe = (page) => page.eval(`import('/js/core.js').then((m) => m.syncMe())`);
+// every request a page makes through fetch, with a delay on the ones that match (so a second click lands while the first is in flight)
+const slowFetch = (page, pattern, ms = 300) => page.eval(`(() => { window.__calls = []; const f = window.fetch; window.fetch = async (u, o) => { const m = (o && o.method) || 'GET';
+  if (m !== 'GET' && ${pattern}.test(String(u))) { window.__calls.push(m + ' ' + String(u)); await new Promise((r) => setTimeout(r, ${ms})); } return f.call(window, u, o); }; })()`);
+const twoClicks = (page, selector, gap = 30) => page.eval(`(async () => { const el = document.querySelector(${JSON.stringify(selector)}); el.click(); await new Promise((r) => setTimeout(r, ${gap})); el.click(); return true; })()`);
+
+before(async () => {
+  edge = await launchEdge(); demo = await startDemo();
+  admin = await as(demo, 'admin');
+});
+after(async () => { try { await edge.close(); } finally { await demo.stop(); assert.deepEqual(demo.errors(), []); } });
+
+test('landing: every role opens on its department main tool', { timeout: 240000 }, async () => {
+  const me = (await admin.req('GET', '/api/me')).json;
+  const firstDept = me.departments[0].id;
+  const want = { admin: '#/overview', dlead: '#/dept/1/projects', smem: '#/dept/2/projects', ilead: '#/dept/3/projects', mkt: '#/dept/4/marketing', sales: '#/dept/5/projects', acc: '#/dept/6/accounting', rec: '#/dept/7/log' };
+  for (const [who, hash] of Object.entries(want)) {
+    const page = await open(who);
+    try {
+      assert.equal(await page.eval('location.hash'), hash, `${who} lands on ${hash}`);
+      assert.equal(await page.eval(`document.querySelector('.rail .nav.active')?.getAttribute('href')`), hash.startsWith('#/dept') ? `#/dept/${hash.split('/')[2]}` : hash, `${who}: the rail marks the page`);
+      assert.deepEqual(clean(page), [], `${who}: no console errors`);
+    } finally { await page.close(); }
+  }
+  // the CEO: first department while the Overview is not allowed, the Overview once it is
+  let page = await open('ceo');
+  try { assert.equal(await page.eval('location.hash'), `#/dept/${firstDept}/projects`, 'ceo, Overview off'); } finally { await page.close(); }
+  assert.equal((await admin.req('PATCH', '/api/settings', { ceo_overview: '1' })).status, 200);
+  page = await open('ceo');
+  try { assert.equal(await page.eval('location.hash'), '#/overview', 'ceo, Overview on'); } finally { await page.close(); }
+  assert.equal((await admin.req('PATCH', '/api/settings', { ceo_overview: '0' })).status, 200);
+
+  // Accounting opens on its Journal sub-tab; Marketing on Content
+  page = await open('acc');
+  try {
+    await page.waitFor(`!!document.querySelector('.acc-nav .tab.active')`);
+    assert.equal(await page.eval(`document.querySelector('.acc-nav .tab.active').dataset.sub`), 'journal');
+    assert.equal(await page.eval(`document.querySelector('.tabs .tab.active')?.getAttribute('href')`), '#/dept/6/accounting');
+  } finally { await page.close(); }
+  page = await open('mkt');
+  try { await page.waitFor(`document.querySelector('.tabs .tab.active')?.getAttribute('href') === '#/dept/4/marketing'`); } finally { await page.close(); }
+
+  // Reception has no project to open: no project link anywhere on its landing page, rail and header included
+  page = await open('rec');
+  try {
+    await page.settle();
+    assert.equal(await page.eval(`document.querySelectorAll('#app a[href*="/project/"], #app a[href*="/mkt/"], #app [data-to*="/project/"]').length`), 0, 'rec: no project link');
+    assert.equal(await page.eval(`!!document.querySelector('[data-act=new-project]')`), false);
+  } finally { await page.close(); }
+
+  // Marketing following a link to a Design project ends on the Marketing project page
+  page = await open('mkt');
+  try {
+    await page.eval(`location.hash = '#/project/${DESIGN_P}'`);
+    await page.waitFor(`location.hash === '#/mkt/${DESIGN_P}'`);
+    await page.waitFor(`!!document.querySelector('#app h1') && !document.querySelector('#drawer-root').firstChild`);
+    assert.deepEqual(clean(page, [OTHER_DEPT_PROJECT]), []);
+  } finally { await page.close(); }
+});
+
+test('a department added later opens on its first tool, and its projects open on Levels', { timeout: 120000 }, async () => {
+  const dep = (await admin.req('POST', '/api/departments', { name: 'Shell Lab' })).json.id; assert.ok(dep);
+  assert.equal((await admin.req('PATCH', `/api/departments/${dep}`, { modules: ['levels', 'projects', 'tasks'] })).status, 200);
+  const lead = await newUser(demo, admin, { role: 'lead', department_id: dep, email: 'shell.lab@dentflow.local' });
+  const pid = (await admin.req('POST', '/api/projects', { name: 'Shell Lab project', department_id: dep })).json.id; assert.ok(pid);
+  assert.equal((await admin.req('POST', `/api/projects/${pid}/levels`, { name: 'Stage one' })).status, 200);
+  const page = await edge.newPage({ width: 1440, height: 900 });
+  try {
+    await page.block(FONTS); await page.goto(demo.base + '/');
+    await page.waitFor(`!!document.querySelector('form[data-form=login]')`);
+    await page.type('form[data-form=login] [name=email]', lead.email); await page.type('form[data-form=login] [name=password]', USER_PW);
+    await page.click('form[data-form=login] [type=submit]');
+    await page.waitFor(`!!document.querySelector('#app .shell')`);
+    assert.equal(await page.eval('location.hash'), `#/dept/${dep}/projects`);
+    await page.click('#app .card[data-to^="#/project/"]');
+    await page.waitFor(`!!document.querySelector('#drawer-root .drawer .tab.active')`);
+    assert.equal(await page.eval(`document.querySelector('#drawer-root .tab.active').getAttribute('href')`), `#/project/${pid}/levels`, 'opens on Levels');
+    assert.equal(await page.eval(`document.querySelector('#drawer-root .tab.active').textContent.replace(/\\d+$/, '').trim()`), 'Levels');
+    // a department without the Levels tool: Overview
+    const mod = await page.eval(`import('/js/core.js').then((m) => [m.projectDefaultTab(${dep}), m.projectDefaultTab(1), m.LANDING_ORDER.slice(0, 3), m.firstTool(${dep}), m.firstTool(6), m.firstTool(4), m.firstTool(7)])`);
+    assert.deepEqual(mod, ['levels', 'overview', ['accounting', 'marketing', 'projects'], 'projects', 'accounting', 'marketing', 'log']);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('a project opens on Levels for Site and Installation (any width), Overview for Design and the coordinator', { timeout: 180000 }, async () => {
+  for (const [who, size] of [['smem', { width: 1440, height: 900 }], ['smem', { width: 390, height: 844, mobile: true }], ['ilead', { width: 1440, height: 900 }], ['ilead', { width: 390, height: 844, mobile: true }]]) {
+    const pid = who === 'smem' ? SITE_P : 4;
+    const page = await open(who, size);
+    try {
+      await page.eval(`location.hash = '#/project/${pid}'`);
+      await page.waitFor(`!!document.querySelector('#drawer-root .tab.active')`);
+      const active = await page.eval(`document.querySelector('#drawer-root .tab.active').getAttribute('href')`);
+      assert.equal(active, `#/project/${pid}/levels`, `${who} at ${size.width}`);
+      assert.deepEqual(clean(page), [], `${who} at ${size.width}: no console errors`);
+    } finally { await page.close(); }
+  }
+  for (const [who, pid] of [['dlead', DESIGN_P], ['admin', SITE_P]]) {
+    const page = await open(who);
+    try {
+      await page.eval(`location.hash = '#/project/${pid}'`);
+      await page.waitFor(`!!document.querySelector('#drawer-root .tab.active')`);
+      assert.equal(await page.eval(`document.querySelector('#drawer-root .tab.active').getAttribute('href')`), `#/project/${pid}/overview`, who);
+      // an address that names a tab is honoured, whoever opens it
+      await page.eval(`location.hash = '#/project/${pid}/papers'`);
+      await page.waitFor(`document.querySelector('#drawer-root .tab.active')?.getAttribute('href') === '#/project/${pid}/papers'`);
+    } finally { await page.close(); }
+  }
+});
+
+test('badges: only open problems, in red, never a project count', { timeout: 120000 }, async () => {
+  assert.equal((await admin.req('POST', '/api/escalations', { project_id: SITE_P, title: 'Shell badge problem', urgency: 3 })).status, 200);
+  const me = (await admin.req('GET', '/api/me')).json;
+  const page = await open('admin');
+  try {
+    await page.waitFor(`document.querySelectorAll('.rail .nav[href^="#/dept/"]').length === ${me.departments.length}`);
+    const rail = await page.eval(`[...document.querySelectorAll('.rail .nav[href^="#/dept/"]')].map((a) => { const c = a.querySelector('.count'); return { id: Number(a.getAttribute('href').split('/')[2]), count: c ? c.textContent.trim() : null, cls: c ? c.className : '', title: c ? c.title : '' }; })`);
+    let withBadge = 0;
+    for (const d of me.departments) {
+      const row = rail.find((r) => r.id === d.id);
+      if (!d.open_issues) { assert.equal(row.count, null, `${d.name}: no badge without open problems`); continue; }
+      withBadge++;
+      assert.ok(row.count !== null, `${d.name}: badge`);
+      assert.ok(/\balert\b/.test(row.cls), `${d.name}: red`);
+      assert.ok(row.title.includes('open problems'), `${d.name}: title "${row.title}"`);
+      assert.ok(row.count.startsWith(String(d.open_issues)), `${d.name}: shows ${d.open_issues}`);
+      assert.equal(row.count.replace(/\s*open problems$/, ''), String(d.open_issues));
+    }
+    assert.ok(withBadge >= 1, 'at least the Site department has an open problem');
+    assert.ok(me.departments.some((d) => d.projects > 0 && !d.open_issues), 'a department with projects and no problem has no badge (checked above)');
+    // the Overview carries the project counts instead
+    await page.eval(`location.hash = '#/overview'`);
+    await page.waitFor(`document.querySelectorAll('.dept-chip').length === ${me.departments.length}`);
+    const chips = await page.eval(`[...document.querySelectorAll('.dept-chip .l')].map((l) => l.textContent)`);
+    assert.ok(me.departments.every((d) => chips.some((c) => c.includes(`${d.projects} ${d.projects === 1 ? 'project' : 'projects'}`))));
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('"Your access was updated" is for real access changes only', { timeout: 120000 }, async () => {
+  // a new person: first sign-in with the temporary password, then their own password
+  const made = await admin.req('POST', '/api/users', { name: 'Shell Newcomer', email: 'shell.new@dentflow.local', role: 'member', department_id: 1, password: 'TempUser!2026a' });
+  assert.equal(made.status, 200);
+  let page = await edge.newPage({ width: 1440, height: 900 });
+  try {
+    await page.block(FONTS); await page.goto(demo.base + '/'); await spyToasts(page);
+    await page.waitFor(`!!document.querySelector('form[data-form=login]')`);
+    await page.type('form[data-form=login] [name=email]', 'shell.new@dentflow.local'); await page.type('form[data-form=login] [name=password]', 'TempUser!2026a');
+    await page.click('form[data-form=login] [type=submit]');
+    await page.waitFor(`!!document.querySelector('form[data-form=set-password]')`);
+    await syncMe(page);
+    await page.type('form[data-form=set-password] [name=next]', USER_PW); await page.type('form[data-form=set-password] [name=again]', USER_PW);
+    await page.click('form[data-form=set-password] [type=submit]');
+    await page.waitFor(`!!document.querySelector('#app .shell')`);
+    await page.settle(); await syncMe(page); await syncMe(page); await page.settle();
+    const seen = await toasts(page);
+    assert.ok(seen.includes('Password saved'), 'the spy works: ' + JSON.stringify(seen));
+    assert.ok(!seen.some((t) => t.includes('access was updated')), 'not on first sign-in or after choosing a password: ' + JSON.stringify(seen));
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+
+  // a change of name, phone or counts is not an access change
+  const meSigOk = await (async () => { page = await open('dmem'); try {
+    return await page.eval(`import('/js/core.js').then((m) => { const base = { user: { role: 'member', department_id: 1, sees_overview: false, active: 1, name: 'A', phone: '', unread: 1 }, departments: [{ id: 1, modules: ['projects', 'team'], open_issues: 0, projects: 3 }] };
+      const other = { user: { ...base.user, name: 'B', phone: '1', active: 0 }, departments: [{ id: 1, modules: ['projects', 'team'], open_issues: 4, projects: 9 }] };
+      const tool = { ...base, departments: [{ id: 1, modules: ['projects'] }] }, role = { ...base, user: { ...base.user, role: 'lead' } }, ov = { ...base, user: { ...base.user, sees_overview: true } }, dep = { ...base, user: { ...base.user, department_id: 2 } };
+      return [m.meSig(base) === m.meSig(other), m.meSig(base) !== m.meSig(tool), m.meSig(base) !== m.meSig(role), m.meSig(base) !== m.meSig(ov), m.meSig(base) !== m.meSig(dep)]; })`);
+  } finally { await page.close(); } })();
+  assert.deepEqual(meSigOk, [true, true, true, true, true]);
+
+  // switching off a tool of dmem's department shows the message once
+  const mods = (await admin.req('GET', '/api/me')).json.all_departments.find((d) => d.id === 1).modules;
+  page = await open('dmem');
+  try {
+    await spyToasts(page); await syncMe(page); await page.settle();
+    assert.deepEqual((await toasts(page)).filter((t) => t === ACCESS), [], 'nothing changed yet, nothing said');
+    assert.equal((await admin.req('PATCH', '/api/departments/1', { modules: mods.filter((m) => m !== 'papers') })).status, 200);
+    await syncMe(page); await page.settle(); await syncMe(page); await page.settle();
+    assert.deepEqual((await toasts(page)).filter((t) => t === ACCESS), [ACCESS], 'said once');
+    assert.equal(await page.eval(`!!document.querySelector('.tabs .tab[href="#/dept/1/papers"]')`), false, 'the tab is gone');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); await admin.req('PATCH', '/api/departments/1', { modules: mods }); }
+});
+
+test('no dead ends: a request about another department\'s project names it in plain text; a notification to it has no address', { timeout: 120000 }, async () => {
+  const dmemId = (await (await as(demo, 'dmem')).req('GET', '/api/me')).json.user.id;
+  assert.equal((await admin.req('POST', '/api/requests', { from_department_id: 2, to_department_id: 1, project_id: SITE_P, title: 'Shell: from Site about Site project' })).status, 200);
+  assert.equal((await admin.req('POST', '/api/requests', { from_department_id: 2, to_department_id: 1, project_id: DESIGN_P, title: 'Shell: from Site about Design project' })).status, 200);
+  const siteName = (await admin.req('GET', `/api/projects/${SITE_P}`)).json.project.name;
+  const designName = (await admin.req('GET', `/api/projects/${DESIGN_P}`)).json.project.name;
+  withDb(demo.dataDir, (db) => {
+    const st = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,created_at) VALUES (?,?,?,?,?,?,?)`);
+    st.run(dmemId, 'test', 'SHELL OTHER DEPT', '', `#/project/${SITE_P}`, 0, new Date(Date.now() + 2000).toISOString());
+    st.run(dmemId, 'test', 'SHELL OWN DEPT', '', `#/project/${DESIGN_P}`, 0, new Date(Date.now() + 1000).toISOString());
+  });
+  const page = await open('dmem');
+  try {
+    await page.eval(`location.hash = '#/dept/1/requests'`);
+    await page.waitFor(`[...document.querySelectorAll('#app .item .ttl')].some((t) => t.textContent.startsWith('Shell: from Site about'))`);
+    const rows = await page.eval(`[...document.querySelectorAll('#app .item')].filter((r) => r.querySelector('.ttl')?.textContent.startsWith('Shell: from Site about')).map((r) => ({ title: r.querySelector('.ttl').textContent, text: r.textContent, links: r.querySelectorAll('a, [data-to]').length }))`);
+    const other = rows.find((r) => r.title.endsWith('Site project')), own = rows.find((r) => r.title.endsWith('Design project'));
+    assert.ok(other.text.includes(siteName), 'the name is still shown');
+    assert.equal(other.links, 0, 'but there is no a and no data-to on that row');
+    assert.equal(own.links, 1, 'a project of the person\'s own department stays a link');
+    assert.ok(own.text.includes(designName));
+
+    // the notification panel: the other department's item has no href, is still reachable by keyboard, and says why when used
+    await page.click('.bell');
+    await page.waitFor(`document.querySelectorAll('#notif-panel .notif').length > 0`);
+    const items = await page.eval(`[...document.querySelectorAll('#notif-panel .notif')].map((n) => ({ t: n.querySelector('.t').textContent, href: n.getAttribute('href'), role: n.getAttribute('role'), tab: n.getAttribute('tabindex'), open: n.dataset.open }))`);
+    const bad = items.find((i) => i.t === 'SHELL OTHER DEPT'), good = items.find((i) => i.t === 'SHELL OWN DEPT');
+    assert.deepEqual(bad, { t: 'SHELL OTHER DEPT', href: null, role: 'link', tab: '0', open: '0' });
+    assert.equal(good.href, `#/project/${DESIGN_P}`);
+    assert.equal(good.open, '1');
+    await page.eval(`document.querySelector('#notif-panel .notif[data-open="0"]').focus()`);
+    await page.press('Enter');
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.includes('This project belongs to another department'))`);
+    assert.equal(await page.eval('location.hash'), '#/dept/1/requests', 'stays where it is');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('Delete is set apart from View and Download', { timeout: 120000 }, async () => {
+  const lead = await as(demo, 'dlead');
+  assert.equal((await lead.upload('/api/upload?kind=paper&title=Shell%20paper&department=1', 'shell.pdf', PDF)).status, 200);
+  const page = await open('dlead');
+  try {
+    await page.eval(`location.hash = '#/dept/1/papers'`);
+    await page.waitFor(`!!document.querySelector('[data-act=file-del]')`);
+    const r = await page.eval(`(() => { const del = document.querySelector('[data-act=file-del]'), row = del.closest('.file-row'), d = del.getBoundingClientRect(); let gap = Infinity;
+      for (const b of row.querySelectorAll('.btn, button, a')) { if (b === del) continue; const r = b.getBoundingClientRect(); if (!r.width) continue; gap = Math.min(gap, r.right <= d.left ? d.left - r.right : d.right <= r.left ? r.left - d.right : 0); }
+      return { gap, danger: del.classList.contains('danger'), others: row.querySelectorAll('.btn').length }; })()`);
+    assert.ok(r.others >= 3, 'View, Download and Delete are all on the row');
+    assert.ok(r.gap >= 24, `gap ${r.gap}px`);
+    assert.ok(r.danger);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('1280 px: Overview tiles and rail names are never cut off', { timeout: 120000 }, async () => {
+  const long = 'Installation Engineers and Commissioning';
+  const dep = (await admin.req('POST', '/api/departments', { name: long })).json.id; assert.ok(dep);
+  assert.equal((await admin.req('POST', '/api/escalations', { department_id: dep, title: 'Shell 1280 problem', urgency: 2 })).status, 200);
+  const page = await open('admin', { width: 1280, height: 800 });
+  try {
+    await page.waitFor(`document.querySelectorAll('.rail .nav .grow').length > 5`);
+    const cut = (sel) => page.eval(`[...document.querySelectorAll(${JSON.stringify(sel)})].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent.trim())`);
+    assert.deepEqual(await cut('.rail .nav .grow'), [], 'rail');
+    await page.eval(`location.hash = '#/overview'`);
+    await page.waitFor(`document.querySelectorAll('.dept-chip .name').length > 5`);
+    assert.deepEqual(await cut('.dept-chip .name'), [], 'Overview tiles');
+    assert.deepEqual(await cut('.dept-chip .l'), [], 'tile captions');
+    assert.ok(await page.eval(`document.documentElement.scrollWidth <= innerWidth`), 'no sideways scroll');
+    assert.ok(await page.eval(`[...document.querySelectorAll('.rail .nav .label')].some((l) => l.textContent.includes(${JSON.stringify(long)}))`), 'the long name is shown in full');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('Team tab: work email (click to write) and phone', { timeout: 120000 }, async () => {
+  const dmem = await as(demo, 'dmem');
+  assert.equal((await dmem.req('PATCH', '/api/me', { phone: '+20 100 000 0000' })).status, 200);
+  const page = await open('dlead');
+  try {
+    await page.eval(`location.hash = '#/dept/1/team'`);
+    await page.waitFor(`!!document.querySelector('a[href="mailto:designer@dentflow.local"]')`);
+    assert.equal(await page.eval(`document.querySelector('a[href="mailto:designer@dentflow.local"]').textContent`), 'designer@dentflow.local');
+    const row = await page.eval(`(() => { const r = document.querySelector('a[href="mailto:designer@dentflow.local"]').closest('.item'); return { text: r.textContent.replace(/\\s+/g, ' '), tel: r.querySelector('a[href^="tel:"]')?.getAttribute('href') }; })()`);
+    assert.ok(row.text.includes('+20 100 000 0000'), row.text);
+    assert.equal(row.tel, 'tel:+201000000000');
+    // someone with no number shows an email and no phone
+    assert.equal(await page.eval(`[...document.querySelectorAll('#app .team-row')].filter((r) => !r.querySelector('a[href^="tel:"]')).every((r) => r.querySelector('a[href^="mailto:"]'))`), true);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+  // My account: the person enters their own number
+  const own = await open('dmem');
+  try {
+    await own.click('[data-act=my-account]');
+    await own.waitFor(`!!document.querySelector('form[data-form=my-phone] [name=phone]')`);
+    assert.equal(await own.eval(`document.querySelector('form[data-form=my-phone] [name=phone]').value`), '+20 100 000 0000');
+    await own.type('form[data-form=my-phone] [name=phone]', '+20 122 333 4444');
+    await own.click('form[data-form=my-phone] [type=submit]');
+    await own.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent === 'Phone saved')`);
+    assert.equal((await dmem.req('GET', '/api/me')).json.user.phone, '+20 122 333 4444');
+    assert.deepEqual(clean(own), []);
+  } finally { await own.close(); }
+  // Setup > People: the coordinator can set it too
+  const adm = await open('admin');
+  try {
+    await adm.eval(`location.hash = '#/setup/people'`);
+    await adm.waitFor(`!!document.querySelector('[data-act=edit-user]')`);
+    await adm.click('[data-act=edit-user]');
+    await adm.waitFor(`!!document.querySelector('form[data-form=edit-user] [name=phone]')`);
+    assert.equal(await adm.eval(`document.querySelector('form[data-form=edit-user] [name=phone]').type`), 'tel');
+    assert.deepEqual(clean(adm), []);
+  } finally { await adm.close(); }
+});
+
+test('"New updates" note when the server runs another version', { timeout: 120000 }, async () => {
+  const page = await open('dmem');
+  try {
+    await page.eval(`(() => { const f = window.fetch; window.fetch = async (u, o) => { const r = await f.call(window, u, o); if (String(u).endsWith('/api/me') && (!o || !o.method || o.method === 'GET')) { const d = await r.clone().json(); d.version = '1.2.1'; return new Response(JSON.stringify(d), { status: 200, headers: { 'content-type': 'application/json' } }); } return r; }; window.__marker = 1; })()`);
+    assert.equal(await page.eval(`!!document.querySelector('#refresh-note')`), false);
+    await syncMe(page);
+    await page.waitFor(`!!document.querySelector('#refresh-note')`);
+    const note = await page.eval(`(() => { const n = document.querySelector('#refresh-note'); return { text: n.querySelector('span').textContent, btn: n.querySelector('[data-act=apply-refresh]').textContent }; })()`);
+    assert.deepEqual(note, { text: 'New updates', btn: 'Refresh' });
+    // moving about does not remove it, and a second look does not stack a second note
+    await page.eval(`location.hash = '#/dept/1/requests'`); await page.settle(); await syncMe(page);
+    assert.equal(await page.eval(`document.querySelectorAll('#refresh-note').length`), 1);
+    // Refresh reloads the whole page (the new files are fetched), so the page's own state is gone
+    await page.click('[data-act=apply-refresh]');
+    await page.waitFor(`window.__marker === undefined && !!document.querySelector('#app .shell')`, 15000);
+    assert.equal(await page.eval(`!!document.querySelector('#refresh-note')`), false, 'the reloaded page runs the matching version');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+  // the matching version says nothing
+  const same = await open('dmem');
+  try { await spyToasts(same); await syncMe(same); await same.settle(); assert.equal(await same.eval(`!!document.querySelector('#refresh-note')`), false); } finally { await same.close(); }
+});
+
+test('modal forms mark the empty required field and move the cursor to it (Task 21 carry)', { timeout: 120000 }, async () => {
+  const page = await open('admin');
+  try {
+    await page.eval(`location.hash = '#/dept/1/projects'`);
+    await page.waitFor(`!!document.querySelector('[data-act=new-project]')`);
+    await page.click('[data-act=new-project]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=add-project] [name=name]')`);
+    await page.type('#modal-root [name=name]', '   '); // spaces pass the browser's own check, the server refuses them
+    await page.click('#modal-root form [type=submit]');
+    await page.waitFor(`document.querySelector('#modal-root .form-error')?.textContent.trim() !== ''`);
+    assert.equal(await page.eval(`document.querySelector('#modal-root [name=name]').getAttribute('aria-invalid')`), 'true');
+    assert.equal(await page.eval(`document.activeElement === document.querySelector('#modal-root [name=name]')`), true, 'the cursor is on it');
+    await page.type('#modal-root [name=name]', 'Shell carry project');
+    assert.equal(await page.eval(`document.querySelector('#modal-root [name=name]').getAttribute('aria-invalid')`), 'false', 'typing clears the mark');
+    // the sign-in page still behaves as before
+    await page.eval(`document.querySelector('[data-act=modal-close]').click()`);
+    assert.deepEqual(clean(page, [REFUSED_PROJECT]), []);
+  } finally { await page.close(); }
+  const out = await edge.newPage({ width: 1440, height: 900 });
+  try {
+    await out.block(FONTS); await out.goto(demo.base + '/');
+    await out.waitFor(`!!document.querySelector('form[data-form=login]')`);
+    await out.type('form[data-form=login] [name=email]', 'nobody@dentflow.local'); await out.type('form[data-form=login] [name=password]', 'wrong-password');
+    await out.click('form[data-form=login] [type=submit]');
+    await out.waitFor(`document.querySelector('form[data-form=login] .form-error')?.textContent.trim() !== ''`);
+    assert.equal(await out.eval(`document.activeElement === document.querySelector('form[data-form=login] [name=password]')`), true, 'back on the password after a refused sign-in');
+  } finally { await out.close(); }
+});
+
+test('double click sends one request (Review Focus 4)', { timeout: 180000 }, async () => {
+  // Mark all read: two clicks 30 ms apart, with the answer held back so the second one lands while the first is in flight
+  const dmem = await as(demo, 'dmem'); const dmemId = (await dmem.req('GET', '/api/me')).json.user.id;
+  withDb(demo.dataDir, (db) => { const st = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,created_at) VALUES (?,?,?,?,?,0,?)`); for (let i = 0; i < 3; i++) st.run(dmemId, 'test', `Shell unread ${i}`, '', '#/', new Date(Date.now() + i).toISOString()); });
+  let page = await open('dmem');
+  try {
+    await slowFetch(page, '/\\/api\\/notifications\\/read/');
+    await page.click('.bell');
+    await page.waitFor(`document.querySelectorAll('#notif-panel .notif').length > 0 && !document.querySelector('[data-act=notif-read-all]').disabled`);
+    await twoClicks(page, '[data-act=notif-read-all]');
+    await page.waitFor(`window.__calls.length >= 1`); await new Promise((r) => setTimeout(r, 800)); await page.settle();
+    assert.deepEqual(await page.eval('window.__calls'), ['POST /api/notifications/read'], 'exactly one POST /api/notifications/read');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+
+  // Accept: the generic guard in the data-act dispatcher (the handler itself has none)
+  const made = await admin.req('POST', '/api/requests', { from_department_id: 2, to_department_id: 1, title: 'Shell double-click request' });
+  assert.equal(made.status, 200);
+  page = await open('dlead');
+  try {
+    await page.eval(`location.hash = '#/dept/1/requests'`);
+    await page.waitFor(`!!document.querySelector('[data-act=req-status][data-id="${made.json.id}"][data-status=accepted]')`);
+    await slowFetch(page, '/\\/api\\/requests\\//');
+    await twoClicks(page, `[data-act=req-status][data-id="${made.json.id}"][data-status=accepted]`);
+    assert.equal(await page.eval(`document.querySelector('[data-act=req-status][data-id="${made.json.id}"][data-status=accepted]').getAttribute('aria-busy')`), 'true', 'busy while it works');
+    await page.waitFor(`window.__calls.length >= 1`); await new Promise((r) => setTimeout(r, 800)); await page.settle();
+    assert.deepEqual(await page.eval('window.__calls'), [`PATCH /api/requests/${made.json.id}`], 'exactly one PATCH');
+    assert.equal(await page.eval(`[...document.querySelectorAll('#toast-root .toast.err')].length`), 0, 'no "already accepted" error from a second request');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+  const row = (await admin.req('GET', '/api/departments/1/workspace')).json.requests.find((r) => r.id === made.json.id);
+  assert.equal(row.status, 'accepted');
+
+  // the guard clears when the work is done: a later click on a fresh button works again
+  page = await open('dlead');
+  try {
+    const r = await page.eval(`import('/js/core.js').then(async (m) => { let n = 0; m.ACT['shell-probe'] = async () => { n++; await new Promise((r) => setTimeout(r, 50)); }; const b = document.createElement('button'); b.dataset.act = 'shell-probe'; document.body.append(b);
+      await Promise.all([m.runAct('shell-probe', b, {}), m.runAct('shell-probe', b, {})]); const first = [n, b.dataset.busy, b.hasAttribute('aria-busy')]; await m.runAct('shell-probe', b, {}); delete m.ACT['shell-probe']; b.remove(); return [first, n]; })`);
+    assert.deepEqual(r, [[1, null, false], 2]);
+  } finally { await page.close(); }
+});

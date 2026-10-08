@@ -1,13 +1,13 @@
 /* DentFlow requests and problems: their rows, and accept, done, decline, report, escalate, resolve and reopen. */
 import { S, ACT, FORM, api, $, $$, modal, toast, reload, after, isOversight } from './core.js';
-import { esc, ago, urgencyMeter, URGENCY, STATUS, ROLE } from './format.js';
+import { esc, ago, urgencyMeter, URGENCY, STATUS, ROLE, projectLink } from './format.js';
 
 export function reqRow(r) {
   const canHandle = isOversight() || (S.me.role === 'lead' && S.me.department_id === r.to_department_id) || S.me.id === r.tagged_user_id;
   const active = r.status === 'open' || r.status === 'accepted';
   return `<div class="item"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(r.urgency)}<span class="ttl" dir="auto">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
-    <div class="muted small"><bdi>${esc(r.from_name)}</bdi> asked <bdi>${esc(r.to_name)}</bdi>${r.tagged_name ? ` (<bdi>${esc(r.tagged_name)}</bdi>)` : ''}${r.project_name ? ` · <a href="#/project/${r.project_id}/requests" dir="auto">${esc(r.project_name)}</a>` : ''} · <bdi>${esc(r.created_by_name)}</bdi>, ${ago(r.created_at)}</div>
+    <div class="muted small"><bdi>${esc(r.from_name)}</bdi> asked <bdi>${esc(r.to_name)}</bdi>${r.tagged_name ? ` (<bdi>${esc(r.tagged_name)}</bdi>)` : ''}${r.project_name ? ` · ${projectLink(r.project_name, r.project_id, 'requests', r.project_visible)}` : ''} · <bdi>${esc(r.created_by_name)}</bdi>, ${ago(r.created_at)}</div>
     ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">Response: ${esc(r.response)}</div>` : ''}</div>
     ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="done">Mark done</button><button class="btn sm quiet danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
   </div></div>`;
@@ -16,7 +16,7 @@ export function escRow(e, showDept) {
   const can = isOversight() || (S.me.role === 'lead' && (S.me.department_id === e.department_id || S.me.department_id === e.escalated_to_department_id)) || S.me.id === e.created_by;
   return `<div class="item"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl" dir="auto">${esc(e.title)}</span><span class="status ${e.status}">${STATUS[e.status]}</span></div>
-    <div class="muted small">${showDept && e.department_name ? '<bdi>' + esc(e.department_name) + '</bdi> · ' : ''}${e.project_name ? `<a href="#/project/${e.project_id}/problems" dir="auto">${esc(e.project_name)}</a> · ` : ''}${e.escalated_to_name ? `escalated to <bdi>${esc(e.escalated_to_name)}</bdi> · ` : ''}<bdi>${esc(e.created_by_name)}</bdi>, ${ago(e.created_at)}</div>
+    <div class="muted small">${showDept && e.department_name ? '<bdi>' + esc(e.department_name) + '</bdi> · ' : ''}${e.project_name ? `${projectLink(e.project_name, e.project_id, 'problems', e.project_visible)} · ` : ''}${e.escalated_to_name ? `escalated to <bdi>${esc(e.escalated_to_name)}</bdi> · ` : ''}<bdi>${esc(e.created_by_name)}</bdi>, ${ago(e.created_at)}</div>
     ${e.details ? `<div class="small text-main mt-8" dir="auto">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted mt-4" dir="auto">Resolution: ${esc(e.resolution)}</div>` : ''}</div>
     ${can ? `<div class="row">${e.status === 'open' ? `<button class="btn sm" data-act="esc-resolve" data-id="${e.id}">Resolve</button>` : `<button class="btn sm quiet" data-act="esc-reopen" data-id="${e.id}">Reopen</button>`}</div>` : ''}
   </div></div>`;

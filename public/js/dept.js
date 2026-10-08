@@ -1,12 +1,12 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Documents, Team, and Calls & visits. */
-import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, modsOf, TAB_ORDER, MODULE_INFO } from './core.js';
-import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, ROLE, icon } from './format.js';
+import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, TAB_ORDER, MODULE_INFO } from './core.js';
+import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, ROLE, icon, projectLink } from './format.js';
 import { reqRow, escRow, projectOptions } from './requests.js';
 import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
 import { dropzone, withFile } from './upload.js';
 
-export const goAttrs = (to, label) => `data-act="go" data-to="${esc(to)}" tabindex="0" role="link" aria-label="${esc(label)}"`; // clickable cards/rows: focusable, Enter/Space open them
+export const goAttrs =(to, label) => `data-act="go" data-to="${esc(to)}" tabindex="0" role="link" aria-label="${esc(label)}"`; // clickable cards/rows: focusable, Enter/Space open them
 export const deptOptions = (selected, includeAll) => (includeAll ? `<option value="all" ${selected === 'all' ? 'selected' : ''}>All departments</option>` : '') + S.allDepts.map((d) => `<option value="${d.id}" ${String(selected) === String(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`).join('');
 // the verified counts of a project card/row (projectRows)
 const rowProgress = (p) => progressLine({ templates: p.tpl_total, verifiedTemplates: p.tpl_verified, waiting: p.added, extraVerified: p.extra_verified, verifiedSubmissions: p.done });
@@ -32,7 +32,7 @@ export function projFilter() { const inp = $('#app [data-filter=projects]'); if 
 export function fileRow(f, o = {}) {
   const canDelete = isOversight() || f.uploaded_by === S.me.id;
   return `<div class="item file-row"><div class="icon">${ext(f.original_name)}</div><div class="grow"><div class="ellipsis" dir="auto">${esc(f.title || f.original_name)}</div>
-    <div class="muted small ellipsis"><bdi>${esc(f.original_name)}</bdi> · ${fmtSize(f.size)} · <bdi>${esc(f.uploaded_by_name)}</bdi>, ${ago(f.created_at)}${o.project && f.project_name ? ` · <a href="#/project/${f.project_id}/papers" dir="auto">${esc(f.project_name)}</a>` : ''}${o.scope ? ` · ${f.department_id ? `<bdi>${esc(f.department_name)}</bdi>` : 'All departments'}` : ''}</div></div>
+    <div class="muted small ellipsis"><bdi>${esc(f.original_name)}</bdi> · ${fmtSize(f.size)} · <bdi>${esc(f.uploaded_by_name)}</bdi>, ${ago(f.created_at)}${o.project && f.project_name ? ` · ${projectLink(f.project_name, f.project_id, 'papers', f.project_visible)}` : ''}${o.scope ? ` · ${f.department_id ? `<bdi>${esc(f.department_name)}</bdi>` : 'All departments'}` : ''}</div></div>
     <div class="row"><a class="btn sm" href="/api/files/${f.id}/view" target="_blank" rel="noopener">View</a><a class="btn sm" href="/api/files/${f.id}/download">Download</a>${canDelete ? `<button class="btn sm quiet danger" data-act="file-del" data-id="${f.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div>`;
 }
 const LOG_KIND = { call_in: 'Incoming call', call_out: 'Outgoing call', visit: 'Visit', paper: 'Paper received', other: 'Other' };
@@ -40,6 +40,10 @@ const logRow = (l) => `<div class="item"><div class="row between wrap"><div clas
   <div class="muted small">${l.contact ? esc(l.contact) : ''}${l.phone ? ' · ' + esc(l.phone) : ''}${l.contact || l.phone ? ' · ' : ''}${esc(l.created_by_name)}, ${ago(l.created_at)}</div>${l.notes ? `<div class="small text-main mt-8" dir="auto">${esc(l.notes)}</div>` : ''}</div>
   ${isOversight() || l.created_by === S.me.id ? `<button class="btn sm quiet danger" data-act="del-log" data-id="${l.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div>`;
 
+// Team tab: the person, their role, their work email (click to write) and their phone, when entered (click to call on a phone)
+const telHref = (p) => { const n = String(p || '').replace(/[^\d+]/g, ''); return /\d/.test(n) ? n : ''; };
+const teamRow = (m) => `<div class="item team-row"><span class="who grow" dir="auto">${esc(m.name)}</span><span class="muted small role">${ROLE[m.role]}</span>
+  <span class="contact">${m.email ? `<a href="mailto:${esc(m.email)}" dir="ltr">${esc(m.email)}</a>` : ''}${m.phone ? (telHref(m.phone) ? `<a href="tel:${esc(telHref(m.phone))}" dir="ltr">${esc(m.phone)}</a>` : `<span dir="ltr">${esc(m.phone)}</span>`) : ''}</span></div>`;
 async function viewDept(id, tab) {
   const d = await api.get(`/api/departments/${id}/workspace`); S.ws = d;
   const dep = d.department, leads = d.members.filter((m) => m.role === 'lead');
@@ -50,7 +54,7 @@ async function viewDept(id, tab) {
   const mods = dep.modules || [];
   const counts = { projects: d.projects.length, requests: openIn, problems: openProb, papers: d.papers.length, log: d.logs.length, documents: d.documents.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
   const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
-  if (!tabs.some((t) => t[0] === tab)) tab = tabs.length ? tabs[0][0] : 'team';
+  if (!tabs.some((t) => t[0] === tab)) tab = tabs.some((t) => t[0] === firstTool(dep.id)) ? firstTool(dep.id) : (tabs.length ? tabs[0][0] : 'team');
   let body = '';
   if (tab === 'projects') body = d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`;
   else if (tab === 'requests') body = `<div class="cols half">
@@ -63,7 +67,7 @@ async function viewDept(id, tab) {
   else if (tab === 'marketing') body = await marketingView(dep, S.mktSub || 'pipeline');
   else if (tab === 'shots') body = await shotsTabView(dep);
   else if (tab === 'log') body = `<div class="panel list">${d.logs.length ? d.logs.map(logRow).join('') : empty('Nothing logged yet', 'Log every client call, visit and paper received, so nothing is lost on a desk.')}</div>`;
-  else if (tab === 'team') body = `<div class="panel list">${d.members.map((m) => `<div class="item row"><span class="grow" dir="auto">${esc(m.name)}</span><span class="muted small">${ROLE[m.role]}</span></div>`).join('') || empty('No one in this department yet')}</div>`;
+  else if (tab === 'team') body = `<div class="panel list">${d.members.map(teamRow).join('') || empty('No one in this department yet')}</div>`;
   const has = (m) => mods.includes(m);
   const actions = `<div class="row">${canCreate && has('projects') ? `<button class="btn ${tab === 'projects' ? 'primary' : ''}" data-act="new-project" data-dept="${dep.id}">New project</button>` : ''}${tab === 'log' ? `<button class="btn primary" data-act="new-log" data-dept="${dep.id}">Log a call or visit</button>` : ''}${tab === 'accounting' ? `<button class="btn primary" data-act="new-entry">New journal entry</button>` : ''}${has('requests') ? `<button class="btn ${tab === 'requests' ? 'primary' : ''}" data-act="new-request" data-from="${dep.id}">New request</button>` : ''}${has('problems') ? `<button class="btn ${tab === 'problems' ? 'primary' : ''}" data-act="new-problem" data-dept="${dep.id}">Report a problem</button>` : ''}${tab === 'papers' ? `<button class="btn primary" data-act="upload-paper" data-dept="${dep.id}">Upload paper</button>` : ''}</div>`;
   return { after: projFilter,
@@ -81,7 +85,7 @@ async function viewDocuments() {
     html: `${upload}<div class="panel list">${d.documents.length ? d.documents.map((f) => fileRow(f, { scope: true })).join('') : empty('No documents shared yet')}</div>` };
 }
 
-VIEWS.dept = (a, b) => viewDept(Number(a), b || TAB_ORDER.find((m) => modsOf(a).includes(m)) || 'team');
+VIEWS.dept = (a, b) => viewDept(Number(a), b || firstTool(a)); // a department opens on its main tool (Accounting and Marketing first, then the standard order)
 VIEWS.documents = () => viewDocuments();
 
 Object.assign(ACT, {

@@ -9,8 +9,8 @@ export const brandHtml = () => { const w = S.branding.name.trim().split(/\s+/); 
 export const testStripHtml = () => (S.test ? '<div id="test-strip" role="note">TEST COPY</div>' : '');
 
 export function shellHtml(out, parts) {
-  const me = S.me; const nav = (to, label, active, dot, count, alert) =>
-    `<a class="nav ${active ? 'active' : ''}" href="${to}" ${active ? 'aria-current="page"' : ''}>${dot ? `<i class="dot" style="background:${esc(dot)}"></i>` : ''}<span class="grow ellipsis label" dir="auto">${label}</span>${count ? `<span class="count ${alert ? 'alert' : ''}">${count}</span>` : ''}</a>`;
+  const me = S.me; const nav = (to, label, active, dot, problems) =>
+    `<a class="nav ${active ? 'active' : ''}" href="${to}" ${active ? 'aria-current="page"' : ''}>${dot ? `<i class="dot" style="background:${esc(dot)}"></i>` : ''}<span class="grow label" dir="auto">${label}</span>${problems ? `<span class="count alert" title="${problems} open problems">${problems}<span class="sr-only"> open problems</span></span>` : ''}</a>`;
   let links = '';
   if (isOversight()) {
     if (seesOv()) {
@@ -21,7 +21,7 @@ export function shellHtml(out, parts) {
     links += nav('#/documents', 'Documents', parts[0] === 'documents');
     links += nav('#/finance', 'Finance', parts[0] === 'finance');
     links += nav('#/setup', 'Setup', parts[0] === 'setup');
-    links += `<div class="rail-group">Departments</div>` + S.depts.map((d) => nav(`#/dept/${d.id}`, esc(d.name), parts[0] === 'dept' && Number(parts[1]) === d.id, d.color, d.open_issues ? d.open_issues + ' open' : d.projects || '', !!d.open_issues)).join('');
+    links += `<div class="rail-group">Departments</div>` + S.depts.map((d) => nav(`#/dept/${d.id}`, esc(d.name), parts[0] === 'dept' && Number(parts[1]) === d.id, d.color, d.open_issues)).join(''); // the one number on a rail link is open problems (red); project counts live on the Overview
   } else {
     const d = S.depts[0] || deptOf(me.department_id);
     links += nav(`#/dept/${me.department_id}`, esc(d.name), parts[0] === 'dept', d.color);
@@ -330,7 +330,7 @@ HOOKS.afterRender = () => tabArrows(document);
 Object.assign(ACT, {
   'tabs-scroll': (el) => { const t = el.parentElement.querySelector(':scope > .tabs'); if (!t) return; const rtl = getComputedStyle(t).direction === 'rtl';
     t.scrollBy({ left: Math.max(120, t.clientWidth * 0.7) * Number(el.dataset.step) * (rtl ? -1 : 1), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); },
-  logout: async () => { await api.post('/api/logout'); S.me = null; location.hash = ''; render(); },
+  logout: async () => { await api.post('/api/logout'); S.me = null; S.meSig = null; location.hash = ''; render(); },
   'rail-open': () => { S.railOpen = true; $('.rail')?.classList.add('open'); $('.rail-back')?.classList.remove('hide'); $('.rail .nav.active, .rail .nav')?.focus(); },
   'rail-close': () => { S.railOpen = false; $('.rail')?.classList.remove('open'); $('.rail-back')?.classList.add('hide'); },
   // the sign-in page's Show/Hide button beside the password (through the delegated click, so no listener to remove later)
@@ -339,6 +339,6 @@ Object.assign(ACT, {
 });
 Object.assign(FORM, {
   login: async (f, d) => { if (!String(d.email || '').trim() || !d.password) throw new Error('Enter your email and password.');
-    await api.post('/api/login', d); location.hash = ''; setMe(await api.get('/api/me')); S.lastUnread = S.unread; render(); },
-  'set-password': async (f, d) => { if (d.next !== d.again) throw new Error('The two passwords do not match.'); await api.post('/api/me/password', { next: d.next }); S.me.must_change_password = 0; toast('Password saved'); render(); },
+    await api.post('/api/login', d); location.hash = ''; setMe(await api.get('/api/me')); S.lastUnread = S.unread; S.meSig = null; S.accSub = S.mktSub = null; render(); }, // S.meSig = null: the next /api/me is the new baseline, never an "access updated" message
+  'set-password': async (f, d) => { if (d.next !== d.again) throw new Error('The two passwords do not match.'); await api.post('/api/me/password', { next: d.next }); S.me.must_change_password = 0; S.meSig = null; toast('Password saved'); render(); },
 });

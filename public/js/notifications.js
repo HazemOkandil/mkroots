@@ -7,7 +7,9 @@ let filter = 'unread'; // 'unread' | 'all': what the open panel shows
 let busy = false;      // one write at a time: an impatient second click sends nothing
 
 const head = (extra = '') => `<div class="panel-head"><h3>Notifications</h3><div class="row gap-8">${extra}<button class="btn sm quiet" data-act="notif-close">Close</button></div></div>`;
-const item = (n) => `<a class="notif ${n.read ? '' : 'unread'}" href="${safeHref(n.link)}" data-act="notif-open" data-id="${Number(n.id)}" data-open="${n.can_open === false ? '0' : '1'}"><span class="t" dir="auto">${esc(n.title)}</span>${n.body ? `<span class="b" dir="auto">${esc(n.body)}</span>` : ''}<span class="ago">${ago(n.created_at)}</span></a>`;
+// A notification that points to a page this person cannot open has no address at all (nothing to middle-click or open in a new tab): it is a
+// focusable link-like row that marks itself read and says "This project belongs to another department" (spec 7.1, no dead ends).
+const item = (n) => `<a class="notif ${n.read ? '' : 'unread'}" ${n.can_open === false ? 'role="link" tabindex="0"' : `href="${safeHref(n.link)}"`} data-act="notif-open" data-id="${Number(n.id)}" data-open="${n.can_open === false ? '0' : '1'}"><span class="t" dir="auto">${esc(n.title)}</span>${n.body ? `<span class="b" dir="auto">${esc(n.body)}</span>` : ''}<span class="ago">${ago(n.created_at)}</span></a>`;
 
 function drawPanel(panel, d) {
   const tab = (f, label, count) => `<button type="button" class="tab ${filter === f ? 'active' : ''}" data-act="notif-filter" data-filter="${f}" aria-pressed="${filter === f}">${label}${count !== undefined ? `<span class="count">${count}</span>` : ''}</button>`;
@@ -47,7 +49,7 @@ function setBell(n) { const bell = $('.bell'); if (!bell) return; const b = bell
 async function openOne(el, ev) {
   ev.preventDefault();
   if (busy) return; busy = true;
-  const id = Number(el.dataset.id), canOpen = el.dataset.open === '1', link = el.getAttribute('href'), wasUnread = el.classList.contains('unread');
+  const id = Number(el.dataset.id), canOpen = el.dataset.open === '1', link = el.getAttribute('href') || '', wasUnread = el.classList.contains('unread');
   try {
     if (wasUnread) {
       try { await api.post('/api/notifications/read', { ids: [id] }); S.unread = Math.max(0, S.unread - 1); if (S.lastUnread !== null) S.lastUnread = Math.max(0, S.lastUnread - 1); setBell(S.unread); } catch { /* stays unread; the next poll shows it again */ }

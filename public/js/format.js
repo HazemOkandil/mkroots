@@ -2,6 +2,9 @@
 
 export const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const safeHref = (u) => (/^(#|\/(?!\/))/.test(String(u || '')) ? esc(u) : '#'); // in-app links only (no javascript:, no other sites)
+// A project's name on a request, problem or paper row: a link to its page, or just the name when the server says this person cannot open it
+// (another department's project, `project_visible: false`). No link means no dead end (spec 7.1).
+export const projectLink = (name, id, tab, visible) => (visible === false ? `<span dir="auto">${esc(name)}</span>` : `<a href="#/project/${id}/${tab}" dir="auto">${esc(name)}</a>`);
 export const cssUrl = (u) => esc(String(u || '').replace(/["'()\\\s<>]/g, encodeURIComponent)); // safe inside style="…url('…')"
 export const sigSrc = (s) => (/^data:image\/(png|jpeg|webp|svg\+xml)[;,]/.test(String(s || '')) ? esc(s) : ''); // signatures are image data URLs (drawn PNGs; SVG in demo data); anything else is dropped
 export const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
