@@ -1957,7 +1957,7 @@ route('POST', '/api/mkt/upload', async (ctx) => {
   return { id: r.lastInsertRowid, kind, size };
 }, { raw: true });
 route('POST', '/api/mkt/media/:id/thumb', async (ctx) => {
-  const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!(m.uploaded_by === ctx.user.id || canMkt(ctx.user))) forbid();
+  const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!(m.uploaded_by === ctx.user.id || (canMkt(ctx.user) && mediaAccess(ctx.user, m)))) forbid(); // the same rule as viewing the file
   const buf = await readBody(ctx.req, 3 * 1024 * 1024); if (!buf.length || !(buf[0] === 0xff && buf[1] === 0xd8)) bad('Thumbnail must be a JPEG.');
   const name = 'th-' + m.stored_name.replace(/\.[^.]+$/, '') + '.jpg'; fs.writeFileSync(path.join(UPLOAD_DIR, name), buf); q.run(`UPDATE mkt_media SET thumb_name=? WHERE id=?`, name, m.id); return { ok: true };
 }, { raw: true });
@@ -1981,7 +1981,7 @@ function serveMedia(ctx, mode) {
 }
 route('GET', '/api/mkt/media/:id/thumb', (ctx) => serveMedia(ctx, 'thumb')); route('GET', '/api/mkt/media/:id/view', (ctx) => serveMedia(ctx, 'view')); route('GET', '/api/mkt/media/:id/download', (ctx) => serveMedia(ctx, 'download'));
 route('DELETE', '/api/mkt/media/:id', (ctx) => {
-  const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!(canMkt(ctx.user) || m.uploaded_by === ctx.user.id)) forbid();
+  const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!(m.uploaded_by === ctx.user.id || (canMkt(ctx.user) && mediaAccess(ctx.user, m)))) forbid(); // the same rule as viewing the file
   q.run(`DELETE FROM mkt_media WHERE id=?`, m.id); dropMediaFiles([m]);
   if (m.shot_id && !q.get(`SELECT id FROM mkt_media WHERE shot_id=?`, m.shot_id)) q.run(`UPDATE mkt_shots SET status='open' WHERE id=? AND status!='open'`, m.shot_id);
   log(ctx.user, 'media_deleted', { entity_type: 'media', entity_id: m.id, project_id: m.project_id, detail: m.title || m.original_name }); return { ok: true };

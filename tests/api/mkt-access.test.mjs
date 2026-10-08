@@ -85,3 +85,29 @@ test('an archived project accepts no new shot, no permission change and no revie
   assert.equal((await ceo.req('PATCH', `/api/projects/${p}`, { archived: 0 })).status, 200);
   assert.equal((await mkt.req('POST', `/api/mkt/shots/${sh}/review`, { decision: 'approve' })).status, 200);
 });
+
+test('replacing a thumbnail and deleting a file follow the same rule as viewing it (uploader, or Marketing with access, or oversight)', async () => {
+  const sp = (await createProject(admin, { name: 'Task30 sales media', department_id: SALES })).json.id;
+  const up = await admin.upload(`/api/mkt/upload?line=turnkey&project=${sp}`, 'sales-thumb.jpg', JPG); assert.equal(up.status, 200, up.text);
+  const thumb = (c, id) => c.req('POST', `/api/mkt/media/${id}/thumb`, undefined, { raw: JPG, headers: { 'content-type': 'application/octet-stream' } });
+  assert.equal((await thumb(mkt, up.json.id)).status, 403, 'Marketing cannot replace the preview of a Sales project file');
+  assert.equal((await mkt.req('DELETE', `/api/mkt/media/${up.json.id}`)).status, 403, 'nor delete it');
+  assert.equal((await dmem.req('DELETE', `/api/mkt/media/${up.json.id}`)).status, 403, 'another department either');
+  assert.equal((await admin.req('GET', `/api/mkt/media/${up.json.id}/view`)).status, 200, 'the file is untouched');
+  assert.equal((await thumb(admin, up.json.id)).status, 200, 'the uploader (oversight) can');
+  assert.equal((await thumb(ceo, up.json.id)).status, 200, 'oversight can');
+  // a pipeline project: Marketing keeps its working access, and the uploader can always remove their own file
+  const dp = (await createProject(admin, { name: 'Task30 design media', department_id: 1 })).json.id;
+  const dUp = await admin.upload(`/api/mkt/upload?line=turnkey&project=${dp}`, 'design-thumb.jpg', JPG); assert.equal(dUp.status, 200, dUp.text);
+  assert.equal((await thumb(mkt, dUp.json.id)).status, 200, 'Marketing on a pipeline project');
+  const mine = await mkt.upload(`/api/mkt/upload?line=turnkey&project=${dp}`, 'mine2.jpg', JPG);
+  assert.equal((await mkt.req('DELETE', `/api/mkt/media/${mine.json.id}`)).status, 200, 'the uploader');
+  assert.equal((await mkt.req('DELETE', `/api/mkt/media/${dUp.json.id}`)).status, 200, 'Marketing on a pipeline project');
+  assert.equal((await ceo.req('DELETE', `/api/mkt/media/${up.json.id}`)).status, 200, 'oversight');
+  // Marketing's own lines (no project) still work
+  const dev = (await mkt.req('GET', '/api/mkt/devices')).json.devices;
+  if (dev && dev[0]) {
+    const t = await mkt.upload(`/api/mkt/upload?line=trading&device=${dev[0].id}`, 'c.jpg', JPG); assert.equal(t.status, 200, t.text);
+    assert.equal((await thumb(mkt, t.json.id)).status, 200); assert.equal((await mkt.req('DELETE', `/api/mkt/media/${t.json.id}`)).status, 200);
+  }
+});
