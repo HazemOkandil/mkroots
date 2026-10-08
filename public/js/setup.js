@@ -1,6 +1,6 @@
 /* DentFlow Setup (people, checklist items, departments and tools, email, backup, access, branding) and My account. */
 import { S, VIEWS, ACT, FORM, api, modal, confirmModal, closeModal, toast, reload, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
-import { esc, ago, ROLE } from './format.js';
+import { esc, ago, ROLE, icon } from './format.js';
 import { deptOptions } from './dept.js';
 import { dropzone } from './upload.js';
 
@@ -17,8 +17,8 @@ async function viewSetup(section) {
   } else if (section === 'tasks') {
     body = `<p class="muted small" style="margin-bottom:16px">These are the standard submissions each department must complete on every project — for example Design: 2D Layout, 3D Model, Mood Board, MEP Submission. Ask each department what their steps are and add them here.</p>
       <div class="grid">${S.allDepts.map((dp) => `<div class="panel"><div class="panel-head"><div class="row"><i class="dot" style="background:${esc(dp.color)}"></i><h3>${esc(dp.name)}</h3></div></div>
-        <div class="list">${S.templates.filter((t) => t.department_id === dp.id).map((t) => `<div class="item row"><span class="grow">${esc(t.name)}</span><button class="btn sm ghost danger" data-act="del-template" data-id="${t.id}" aria-label="Remove">✕</button></div>`).join('') || '<div class="empty small">No standard tasks yet.</div>'}</div>
-        <form class="row" style="padding:10px 14px;border-top:1px solid var(--line)" data-form="add-template"><input type="hidden" name="department_id" value="${dp.id}"><input class="input grow" name="name" placeholder="New task, e.g. Site survey" required><button class="btn sm" type="submit">Add</button></form></div>`).join('')}</div>`;
+        <div class="list">${S.templates.filter((t) => t.department_id === dp.id).map((t) => `<div class="item row"><span class="grow">${esc(t.name)}</span><button class="btn sm ghost danger" data-act="del-template" data-id="${t.id}" aria-label="Remove">${icon('x')}</button></div>`).join('') || '<div class="empty small">No standard tasks yet.</div>'}</div>
+        <form class="row" style="padding:10px 14px;border-top:1px solid var(--hairline)" data-form="add-template"><input type="hidden" name="department_id" value="${dp.id}"><input class="input grow" name="name" placeholder="New task, e.g. Site survey" required><button class="btn sm" type="submit">Add</button></form></div>`).join('')}</div>`;
   } else if (section === 'departments' && admin) {
     body = `<p class="muted small" style="margin-bottom:16px">Each department only sees the tools switched on here. Change them any time — people see the change on their next click.</p>
       <div class="stack">${S.allDepts.map((dp) => `<form class="panel" data-form="edit-department"><input type="hidden" name="id" value="${dp.id}">
@@ -29,8 +29,8 @@ async function viewSetup(section) {
       ${st.hidden_departments.length ? `<div class="panel" style="margin-top:22px"><div class="panel-head"><h3>Removed departments</h3><span class="muted small">Hidden because they still hold people or history</span></div><div class="list">${st.hidden_departments.map((h) => `<div class="item row"><span class="grow">${esc(h.name)}</span><button class="btn sm" data-act="restore-department" data-id="${h.id}">Restore</button></div>`).join('')}</div></div>` : ''}`;
   } else if (section === 'email' && admin) {
     const types = st.email_types.split(',');
-    body = `<div class="cols half"><form class="panel" data-form="settings-email"><div class="panel-head"><h3>Company mail server (cPanel)</h3><span class="muted small">From cPanel → Email Accounts → Connect Devices</span></div><div class="panel-body">
-        <p class="hint" style="margin:0 0 14px">In cPanel, open the mailbox you want DentFlow to send from (e.g. dentflow@mk-roots.com) → <b>Connect Devices</b> → copy the <b>Secure SSL/TLS Settings</b> shown there. Use that exact outgoing server name — it usually is not just “mail.mk-roots.com”.</p>
+    body = `<div class="cols half"><form class="panel" data-form="settings-email"><div class="panel-head"><h3>Company mail server (cPanel)</h3><span class="muted small">From cPanel › Email Accounts › Connect Devices</span></div><div class="panel-body">
+        <p class="hint" style="margin:0 0 14px">In cPanel, open the mailbox you want DentFlow to send from (e.g. dentflow@mk-roots.com) › <b>Connect Devices</b> › copy the <b>Secure SSL/TLS Settings</b> shown there. Use that exact outgoing server name — it usually is not just “mail.mk-roots.com”.</p>
         <div class="two"><label class="field"><span>Outgoing server (SMTP)</span><input class="input" name="smtp_host" value="${esc(st.smtp_host)}" placeholder="e.g. server123.yourhost.com"></label>
         <label class="field"><span>Port</span><input class="input" name="smtp_port" value="${esc(st.smtp_port || '587')}" placeholder="587"></label></div>
         <label class="field"><span>Security</span><select class="select" name="smtp_secure">${[['ssl', 'SSL/TLS — port 465 (cPanel default)'], ['starttls', 'STARTTLS — port 587'], ['none', 'None (not recommended)']].map(([v, l]) => `<option value="${v}" ${st.smtp_secure === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>

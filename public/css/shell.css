@@ -1,0 +1,109 @@
+/* DentFlow shell: the sign-in page (until its 1.2 artwork lands), the brand, the side menu, the top bar, the notification
+   panel, the loading logo, and the offsets under the TEST COPY strip. */
+
+/* ---------- sign-in ---------- */
+.gate { min-height: 100vh; display: grid; grid-template-columns: 1.15fr 1fr; }
+.gate-art { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding: var(--sp-32); background: var(--panel); background-size: cover; background-position: center; border-right: 1px solid var(--hairline); }
+.gate-art .roots { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .35; }
+.gate-art .roots path { fill: none; stroke: var(--line-strong); stroke-width: 1.2; stroke-linecap: round; }
+.gate-art::before { content: ""; position: absolute; inset: 0; background: rgba(20, 19, 18, .55); }
+.gate-art .tag { position: relative; }
+.gate-art .tag .eyebrow { margin-bottom: var(--sp-12); }
+.gate-art .tag h2 { font-size: var(--fs-28); font-weight: var(--fw-strong); line-height: 1.2; max-width: 560px; color: var(--text); }
+.gate-art .tag h2 em { font-style: normal; color: var(--text); }
+.gate-art .tag p { color: var(--muted); margin-top: var(--sp-16); max-width: 440px; font-size: var(--fs-14); }
+.gate-form { display: grid; place-items: center; padding: var(--sp-32); background: var(--page); }
+.gate-card { width: 100%; max-width: 380px; animation: fade var(--dur) both; }
+.gate-card .brand { margin-bottom: var(--sp-32); }
+.gate-card .brand img { height: 120px; max-width: 220px; }
+.gate-card .brand .mk { font-size: var(--fs-28); } .gate-card .brand .roots { font-size: var(--fs-16); }
+.gate-card h1 { font-size: var(--fs-28); margin-bottom: var(--sp-4); }
+.gate-card .lead { color: var(--muted); margin-bottom: var(--sp-24); }
+.gate-art.logo-hero { justify-content: space-between; }
+.hero-logo { position: relative; flex: 1; display: grid; place-items: center; }
+.hero-logo img { position: relative; width: min(340px, 60%); }
+.gate-art.logo-hero .tag h2 { font-size: var(--fs-28); }
+
+/* ---------- brand ---------- */
+.brand { display: inline-flex; align-items: center; gap: var(--sp-12); color: var(--text); }
+.brand img { height: 46px; width: auto; max-width: 170px; object-fit: contain; }
+.brand .mark { display: flex; flex-direction: column; line-height: 1; }
+.brand .mk { font-weight: var(--fw-strong); font-size: var(--fs-28); letter-spacing: -.04em; color: var(--gold); line-height: .9; }
+.brand .roots { font-weight: var(--fw-regular); font-size: var(--fs-13); letter-spacing: .42em; color: var(--gold); margin-top: var(--sp-4); }
+.brand .tk { font-weight: var(--fw-regular); font-size: var(--fs-12); letter-spacing: .12em; color: var(--muted); margin-top: var(--sp-4); white-space: nowrap; }
+
+/* ---------- shell ---------- */
+.shell { display: grid; grid-template-columns: var(--rail) 1fr; min-height: 100vh; }
+.rail { background: var(--panel); border-right: 1px solid var(--hairline); padding: var(--sp-24) var(--sp-16) var(--sp-16); position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: var(--sp-4); overflow-y: auto; }
+.rail .brand { padding: var(--sp-4) var(--sp-8) var(--sp-24); }
+.rail .brand img { height: 78px; max-width: 150px; }
+.rail-group { color: var(--muted); font-size: var(--fs-12); padding: var(--sp-16) var(--sp-8) var(--sp-4); }
+.nav { display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-8) var(--sp-12); border-radius: var(--radius); color: var(--muted); border-left: 2px solid transparent; transition: background var(--dur-fast), color var(--dur-fast); }
+.nav:hover { background: var(--raised); color: var(--text); }
+.nav.active { background: var(--raised); color: var(--text); border-left-color: var(--gold); font-weight: var(--fw-strong); }
+.nav .count { margin-left: auto; color: var(--muted); font-size: var(--fs-12); font-weight: var(--fw-regular); }
+.nav .count.alert { color: var(--st-problem-fg); }
+.dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--muted); }
+.rail-foot { margin-top: auto; padding: var(--sp-16) var(--sp-8) 0; border-top: 1px solid var(--hairline); }
+.rail-foot .name { color: var(--text); font-weight: var(--fw-strong); }
+.rail-foot .role { color: var(--muted); font-size: var(--fs-12); }
+.main { min-width: 0; }
+.topbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-12) var(--sp-16); padding: var(--sp-24) var(--sp-32); border-bottom: 1px solid var(--hairline); position: sticky; top: 0; background: var(--page); z-index: 5; }
+/* the title keeps its natural width; when the actions don't fit beside it they move to a second row */
+.top-title { flex: 1 0 auto; min-width: 0; max-width: 100%; }
+.top-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--sp-8) var(--sp-12); margin-left: auto; max-width: 100%; }
+.top-actions > .row { flex-wrap: wrap; justify-content: flex-end; }
+.topbar h1 { font-size: var(--fs-28); }
+.topbar .sub { color: var(--muted); font-size: var(--fs-13); }
+.content { padding: var(--sp-24) var(--sp-32) var(--sp-32); max-width: 1400px; }
+.bell { position: relative; }
+.bell .badge { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 var(--sp-4); border-radius: 10px; background: var(--text); color: var(--page); font-size: var(--fs-12); font-weight: var(--fw-strong); display: grid; place-items: center; }
+.menu-btn { display: none; }
+.menu-btn .i { width: 20px; height: 20px; }
+
+/* ---------- notifications panel ---------- */
+.notif-panel { position: absolute; right: 32px; top: calc(100% - 6px); width: 390px; max-height: 70vh; overflow-y: auto; z-index: 15; background: var(--raised); animation: pop var(--dur-fast) both; }
+.notif { display: block; padding: var(--sp-12) var(--sp-16); border-bottom: 1px solid var(--hairline); border-left: 2px solid transparent; color: var(--muted); transition: background var(--dur-fast); }
+.notif:last-child { border-bottom: 0; }
+.notif:hover { background: var(--panel); color: var(--text); }
+.notif.unread { border-left-color: var(--gold); color: var(--text); }
+.notif .t { display: block; font-weight: var(--fw-strong); }
+.notif .b { display: block; color: var(--muted); font-size: var(--fs-13); }
+.notif .ago { color: var(--muted); font-size: var(--fs-12); }
+
+/* ---------- first paint: logo while loading ---------- */
+.boot { position: fixed; inset: 0; display: grid; place-items: center; background: var(--page); }
+.boot img { width: 180px; animation: fade var(--dur) both; }
+
+/* ---------- under the TEST COPY strip: everything that sticks to the top starts below it ---------- */
+body.has-test-strip { padding-top: 24px; /* off-scale: the strip's height */ }
+body.has-test-strip .gate, body.has-test-strip .shell, body.has-test-strip .fin { min-height: calc(100vh - 24px); }
+body.has-test-strip .rail, body.has-test-strip .fin-side { top: 24px; height: calc(100vh - 24px); }
+body.has-test-strip .topbar { top: 24px; }
+body.has-test-strip .rail-back, body.has-test-strip .drawer-back, body.has-test-strip .modal-back { top: 24px; }
+body.has-test-strip .drawer { top: 24px; }
+body.has-test-strip #toast-root { top: 40px; }
+
+@media (max-width: 960px) {
+  .shell { grid-template-columns: 1fr; }
+  .rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); transform: translateX(-100%); transition: transform var(--dur) var(--ease); z-index: 25; }
+  .rail.open { transform: none; }
+  .rail-back { position: fixed; inset: 0; background: rgba(0, 0, 0, .5); z-index: 24; }
+  .menu-btn { display: inline-flex; }
+  .topbar, .content { padding-left: var(--sp-16); padding-right: var(--sp-16); }
+  .topbar { flex-wrap: wrap; padding-top: var(--sp-12); padding-bottom: var(--sp-12); }
+  .topbar h1 { font-size: var(--fs-20); }
+  .topbar .eyebrow { margin-bottom: 2px /* off-scale: tight label over the title */; }
+  .bell { padding: var(--sp-8) var(--sp-12); font-size: var(--fs-13); }
+  .top-title { flex: 1 1 0; }
+  .top-actions { display: contents; } /* bell stays beside the title; the page's own buttons get a row of their own */
+  .top-actions > .row { order: 5; width: 100%; justify-content: flex-start; flex-wrap: nowrap; gap: var(--sp-8); overflow-x: auto; scrollbar-width: none; padding: 2px 0 /* off-scale: room for the focus ring */; } /* one swipeable row */
+  .top-actions > .row::-webkit-scrollbar { display: none; }
+  .top-actions > .row:empty { display: none; }
+  .top-actions > .row .btn { flex: none; }
+  .topbar.title-wide .menu-btn { order: 0; } .topbar.title-wide .bell { order: 1; margin-left: auto; } .topbar.title-wide .top-title { order: 2; flex: 1 1 100%; } /* the project name gets a full-width line: menu and bell above it, the page buttons below (U2) */
+  .notif-panel { right: 8px; left: 8px; width: auto; }
+  .gate { grid-template-columns: 1fr; }
+  .gate-art { min-height: 40vh; padding: var(--sp-24); border-right: 0; border-bottom: 1px solid var(--hairline); }
+  .gate-art .tag h2 { font-size: var(--fs-20); }
+}

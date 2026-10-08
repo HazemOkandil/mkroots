@@ -1,4 +1,9 @@
-/* MK Roots Finance — animated board. Two themes: gold (brand) and neon (the template's lime). */
+/* MK Roots Finance — animated board. Two themes: gold (brand) and neon (the template's lime).
+   The 1.1 rules, moved here unchanged except for the fonts (IBM Plex through var(--sans) replaces the 1.1 web fonts). Task 18
+   restyles this file on the 1.2 tokens; until then the 1.1 colour names it uses are mapped here, for the Finance board only. */
+:root { --bg: var(--page); --panel-2: var(--raised); --panel-3: #2a2621; --line: var(--hairline); --ink: var(--text); --ink-2: #d5cbb9; --muted-2: #6f665a;
+  --gold-bright: #eed6ad; --gold-dim: #8f7550; --gold-faint: rgba(201, 164, 108, .12); --gold-ink: #1a1408; --g1: #e6c48e; --g2: var(--gold); --g3: #c29a60;
+  --red: #d2755f; --shadow: 0 20px 60px rgba(0, 0, 0, .55); }
 html[data-fin="gold"] { --fex: #54452f; --fnet: #8fb3c9; --fc1: #d4ad78; --fc2: #8fb3c9; --fc3: #c97fa8; --fc4: #7fbf8f; --fc5: #e0c36a; --fc6: #9aa0c9; }
 html[data-fin="neon"] { --bg: #08090b; --panel: #101216; --panel-2: #161920; --panel-3: #1d2129; --line: #22262e; --line-strong: #2f3540; --gold: #c6f432; --gold-bright: #e4ff72; --gold-dim: #7d9a14; --gold-faint: rgba(198, 244, 50, .12);
   --gold-ink: #0d1300; --ink: #f2f5f7; --ink-2: #c5ccd3; --muted: #8b939c; --muted-2: #5b626b; --g1: #e4ff72; --g2: #c6f432; --g3: #9ec91a; --red: #ff5c7a; --fex: #4a5a14; --fnet: #4fe0e6;
@@ -6,7 +11,7 @@ html[data-fin="neon"] { --bg: #08090b; --panel: #101216; --panel-2: #161920; --p
 html[data-fin="neon"] body { background: radial-gradient(1000px 520px at 14% -10%, rgba(198, 244, 50, .09), transparent 60%), radial-gradient(800px 500px at 100% 100%, rgba(79, 224, 230, .05), transparent 55%), var(--bg); background-attachment: fixed; }
 
 .fin { display: grid; grid-template-columns: 250px minmax(0, 1fr); min-height: 100vh; font-family: var(--sans); }
-.fin[dir="rtl"] { font-family: 'Tajawal', 'Segoe UI', Tahoma, var(--sans); }
+.fin[dir="rtl"] { font-family: var(--sans); }
 .fin h1, .fin h2, .fin h3 { font-family: inherit; font-weight: 700; letter-spacing: -.01em; }
 .fin-side { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 6px; padding: 22px 16px 18px; border-inline-end: 1px solid var(--line); background: linear-gradient(180deg, rgba(255, 255, 255, .02), transparent), var(--panel); overflow-y: auto; }
 .fin-brand { display: flex; align-items: center; gap: 12px; padding: 4px 8px 20px; color: var(--ink); }
@@ -31,7 +36,7 @@ html[data-fin="neon"] body { background: radial-gradient(1000px 520px at 14% -10
 .fin-top-r { display: flex; align-items: center; gap: 12px; }
 .fin-user { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; font-size: 13px; font-weight: 700; color: var(--gold-bright); border: 1px solid var(--gold-dim); background: var(--gold-faint); }
 .fbtn { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; border-radius: 999px; border: 1px solid var(--line-strong); background: transparent; color: var(--ink); font: 600 13.5px var(--sans); cursor: pointer; transition: transform .2s var(--ease), background .2s, box-shadow .2s; }
-.fin[dir="rtl"] .fbtn { font-family: 'Tajawal', 'Segoe UI', sans-serif; } .fbtn:hover { transform: translateY(-1px); background: var(--panel-2); } .fbtn .fico { width: 16px; height: 16px; }
+.fin[dir="rtl"] .fbtn { font-family: var(--sans); } .fbtn:hover { transform: translateY(-1px); background: var(--panel-2); } .fbtn .fico { width: 16px; height: 16px; }
 .fbtn.primary { border: 0; background: linear-gradient(135deg, var(--g1), var(--g2) 55%, var(--g3)); color: var(--gold-ink); box-shadow: 0 8px 22px -10px var(--gold); } .fbtn.primary:hover { filter: brightness(1.06); }
 .fbtn.sm { padding: 6px 12px; font-size: 12.5px; margin-top: 12px; } .fbtn.ghost { color: var(--ink-2); }
 .fin-legacy { animation: fin-rise .5s var(--ease) both; } .fin-legacy .acc-nav { display: none; }
@@ -54,7 +59,7 @@ html[data-fin="neon"] body { background: radial-gradient(1000px 520px at 14% -10
 .fhero { grid-column: span 8; } .fhero-top { display: flex; justify-content: space-between; gap: 20px; flex-wrap: wrap; }
 .fctl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; align-self: flex-start; }
 .fsel { appearance: none; background: var(--panel-2); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 8px 30px 8px 14px; font: 500 13px var(--sans); cursor: pointer; max-width: 210px; background-image: linear-gradient(45deg, transparent 50%, var(--muted) 50%), linear-gradient(135deg, var(--muted) 50%, transparent 50%); background-position: calc(100% - 15px) 50%, calc(100% - 10px) 50%; background-size: 5px 5px; background-repeat: no-repeat; }
-.fin[dir="rtl"] .fsel { font-family: 'Tajawal', sans-serif; padding: 8px 14px 8px 30px; background-position: 15px 50%, 10px 50%; } .fsel:focus { outline: none; border-color: var(--gold); }
+.fin[dir="rtl"] .fsel { font-family: var(--sans); padding: 8px 14px 8px 30px; background-position: 15px 50%, 10px 50%; } .fsel:focus { outline: none; border-color: var(--gold); }
 .fseg { display: inline-flex; padding: 3px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel-2); } .fseg button { border: 0; background: none; padding: 6px 10px; border-radius: 999px; color: var(--muted); display: grid; place-items: center; transition: background .2s, color .2s; } .fseg button.on { background: var(--gold); color: var(--gold-ink); }
 .fhero-body { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: 26px; margin-top: 18px; }
 .flegend-top { display: flex; gap: 18px; font-size: 12px; color: var(--muted); margin-bottom: 10px; } .flegend-top span { display: flex; align-items: center; gap: 7px; }
@@ -103,7 +108,7 @@ html[data-fin="neon"] body { background: radial-gradient(1000px 520px at 14% -10
 .fcard-bot { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; opacity: .72; }
 .fqa { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin-bottom: 20px; }
 .fqa a, .fqa button { position: relative; display: flex; flex-direction: column; align-items: center; gap: 7px; padding: 12px 4px; border-radius: 14px; border: 1px solid var(--line); background: var(--panel-2); color: var(--ink-2); font: 500 11.5px var(--sans); cursor: pointer; transition: transform .25s var(--ease), border-color .2s, color .2s; }
-.fin[dir="rtl"] .fqa a, .fin[dir="rtl"] .fqa button { font-family: 'Tajawal', sans-serif; } .fqa a:hover, .fqa button:hover { transform: translateY(-3px); border-color: var(--gold-dim); color: var(--gold-bright); } .fqa .fico { width: 19px; height: 19px; }
+.fin[dir="rtl"] .fqa a, .fin[dir="rtl"] .fqa button { font-family: var(--sans); } .fqa a:hover, .fqa button:hover { transform: translateY(-3px); border-color: var(--gold-dim); color: var(--gold-bright); } .fqa .fico { width: 19px; height: 19px; }
 .fqa em { position: absolute; top: 5px; inset-inline-end: 8px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 9px; background: var(--gold); color: var(--gold-ink); font: 700 10.5px/17px var(--sans); text-align: center; font-style: normal; }
 .favs { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 10px; } .fav { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; font-weight: 700; color: var(--ink); border: 1.5px solid var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); transition: transform .25s var(--ease), background .2s; animation: fpop .5s var(--ease) both; animation-delay: var(--d); }
 .fav:hover { transform: translateY(-3px) scale(1.06); background: color-mix(in srgb, var(--c) 40%, transparent); color: var(--ink); }

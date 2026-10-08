@@ -38,7 +38,7 @@ line('A1', 'GET /api/me  valid admin session + "; other=50%" (stray cookie)', aw
 line('A1', 'GET /api/overview  "theme=a%zz; " + valid session', await req('admin', 'GET', '/api/overview', undefined, { cookiePrefix: 'theme=a%zz; ' }));
 line('A1', 'GET /api/nope (unknown endpoint) Cookie: x=%', await req(null, 'GET', '/api/nope', undefined, { cookie: 'x=%' }));
 line('A1', 'GET / (static index) Cookie: x=%', await req(null, 'GET', '/', undefined, { cookie: 'x=%' }));
-line('A1', 'GET /app.js (static) Cookie: x=%', await req(null, 'GET', '/app.js', undefined, { cookie: 'x=%' }));
+line('A1', 'GET /js/core.js (static) Cookie: x=%', await req(null, 'GET', '/js/core.js', undefined, { cookie: 'x=%' }));
 
 // ================= A8 JSON body literally null
 console.log('\n===== A8 JSON body `null`');

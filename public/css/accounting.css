@@ -1,0 +1,30 @@
+/* Accounting: the journal, account tables and entry form, the Arabic (right-to-left) layout, and the door into Finance. */
+.tbl.lines { margin-top: var(--sp-8); font-size: var(--fs-13); }
+.tbl.lines td { padding: var(--sp-4) var(--sp-8); border-bottom: 1px dashed var(--hairline); }
+.tbl.lines tr:last-child td { border-bottom: 0; }
+.tbl .lvl-main td { font-weight: var(--fw-strong); background: var(--raised); }
+.tbl .lvl-sub td { font-weight: var(--fw-strong); }
+.tbl tfoot .total td { border-top: 2px solid var(--line-strong); font-weight: var(--fw-strong); padding-top: var(--sp-12); }
+.jwrap { overflow-x: auto; margin: 0 -4px; padding: 0 var(--sp-4); }
+.jtable { min-width: 720px; }
+.jtable td { padding: var(--sp-4); vertical-align: top; }
+.jtable .select, .jtable .input { padding: var(--sp-4) var(--sp-8); font-size: var(--fs-13); }
+.jtable .input.num { text-align: right; max-width: 130px; }
+.jtable tfoot td { padding-top: var(--sp-12); }
+.modal.wide.acc { max-width: 940px; }
+
+/* ---------- Arabic / RTL accounting ---------- */
+.ar { direction: rtl; text-align: right; font-family: var(--sans); }
+.ar .tabs { justify-content: flex-start; }
+.ar .num { direction: ltr; unicode-bidi: isolate; }
+.ar .filters .select, .ar .filters .input { text-align: right; }
+.ar table.tbl th, .ar table.tbl td { text-align: right; }
+.ar table.tbl th.right, .ar table.tbl td.right { text-align: left; }
+.ar .form-actions { justify-content: flex-start; }
+.ar .field > span { text-align: right; }
+
+/* ---------- the door from the accounting tab into the Finance board ---------- */
+.fin-door { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-16); padding: var(--sp-12) var(--sp-16); margin-bottom: var(--sp-16); border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--panel); color: var(--text); transition: border-color var(--dur-fast); }
+.fin-door:hover { border-color: var(--line-strong); color: var(--text); }
+.fin-door b { display: block; font-size: var(--fs-16); font-weight: var(--fw-strong); }
+.fin-door small { color: var(--muted); font-size: var(--fs-13); }

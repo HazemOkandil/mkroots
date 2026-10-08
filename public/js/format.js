@@ -19,6 +19,8 @@ export const ext = (name) => ((name || '').split('.').pop() || 'file').slice(0, 
 export const fmtMoney = (n) => (Number(n) || 0).toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 export const PHASES = [['brief', 'Brief'], ['in_progress', 'In progress'], ['review', 'Review'], ['delivered', 'Delivered']];
 export const phaseLabel = (p) => (PHASES.find((x) => x[0] === p) || [])[1] || p;
+// icon(name, {dir}) -> one Lucide outline icon from /icons.svg. dir: a directional icon (back, next, open) that mirrors on right-to-left screens.
+export const icon = (name, { dir = false } = {}) => `<svg class="i${dir ? ' dir' : ''}" aria-hidden="true"><use href="/icons.svg#i-${name}"/></svg>`;
 export const URGENCY = ['', 'Low', 'Moderate', 'High', 'Urgent', 'Critical'];
 export const urgencyMeter = (u) => `<span class="urgency" data-u="${u}" title="${URGENCY[u]}"><i></i><i></i><i></i><i></i><i></i></span>`;
 export const ROLE = { admin: 'Coordinator', ceo: 'CEO', lead: 'Department lead', member: 'Member' };

@@ -1,0 +1,38 @@
+/* Marketing: the content pipeline, shot lists, devices and podcast, media thumbnails, the upload panel and the viewer. */
+.pcard .bars { display: grid; gap: var(--sp-8); margin-top: var(--sp-12); }
+.barrow { display: flex; align-items: center; gap: var(--sp-8); font-size: var(--fs-12); color: var(--muted); }
+.barrow .progress { flex: 1; height: 4px; }
+.barrow b { color: var(--text); font-weight: var(--fw-strong); min-width: 34px; text-align: right; }
+.badges { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-top: var(--sp-12); }
+.badge2 { font-size: var(--fs-12); padding: 2px var(--sp-8) /* off-scale: a compact label */; border-radius: var(--radius); border: 1px solid var(--line-strong); color: var(--text); white-space: nowrap; }
+.badge2.gold { border-color: transparent; color: var(--st-progress-fg); background: var(--st-progress-bg); }
+.badge2.red { border-color: transparent; color: var(--st-problem-fg); background: var(--st-problem-bg); }
+.mgrid { display: flex; flex-wrap: wrap; gap: var(--sp-8); margin-top: var(--sp-8); }
+.mthumb { position: relative; width: 104px; height: 78px; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line-strong); background: var(--page); padding: 0; cursor: pointer; transition: border-color var(--dur-fast); }
+.mthumb:hover { border-color: var(--muted); }
+.mthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.mthumb .mph { display: grid; place-items: center; height: 100%; color: var(--muted); font-size: var(--fs-12); letter-spacing: .08em; }
+.mthumb .play { position: absolute; right: 6px; bottom: 6px; font-style: normal; font-size: var(--fs-12); background: rgba(0, 0, 0, .75); color: var(--text); border-radius: 50%; width: 22px; height: 22px; display: grid; place-items: center; padding-left: 2px /* off-scale: optically centres the play mark */; }
+.aud { display: flex; flex-direction: column; gap: 2px /* off-scale: player under its caption */; }
+.aud audio { height: 34px; max-width: 320px; }
+.shot { display: flex; gap: var(--sp-16); justify-content: space-between; padding: var(--sp-16) 0; border-bottom: 1px solid var(--hairline); }
+.shot:last-child { border-bottom: 0; }
+.shot-side { display: flex; flex-direction: column; align-items: flex-end; gap: var(--sp-8); flex: none; }
+.stage-chip { font-size: var(--fs-12); padding: 2px var(--sp-8) /* off-scale: a compact label */; border-radius: var(--radius); border: 1px solid var(--line-strong); color: var(--muted); white-space: nowrap; text-transform: capitalize; }
+.stage-chip.before { border-color: transparent; color: var(--st-problem-fg); background: var(--st-problem-bg); }
+.stage-chip.after { border-color: transparent; color: var(--st-done-fg); background: var(--st-done-bg); }
+.stage-chip.vests { border-color: transparent; color: var(--st-brief-fg); background: var(--st-brief-bg); }
+.level-head { display: flex; align-items: baseline; justify-content: space-between; padding: var(--sp-16) 0 var(--sp-4); }
+.level-head h3 { font-size: var(--fs-16); }
+.seg { display: inline-flex; border: 1px solid var(--line-strong); border-radius: var(--radius); overflow: hidden; }
+.seg label { padding: var(--sp-4) var(--sp-16); font-size: var(--fs-13); cursor: pointer; color: var(--muted); transition: background var(--dur-fast), color var(--dur-fast); }
+.seg label.on { background: var(--raised); color: var(--text); font-weight: var(--fw-strong); }
+.seg input { display: none; }
+#upload-panel { position: fixed; right: 24px; bottom: 24px; z-index: 45; width: 340px; max-width: calc(100vw - 32px); background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); padding: var(--sp-12) var(--sp-16); animation: rise var(--dur) var(--ease); }
+.up-t { font-size: var(--fs-13); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.up-bar { height: 5px; background: var(--hairline); border-radius: 3px; overflow: hidden; margin-top: var(--sp-8); }
+.up-bar i { display: block; height: 100%; background: var(--muted); transition: width var(--dur); }
+.modal.lbmodal { max-width: min(1100px, 96vw); padding: var(--sp-16); }
+.lbbox { display: grid; place-items: center; background: #000; border-radius: var(--radius); overflow: hidden; }
+.lb { max-width: 100%; max-height: 72vh; display: block; }
+@media (max-width: 960px) { .shot { flex-direction: column; } .shot-side { align-items: flex-start; } .mthumb { width: 88px; height: 66px; } }

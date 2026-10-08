@@ -153,7 +153,8 @@ test('input helpers: click, type, press, tap, drag', async () => {
     await p.tapAt(box[0] + 20, box[1] + 20);
     const log = await p.eval('window.log');
     assert.ok(log.includes('click')); assert.ok(log.includes('key:Enter')); assert.ok(log.includes('key:Escape'));
-    assert.ok(log.some((s) => s === `down:${Math.round(box[0] + 10)},${Math.round(box[1] + 10)}`), log.join(' '));
+    // within a pixel: the box can sit at a fractional y (the 1.2 type has a fractional line height) and mouse events report whole pixels
+    assert.ok(log.some((s) => { const m = /^down:(-?\d+),(-?\d+)$/.exec(s); return m && Math.abs(m[1] - (box[0] + 10)) <= 1 && Math.abs(m[2] - (box[1] + 10)) <= 1; }), `${box} ${log.join(' ')}`);
     assert.ok(log.filter((s) => s === 'move').length >= 5, 'drag sends the steps'); assert.ok(log.some((s) => s.startsWith('up:')));
     assert.ok(log.includes('touch'), 'tapAt sends touch events');
   } finally { await p.close(); }

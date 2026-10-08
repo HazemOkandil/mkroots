@@ -1,0 +1,86 @@
+DentFlow - third-party files shipped in public/
+================================================
+
+These files are copied unchanged from the official releases named below. Nothing is loaded from another
+website: the browser gets every font and icon from DentFlow itself.
+
+1. IBM Plex Sans (variable, Latin subset)            SIL Open Font License 1.1 (text: /fonts/ofl.txt)
+   File:     public/fonts/ibm-plex-sans-var-latin-v1.woff2  (68,988 bytes)
+   SHA-256:  A18D94EA83C93F0A465D0976D8BC8ECBB031225DBAF76FD201D4E724A972034F
+   From:     IBM's official npm package @ibm/plex-sans-variable 0.2.0 (github.com/IBM/plex release
+             "@ibm/plex-sans-variable@0.2.0"), file fonts/split/woff2/"IBM Plex Sans Var-Roman-Latin1.woff2"
+             https://cdn.jsdelivr.net/npm/@ibm/plex-sans-variable@0.2.0/fonts/split/woff2/IBM%20Plex%20Sans%20Var-Roman-Latin1.woff2
+   Notes:    IBM's own Latin1 subset (218 characters: U+0020-007E, U+00A0-00FF and common punctuation such as
+             - – — … · ‘ ’ “ ”), weight axis 100-700, width axis 85-100. Renamed only.
+
+2. IBM Plex Sans Arabic, Regular (400) and SemiBold (600)   SIL Open Font License 1.1 (text: /fonts/ofl.txt)
+   Files:    public/fonts/ibm-plex-sans-arabic-400-v1.woff2  (71,904 bytes)
+             SHA-256 74112E1B7BF2E2C547989A4E947A60CBA6CD1F9156E0065670134636E717199D
+             public/fonts/ibm-plex-sans-arabic-600-v1.woff2  (76,408 bytes)
+             SHA-256 869B2ACD0A9660607A2025F0FE1C640110BF23D33417509328F07722922B8063
+   From:     IBM's official npm package @ibm/plex-sans-arabic 1.1.0 (github.com/IBM/plex release
+             "@ibm/plex-sans-arabic@1.1.0"), files fonts/complete/woff2/IBMPlexSansArabic-Regular.woff2 and
+             IBMPlexSansArabic-SemiBold.woff2
+             https://cdn.jsdelivr.net/npm/@ibm/plex-sans-arabic@1.1.0/fonts/complete/woff2/
+   Notes:    Renamed only. The page asks for them only for Arabic letters (CSS unicode-range), so English
+             screens never download them.
+
+   The OFL text in /fonts/ofl.txt is the license.txt shipped in both packages (identical files, SHA-256
+   7E6B2818EDBD8F6A01AE80641CC8F16A51080D08FB4E532BE3A0B6F74ADB07DA as shipped; stored here with LF line endings,
+   SHA-256 37784B44044A4FFD9256702B7C0982C37E5C8887BA90C6DCA0479AEA93DC898D).
+   "Plex" is a Reserved Font Name of IBM Corp.; the fonts are used unmodified under their own name.
+
+3. Lucide icons (20 of them, in public/icons.svg)    ISC License (full text below)
+   From:     the official npm package lucide-static 1.52.0 (github.com/lucide-icons/lucide)
+             https://cdn.jsdelivr.net/npm/lucide-static@1.52.0/icons/<name>.svg
+   Icons:    menu, x, bell, arrow-left, arrow-right, chevron-left, chevron-right, download, upload,
+             trash-2 (as i-trash), plus, check, triangle-alert (as i-alert), eye, eye-off, search, file, image,
+             video, external-link (as i-external). The drawing of each icon is copied unchanged into a <symbol>.
+
+---------------------------------------------------------------------------------------------------------
+The Lucide licence, as shipped in lucide-static 1.52.0 (LICENSE):
+---------------------------------------------------------------------------------------------------------
+
+ISC License
+
+Copyright (c) 2026 Lucide Icons and Contributors
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The following Lucide icons are derived from the Feather project:
+
+airplay, alert-circle, alert-octagon, alert-triangle, aperture, arrow-down-circle, arrow-down-left, arrow-down-right, arrow-down, arrow-left-circle, arrow-left, arrow-right-circle, arrow-right, arrow-up-circle, arrow-up-left, arrow-up-right, arrow-up, at-sign, calendar, cast, check, chevron-down, chevron-left, chevron-right, chevron-up, chevrons-down, chevrons-left, chevrons-right, chevrons-up, circle, clipboard, clock, code, columns, command, compass, corner-down-left, corner-down-right, corner-left-down, corner-left-up, corner-right-down, corner-right-up, corner-up-left, corner-up-right, crosshair, database, divide-circle, divide-square, dollar-sign, download, external-link, feather, frown, hash, headphones, help-circle, info, italic, key, layout, life-buoy, link-2, link, loader, lock, log-in, log-out, maximize, meh, minimize, minimize-2, minus-circle, minus-square, minus, monitor, moon, more-horizontal, more-vertical, move, music, navigation-2, navigation, octagon, pause-circle, percent, plus-circle, plus-square, plus, power, radio, rss, search, server, share, shopping-bag, sidebar, smartphone, smile, square, table-2, tablet, target, terminal, trash-2, trash, triangle, tv, type, upload, x-circle, x-octagon, x-square, x, zoom-in, zoom-out
+
+The MIT License (MIT) (for the icons listed above)
+
+Copyright (c) 2013-present Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

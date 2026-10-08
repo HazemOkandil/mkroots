@@ -1,6 +1,6 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
 import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI } from './core.js';
-import { esc, sigSrc, fmtDate, ago, fmtSize, PHASES, phaseLabel, progressLine, STATUS, ROLE } from './format.js';
+import { esc, sigSrc, fmtDate, ago, fmtSize, PHASES, phaseLabel, progressLine, STATUS, ROLE, icon } from './format.js';
 import { tabFades } from './shell.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow } from './requests.js';
@@ -38,7 +38,7 @@ export async function openProject(id, tab, silent) {
   const phaseIdx = PHASES.findIndex((x) => x[0] === p.phase);
   const root = $('#drawer-root'); const prevScroll = silent && root.querySelector('.drawer-body') ? root.querySelector('.drawer-body').scrollTop : 0;
   root.innerHTML = `<div class="drawer-back" data-act="drawer-close"></div><aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
-    <button class="btn ghost close" data-act="drawer-close" aria-label="Close">✕</button>
+    <button class="btn ghost close" data-act="drawer-close" aria-label="Close">${icon('x')}</button>
     <div class="drawer-head"><div class="row"><i class="dot" style="background:${esc(p.department_color)}"></i><span class="muted small">${esc(p.department_name)}</span></div>
       <h1 id="drawer-title">${esc(p.name)}</h1><div class="doctor">${esc(p.doctor)}</div>
       <div class="progress-text muted small">${esc(progress)}</div>
@@ -79,7 +79,7 @@ function drawerBody(d, tab, o) {
       const s = l.start_date ? new Date(l.start_date + 'T00:00:00') : null, e = l.end_date ? new Date(l.end_date + 'T00:00:00') : null;
       const late = e && l.progress < 100 && e < today; let todayPos = null;
       if (s && e && e > s) todayPos = Math.min(100, Math.max(0, (today - s) / (e - s) * 100));
-      return `<div class="level ${late ? 'late' : ''}"><div class="row between wrap"><div class="grow"><h3>${esc(l.name)}</h3><div class="muted small">${l.updated_by_name ? `Updated by ${esc(l.updated_by_name)}, ${ago(l.updated_at)}` : (l.progress ? 'Progress set by the coordinator' : 'Not started')}${late ? ` · <span class="late-tag">past its end date</span>` : ''}</div></div><div class="pct serif" style="font-size:24px">${l.progress}%</div></div>
+      return `<div class="level ${late ? 'late' : ''}"><div class="row between wrap"><div class="grow"><h3>${esc(l.name)}</h3><div class="muted small">${l.updated_by_name ? `Updated by ${esc(l.updated_by_name)}, ${ago(l.updated_at)}` : (l.progress ? 'Progress set by the coordinator' : 'Not started')}${late ? ` · <span class="late-tag">past its end date</span>` : ''}</div></div><div class="pct" style="font-size:20px">${l.progress}%</div></div>
         <div class="timeline"><div class="span" style="left:0;right:0"></div><div class="fill" style="width:${l.progress}%"></div>${todayPos != null ? `<div class="today" style="left:${todayPos}%" title="Today"></div>` : ''}</div>
         <div class="timeline-dates"><span>${s ? 'Start ' + fmtDate(l.start_date) : 'No start date'}</span><span>${e ? 'End ' + fmtDate(l.end_date) : 'No end date'}</span></div>
         ${o.inDept || isOversight() ? `<div class="row" style="margin-top:10px"><input class="slider grow" type="range" min="0" max="100" step="5" value="${l.progress}" data-level="${l.id}" aria-label="Progress"><button class="btn sm primary hide" data-act="save-progress" data-id="${l.id}">Save</button></div>` : ''}

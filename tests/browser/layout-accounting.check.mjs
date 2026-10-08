@@ -188,12 +188,12 @@ test('U10 + U15: Arabic toasts, messages and dates on the accounting screens; Ve
     assert.equal(await has('U15 someone elses draft', 'entry-post'), true);
     assert.equal(await has('U15 someone elses draft', 'entry-return'), true);
 
-    // ---- U10: the arrow on the main button does not point right inside .ar
+    // ---- U10, superseded by spec 17.5 (Task 16): the main button carries no decorative arrow at all, in Arabic or English;
+    // directional icons come from the sprite and mirror under [dir=rtl] (tests/browser/fonts-icons.check.mjs)
     const arrow = await page.eval(`(() => { const b = document.querySelector('.ar .btn.primary'); return b ? getComputedStyle(b, '::after').content : null; })()`);
     assert.notEqual(arrow, null, 'there is a primary button inside .ar');
-    assert.ok(!arrow.includes('→'), 'no right-pointing arrow inside .ar: ' + arrow);
-    // and the Latin screens keep it
-    assert.equal(await page.eval(`getComputedStyle(document.querySelector('.topbar .btn.primary, .top-actions .btn.primary'), '::after').content`).then((c) => c.includes('→')), true);
+    assert.equal(arrow, 'none', 'no arrow after the main button inside .ar');
+    assert.equal(await page.eval(`getComputedStyle(document.querySelector('.topbar .btn.primary, .top-actions .btn.primary'), '::after').content`), 'none', 'nor on the Latin screens');
 
     // ---- U10: dates on the journal are DD/MM/YYYY inside <bdi dir=ltr>
     const dates = await page.eval(`[...document.querySelectorAll('.ar .item')].map((i) => { const b = i.querySelector('bdi[dir=ltr]'); return b ? b.textContent : null; })`);

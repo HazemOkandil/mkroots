@@ -67,18 +67,20 @@ test('ETag/304/HEAD/Content-Length', async () => {
 });
 
 test('/fonts/* is cached for a year, immutable; a missing font is still 404', async () => {
-  // real font files arrive in a later task; the cache rule is exercised against a temporary file in public/fonts
-  const dir = path.join(PUBLIC, 'fonts'); const existed = fs.existsSync(dir);
-  fs.mkdirSync(dir, { recursive: true });
-  const f = path.join(dir, 'zz-task6-test.woff2'); fs.writeFileSync(f, Buffer.from('wOF2test'));
-  try {
-    const r = await fetch(base + '/fonts/zz-task6-test.woff2');
-    assert.equal(r.status, 200); await r.arrayBuffer();
-    assert.equal(r.headers.get('content-type'), 'font/woff2');
-    assert.equal(r.headers.get('cache-control'), 'public, max-age=31536000, immutable');
-    assert.equal(r.headers.get('x-content-type-options'), 'nosniff');
-  } finally { fs.rmSync(f, { force: true }); if (!existed) fs.rmSync(dir, { recursive: true, force: true }); }
-  assert.equal((await get('/fonts/zz-task6-test.woff2')).status, 404);
+  // the real self-hosted fonts (Task 16); nothing is written into public/fonts
+  for (const name of ['ibm-plex-sans-var-latin-v1.woff2', 'ibm-plex-sans-arabic-400-v1.woff2', 'ibm-plex-sans-arabic-600-v1.woff2']) {
+    const r = await fetch(base + '/fonts/' + name);
+    assert.equal(r.status, 200, name);
+    const body = Buffer.from(await r.arrayBuffer());
+    assert.equal(body.toString('latin1', 0, 4), 'wOF2', name);
+    assert.equal(body.length, statOf('fonts/' + name).size, name);
+    assert.equal(r.headers.get('content-type'), 'font/woff2', name);
+    assert.equal(r.headers.get('cache-control'), 'public, max-age=31536000, immutable', name);
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff', name);
+  }
+  // the licence beside the fonts is cached the same way (a changed file gets a new name)
+  assert.equal((await get('/fonts/ofl.txt')).headers.get('cache-control'), 'public, max-age=31536000, immutable');
+  assert.equal((await get('/fonts/ibm-plex-sans-var-latin-v0.woff2')).status, 404, 'a missing font is still 404');
 });
 
 test('unknown types, missing files, directories, traversal, bad % -> 404/404/404/404/400', async () => {

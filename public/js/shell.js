@@ -1,7 +1,7 @@
 /* DentFlow shell: the rail, the top bar, the tab edge fades, the brand, the TEST COPY strip, and the sign-in and
    choose-a-password pages (registered as UI.shellHtml, UI.testStripHtml, UI.signinView and UI.passwordView). */
 import { S, UI, HOOKS, ACT, FORM, api, $, $$, render, setMe, toast, isOversight, seesOv, modsOf, deptOf, canFinUI } from './core.js';
-import { esc, cssUrl, ROLE } from './format.js';
+import { esc, cssUrl, ROLE, icon } from './format.js';
 import { bellLabel } from './notifications.js';
 
 const ROOTS_ART = `<svg class="roots" viewBox="0 0 800 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
@@ -45,7 +45,7 @@ export function shellHtml(out, parts) {
     </aside>
     <div class="main">
       <header class="topbar${out.topClass ? ' ' + out.topClass : ''}">
-        <button class="btn ghost menu-btn" data-act="rail-open" aria-label="Menu">☰</button>
+        <button class="btn ghost menu-btn" data-act="rail-open" aria-label="Menu">${icon('menu')}</button>
         <div class="top-title">${out.eyebrow ? `<div class="eyebrow">${out.eyebrow}</div>` : ''}<h1>${out.title}</h1>${out.sub ? `<div class="sub">${out.sub}</div>` : ''}</div>
         <div class="top-actions">${out.actions || ''}
         <button class="btn bell" data-act="notif-toggle" aria-label="${bellLabel()}" aria-haspopup="true" aria-expanded="false" aria-controls="notif-panel">Notifications${S.unread ? `<span class="badge" aria-hidden="true">${S.unread}</span>` : ''}</button></div>
@@ -72,7 +72,8 @@ export function passwordView() {
     <div class="form-error"></div><button class="btn primary block" type="submit">Save password</button></form>`);
 }
 
-// horizontal tab strips scroll without a bar; a soft fade on the edge shows there is more
+// horizontal tab strips scroll without a bar; tabFades() marks the clipped edges (.fade-l / .fade-r). Since 1.2 the CSS draws no
+// fade for them (tabs are never faded out); visible edge arrows replace this in Task 17.
 export function tabFades() { $$('.tabs, .top-actions > .row').forEach((t) => { const max = t.scrollWidth - t.clientWidth; t.classList.toggle('fade-r', max > 2 && t.scrollLeft < max - 2); t.classList.toggle('fade-l', max > 2 && t.scrollLeft > 2); }); }
 document.addEventListener('scroll', (ev) => { if (ev.target.matches && ev.target.matches('.tabs, .top-actions > .row')) tabFades(); }, true);
 window.addEventListener('resize', () => tabFades());

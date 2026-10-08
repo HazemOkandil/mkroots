@@ -10,11 +10,12 @@ import { signIn } from './ui.mjs';
 import { ROLE_SCREENS, openScreen, PROBLEM_EXPR } from './screens.mjs';
 
 const GUARD_TEXT = 'DentFlow could not start. Press Ctrl+F5; if this keeps happening, tell the coordinator.';
-// Google Fonts stay in index.html until Task 16; they are blocked so nothing leaves this computer, and only that block is forgiven.
-// The other forgiven line is the browser's own network note for the signed-out start: GET /api/me answers 401 before anyone signs in (by design, as in 1.1).
+// Since Task 16 every font is served by DentFlow itself. Google Fonts stay blocked as a safety net (nothing may leave this computer),
+// but a request to them is no longer forgiven: it would show up as a console error.
+// The one forgiven line is the browser's own network note for the signed-out start: GET /api/me answers 401 before anyone signs in (by design, as in 1.1).
 const FONTS = ['*fonts.googleapis.com*', '*fonts.gstatic.com*'];
 const SIGNED_OUT_ME = /^Failed to load resource: the server responded with a status of 401 \(Unauthorized\) \(http:\/\/127\.0\.0\.1:\d+\/api\/me\)$/;
-const realErrors = (page) => page.consoleErrors.filter((e) => !/fonts\.(googleapis|gstatic)\.com/.test(e) && !SIGNED_OUT_ME.test(e));
+const realErrors = (page) => page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e));
 
 let edge, demo;
 before(async () => { edge = await launchEdge(); demo = await startDemo({ testCopy: false }); });

@@ -1,7 +1,7 @@
 /* DentFlow core: shared state, the server API, routing, the registries every area fills in, modal/toast/drawer helpers,
    the global delegated event wiring and boot(). core.js never imports an area module: areas register into
    VIEWS (pages), ACT (data-act buttons), FORM (data-form submits), UI (shell and drawer builders) and HOOKS. */
-import { esc, pickLang } from './format.js';
+import { esc, pickLang, icon } from './format.js';
 
 export const APP_VERSION = '1.2.0';
 
@@ -16,7 +16,7 @@ export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js
 export const $ = (s, r = document) => r.querySelector(s);
 export const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const TOOTH = `<svg viewBox="0 0 64 64" aria-hidden="true"><path d="M20 10 C 12 10, 8 18, 9 27 C 10 36, 16 40, 17 50 C 17.5 56, 22 58, 24 52 L 27 40 C 28 36, 36 36, 37 40 L 40 52 C 42 58, 46.5 56, 47 50 C 48 40, 54 36, 55 27 C 56 18, 52 10, 44 10 C 38 10, 36 13, 32 13 C 28 13, 26 10, 20 10 Z"/></svg>`;
-export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="serif">${title}</div>${sub ? `<div>${sub}</div>` : ''}</div>`;
+export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="empty-title">${title}</div>${sub ? `<div>${sub}</div>` : ''}</div>`;
 
 // ---------------------------------------------------------------- state
 // Shared mutable state lives here and only here (modules never reassign an imported binding).
@@ -113,7 +113,7 @@ window.addEventListener('hashchange', (ev) => { try { S.scrollMap[new URL(ev.old
   tagEntry(); S.dirty = false; refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); });
 // "New updates" note shown instead of re-rendering while someone is typing in a form
 export function refreshNote(show) { let el = $('#refresh-note'); if (!show) { if (el) el.remove(); return; } if (el) return; el = document.createElement('div'); el.id = 'refresh-note'; el.className = 'toast action';
-  el.innerHTML = '<span>New updates</span><button type="button" class="btn sm" data-act="apply-refresh">Refresh</button><button type="button" class="btn sm ghost" data-act="dismiss-refresh" aria-label="Dismiss">✕</button>'; $('#toast-root').appendChild(el); }
+  el.innerHTML = '<span>New updates</span><button type="button" class="btn sm" data-act="apply-refresh">Refresh</button><button type="button" class="btn sm ghost" data-act="dismiss-refresh" aria-label="Dismiss">' + icon('x') + '</button>'; $('#toast-root').appendChild(el); }
 // someone is mid-edit: a typed-in form inside the page or the drawer, or the cursor sits in a field
 export const busyEditing = () => S.dirty || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName);
 

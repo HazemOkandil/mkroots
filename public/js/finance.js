@@ -1,7 +1,7 @@
 /* MK Roots Finance: the animated finance board. It runs inside DentFlow (same sign-in, same database) and reads the posted ledger.
    It registers VIEWS.finance and HOOKS.leaveFinance (DentFlow's own accounting screens go back to Arabic when you leave Finance). */
 import { S, VIEWS, HOOKS, ACT, FORM, api, $, $$, modal, reload, after, empty, isOversight, homeParts } from './core.js';
-import { esc, fmtMoney, stripBidi } from './format.js';
+import { esc, fmtMoney, stripBidi, icon } from './format.js';
 import { accountingView, accLang, rtl, canAccPost } from './accounting.js';
 
 const FIN ={ range: '12w', scope: '', chart: 'bar', card: 0, data: null, prevNet: 0, ccs: null, focus: null, seq: 0 };
@@ -139,7 +139,7 @@ function finPaint(d, enter) {
         <div class="fseg"><button data-act="fin-chart" data-t="bar" class="${FIN.chart === 'bar' ? 'on' : ''}" title="${T.bars}">${ico('bar')}</button><button data-act="fin-chart" data-t="line" class="${FIN.chart === 'line' ? 'on' : ''}" title="${T.line}">${ico('ln')}</button></div></div></div>
       <div class="fhero-body"><div class="fchart-wrap"><div class="flegend-top"><span><i class="lg inc"></i>${T.lgIncome}</span><span><i class="lg exp"></i>${T.lgExpenses}</span></div>${finChartHtml(d, FIN.chart)}</div>
         <div class="fstats">${stat(T.income, t.income, finDelta(dInc, true))}${stat(T.expenses, t.expenses, finDelta(dExp, false))}${stat(T.cashBank, d.cash.now, finDelta(dCash, true), T.vsStart + (FIN.scope ? ' · ' + T.wholeNote : ''))}</div></div></section>
-    <section class="fp fcards fin-in" style="--i:1"><div class="fp-head"><h3>${T.accounts}</h3><div class="fdeck-nav"><button data-act="fin-card" data-d="-1" aria-label="prev">‹</button><button data-act="fin-card" data-d="1" aria-label="next">›</button></div></div>
+    <section class="fp fcards fin-in" style="--i:1"><div class="fp-head"><h3>${T.accounts}</h3><div class="fdeck-nav"><button data-act="fin-card" data-d="-1" aria-label="prev">${icon('chevron-left', { dir: true })}</button><button data-act="fin-card" data-d="1" aria-label="next">${icon('chevron-right', { dir: true })}</button></div></div>
       <div class="fdeck">${cards.map(([k, num, val, title], i) => `<div class="fcard c${i}" data-i="${i}" data-act="fin-card" data-d="1"><div class="fcard-top"><span>${title}</span><span class="fcard-mk">MK</span></div><div class="fcard-num">···· ···· ${num}</div>
         <div class="fcard-amt"><small>${esc(cur)}</small><span data-fc="${val}">0</span></div><div class="fcard-bot"><span>${T.holder}</span><span>${T.asOf} ${esc(finDate(b.as_of))} · ${T.companyWide}</span></div></div>`).join('')}</div>
       <div class="fqa"><button data-act="new-entry">${ico('plus')}<span>${T.qaEntry}</span></button><a href="#/finance/journal">${ico('ck')}<span>${T.qaVerify}</span>${d.drafts ? `<em>${d.drafts}</em>` : ''}</a><a href="#/finance/trial">${ico('tb')}<span>${T.qaTrial}</span></a><a href="#/finance/pnl">${ico('pl')}<span>${T.qaPnl}</span></a><a href="#/finance/accounts">${ico('ac')}<span>${T.qaAcc}</span></a></div>

@@ -1,6 +1,6 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Documents, Team, and Calls & visits. */
 import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, modsOf, TAB_ORDER, MODULE_INFO } from './core.js';
-import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, ROLE } from './format.js';
+import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, ROLE, icon } from './format.js';
 import { reqRow, escRow, projectOptions } from './requests.js';
 import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
@@ -19,7 +19,7 @@ const projectCard = (p) => `<div class="card" style="--c:${esc(p.department_colo
   ${p.progress != null ? `<div class="mini-bar"><i style="width:${p.progress}%"></i></div>` : ''}</div>`;
 
 export const projectRow = (p) => `<div class="item clickable" ${goAttrs('#/project/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} style="box-shadow:inset 3px 0 0 ${esc(p.department_color)}">
-  <div class="row between wrap"><div class="grow"><div class="row"><span class="serif pname">${esc(p.name)}</span><span class="phase ${p.phase}"><i></i>${phaseLabel(p.phase)}</span></div>
+  <div class="row between wrap"><div class="grow"><div class="row"><span class="pname">${esc(p.name)}</span><span class="phase ${p.phase}"><i></i>${phaseLabel(p.phase)}</span></div>
   <div class="muted small">${esc(p.doctor)} · ${esc(p.department_name)}${p.members ? ` · ${p.members} signed on` : ''}</div><div class="progress-text muted small">${esc(rowProgress(p))}</div></div>
   <div class="counts"><span>Issues <b class="${p.open_issues ? 'red' : ''}">${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div></div></div>`;
 
@@ -33,12 +33,12 @@ export function fileRow(f, o = {}) {
   const canDelete = isOversight() || f.uploaded_by === S.me.id;
   return `<div class="item file-row"><div class="icon">${ext(f.original_name)}</div><div class="grow"><div class="ellipsis">${esc(f.title || f.original_name)}</div>
     <div class="muted small ellipsis">${esc(f.original_name)} · ${fmtSize(f.size)} · ${esc(f.uploaded_by_name)}, ${ago(f.created_at)}${o.project && f.project_name ? ` · <a href="#/project/${f.project_id}/papers">${esc(f.project_name)}</a>` : ''}${o.scope ? ` · ${f.department_id ? esc(f.department_name) : 'All departments'}` : ''}</div></div>
-    <div class="row"><a class="btn sm" href="/api/files/${f.id}/view" target="_blank" rel="noopener">View</a><a class="btn sm" href="/api/files/${f.id}/download">Download</a>${canDelete ? `<button class="btn sm ghost danger" data-act="file-del" data-id="${f.id}" aria-label="Delete">✕</button>` : ''}</div></div>`;
+    <div class="row"><a class="btn sm" href="/api/files/${f.id}/view" target="_blank" rel="noopener">View</a><a class="btn sm" href="/api/files/${f.id}/download">Download</a>${canDelete ? `<button class="btn sm ghost danger" data-act="file-del" data-id="${f.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div>`;
 }
 const LOG_KIND = { call_in: 'Incoming call', call_out: 'Outgoing call', visit: 'Visit', paper: 'Paper received', other: 'Other' };
-const logRow = (l) => `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="log-kind">${LOG_KIND[l.kind] || l.kind}</span><span class="serif ttl">${esc(l.subject)}</span></div>
-  <div class="muted small">${l.contact ? esc(l.contact) : ''}${l.phone ? ' · ' + esc(l.phone) : ''}${l.contact || l.phone ? ' · ' : ''}${esc(l.created_by_name)}, ${ago(l.created_at)}</div>${l.notes ? `<div class="small" style="margin-top:6px;color:var(--ink-2)">${esc(l.notes)}</div>` : ''}</div>
-  ${isOversight() || l.created_by === S.me.id ? `<button class="btn sm ghost danger" data-act="del-log" data-id="${l.id}" aria-label="Delete">✕</button>` : ''}</div></div>`;
+const logRow = (l) => `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="log-kind">${LOG_KIND[l.kind] || l.kind}</span><span class="ttl">${esc(l.subject)}</span></div>
+  <div class="muted small">${l.contact ? esc(l.contact) : ''}${l.phone ? ' · ' + esc(l.phone) : ''}${l.contact || l.phone ? ' · ' : ''}${esc(l.created_by_name)}, ${ago(l.created_at)}</div>${l.notes ? `<div class="small" style="margin-top:6px;color:var(--text)">${esc(l.notes)}</div>` : ''}</div>
+  ${isOversight() || l.created_by === S.me.id ? `<button class="btn sm ghost danger" data-act="del-log" data-id="${l.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div>`;
 
 async function viewDept(id, tab) {
   const d = await api.get(`/api/departments/${id}/workspace`); S.ws = d;
@@ -59,7 +59,7 @@ async function viewDept(id, tab) {
   else if (tab === 'problems') body = `<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems reported', 'Use “Report a problem” when something blocks the work.')}</div>`;
   else if (tab === 'papers') body = `<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f, { project: true })).join('') : empty('No papers uploaded', 'Upload PDFs, photos and site papers from inside a project, or with the button above.')}</div>`;
   else if (tab === 'documents') body = `<div class="panel list">${d.documents.length ? d.documents.map((f) => fileRow(f, { scope: true })).join('') : empty('No documents shared with ' + esc(dep.name))}</div><p class="hint" style="margin-top:10px">Vendor lists and resources shared by the coordinator or CEO. Every view and download is recorded.</p>`;
-  else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span><b>Finance board</b><small>Live income, expenses, cash, budgets and project margins — animated, in Arabic or English</small></span><span class="btn primary sm">Open</span></a>` + await accountingView(dep, S.accSub || 'journal');
+  else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span><b>Finance board</b><small>Live income, expenses, cash, budgets and project margins — animated, in Arabic or English</small></span><span class="btn primary sm">Open ${icon('arrow-right', { dir: true })}</span></a>` + await accountingView(dep, S.accSub || 'journal');
   else if (tab === 'marketing') body = await marketingView(dep, S.mktSub || 'pipeline');
   else if (tab === 'shots') body = await shotsTabView(dep);
   else if (tab === 'log') body = `<div class="panel list">${d.logs.length ? d.logs.map(logRow).join('') : empty('Nothing logged yet', 'Log every client call, visit and paper received, so nothing is lost on a desk.')}</div>`;

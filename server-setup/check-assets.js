@@ -12,6 +12,8 @@
 //    without a file extension (the server answers those with index.html);
 //  * every file in public/ has a MIME type in the server's list (read from the MIME object in server.js, never copied);
 //  * index.html has no inline <script>, <style> or on…= handler;
+//  * no text file in public/ mentions Google Fonts or the 1.1 fonts (Manrope, Tajawal, Playfair, Cormorant);
+//  * every icon('name') / #i-name used in public/js and public/css is a symbol in public/icons.svg;
 //  * APP_VERSION is the same in public/js/core.js and server.js.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -97,6 +99,27 @@ else {
   }
   if (/<style\b/i.test(html)) problem('public/index.html', 'has an inline <style> (styles must be files)');
   for (const m of html.matchAll(/<[a-z][^>]*?\s(on[a-z]+)\s*=/gi)) problem('public/index.html', `has an inline ${m[1]}= handler`);
+}
+
+// Fonts: everything comes from DentFlow itself (IBM Plex, spec 17.5). No Google Fonts and none of the 1.1 font names, in any text file.
+const OLD_FONTS = ['Manrope', 'Tajawal', 'Playfair', 'Cormorant', 'fonts.googleapis', 'fonts.gstatic'];
+const TEXT_EXT = ['.html', '.css', '.js', '.mjs', '.svg', '.json', '.webmanifest', '.txt'];
+for (const f of files) {
+  if (!TEXT_EXT.includes(path.extname(f).toLowerCase())) continue;
+  const text = fs.readFileSync(f, 'utf8');
+  for (const name of OLD_FONTS) if (text.includes(name)) problem(rel(f), `mentions "${name}" (fonts come only from public/fonts: IBM Plex Sans and IBM Plex Sans Arabic)`);
+}
+
+// Icons: every icon('name') and #i-name in public/js and public/css is a <symbol id="i-name"> in public/icons.svg.
+const spriteFile = path.join(PUB, 'icons.svg');
+const symbols = new Set(fs.existsSync(spriteFile) ? [...fs.readFileSync(spriteFile, 'utf8').matchAll(/<symbol\b[^>]*\bid="(i-[a-z0-9-]+)"/g)].map((m) => m[1]) : []);
+for (const f of files) {
+  const r = rel(f);
+  if (!/^public\/(js|css)\//.test(r) || !/\.(js|mjs|css)$/.test(r)) continue;
+  const text = fs.readFileSync(f, 'utf8'); const used = new Set();
+  for (const m of text.matchAll(/\bicon\(\s*(['"])([a-z0-9-]+)\1/g)) used.add('i-' + m[2]);
+  for (const m of text.matchAll(/#(i-[a-z0-9-]+)/g)) used.add(m[1]);
+  for (const id of used) if (!symbols.has(id)) problem(r, `icon "${id}" is not in icons.svg`);
 }
 
 // APP_VERSION: one value in the page code and the server

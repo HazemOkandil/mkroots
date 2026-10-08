@@ -1,7 +1,7 @@
 /* DentFlow accounting: Journal, Chart of accounts, Trial balance, P&L, the project Finance tab, and their Arabic/English labels.
    The language in use is S.accEn (false = Arabic, the default in DentFlow; Finance can switch it with accLang). */
 import { S, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, modsOf } from './core.js';
-import { esc, fmtMoney, accDate, localDate } from './format.js';
+import { esc, fmtMoney, accDate, localDate, icon } from './format.js';
 
 export const rtl = (html) => (S.accEn ? `<div class="ar-en">${html}</div>` : `<div dir="rtl" lang="ar" class="ar">${html}</div>`);
 export const L = (ar, en) => (S.accEn ? en : ar); // ledger-screen strings added after the AR_EN table
@@ -51,7 +51,7 @@ export const canAccPost = () => isOversight() || (S.me.role === 'lead' && modsOf
 function entryRow(e) {
   const st = { draft: [AR.awaiting, 'open'], posted: [AR.posted, 'verified'], void: [AR.voidStatus, 'declined'] }[e.status];
   const mine = e.created_by === S.me.id;
-  return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span><span class="serif ttl">${esc(e.memo) || AR.newEntry}</span><span class="status ${st[1]}">${st[0]}</span></div>
+  return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span><span class="ttl">${esc(e.memo) || AR.newEntry}</span><span class="status ${st[1]}">${st[0]}</span></div>
     <div class="muted small">${accDate(e.date)} · ${fmtMoney(e.total)} · ${esc(e.created_by_name)}${e.posted_by_name ? ` · ${AR.verifiedBy} ${esc(e.posted_by_name)}` : ''}${e.return_note ? ` · <span class="red">${esc(e.return_note)}</span>` : ''}</div>
     <table class="tbl lines"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.number)} · ${esc(accName(l))}${l.cost_center_name ? `<span class="muted"> — ${esc(l.cost_center_name)}</span>` : ''}${l.memo ? `<div class="tiny muted">${esc(l.memo)}</div>` : ''}</td><td class="right num">${l.debit ? fmtMoney(l.debit) : ''}</td><td class="right num">${l.credit ? fmtMoney(l.credit) : ''}</td></tr>`).join('')}</tbody></table></div>
     <div class="row">${e.status === 'draft' && canAccPost() && !mine && e.edited_by !== S.me.id ? `<button class="btn sm primary" data-act="entry-post" data-id="${e.id}">${AR.verifyPost}</button>` : ''}${e.status === 'draft' && canAccPost() && !mine ? `<button class="btn sm" data-act="entry-return" data-id="${e.id}">${AR.returnW}</button>` : ''}
@@ -103,7 +103,7 @@ export async function loadFinance(pid) {
 }
 function entryForm(e) {
   const A = S.acc; const opts = A.accounts.filter((a) => a.level === 'detail' && a.active).map((a) => `<option value="${a.id}" data-cc="${esc(a.cc_type)}">${esc(a.number)} · ${esc(accName(a))}</option>`).join('');
-  const line = (l = {}) => `<tr class="jl"><td><select class="select" name="account" aria-label="${AR.account}">${'<option value="">' + AR.account + '…</option>' + opts}</select></td><td><select class="select" name="cc" aria-label="${AR.costCenter}">${ccOptions('')}</select></td><td><input class="input" name="lmemo" value="${esc(l.memo || '')}" maxlength="200" placeholder="${L('اختياري', 'optional')}" aria-label="${L('بيان السطر', 'Line note')}"></td><td><input class="input num" name="debit" type="number" step="0.01" min="0" value="${l.debit || ''}" placeholder="0.00" aria-label="${AR.debit}"></td><td><input class="input num" name="credit" type="number" step="0.01" min="0" value="${l.credit || ''}" placeholder="0.00" aria-label="${AR.credit}"></td><td><button type="button" class="btn sm ghost danger" data-act="jl-del" aria-label="${L('حذف السطر', 'Remove line')}">✕</button></td></tr>`;
+  const line = (l = {}) => `<tr class="jl"><td><select class="select" name="account" aria-label="${AR.account}">${'<option value="">' + AR.account + '…</option>' + opts}</select></td><td><select class="select" name="cc" aria-label="${AR.costCenter}">${ccOptions('')}</select></td><td><input class="input" name="lmemo" value="${esc(l.memo || '')}" maxlength="200" placeholder="${L('اختياري', 'optional')}" aria-label="${L('بيان السطر', 'Line note')}"></td><td><input class="input num" name="debit" type="number" step="0.01" min="0" value="${l.debit || ''}" placeholder="0.00" aria-label="${AR.debit}"></td><td><input class="input num" name="credit" type="number" step="0.01" min="0" value="${l.credit || ''}" placeholder="0.00" aria-label="${AR.credit}"></td><td><button type="button" class="btn sm ghost danger" data-act="jl-del" aria-label="${L('حذف السطر', 'Remove line')}">${icon('x')}</button></td></tr>`;
   const lines = (e ? e.lines : [{}, {}]).map(line).join('');
   return rtl(`<h2>${AR.entryTitle(e)}</h2><p class="lead">${AR.entryLead}</p>
     <form data-form="entry" data-id="${e ? e.id : ''}"><div class="two"><label class="field"><span>${AR.date}</span><input class="input" name="date" type="date" value="${e ? esc(e.date) : localDate()}" required></label><label class="field"><span>${AR.desc}</span><input class="input" name="memo" value="${e ? esc(e.memo) : ''}" placeholder="${AR.memoPh || ''}" required></label></div>
