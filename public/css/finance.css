@@ -1,9 +1,9 @@
 /* MK Roots Finance: the finance board in the DentFlow look (spec §5, §7.5). One look only: flat panels with a 1px hairline,
    8px corners, the shared components (buttons, status badges, .progress, tables in .tbl-wrap), the six type sizes and two
-   weights, short fades only. Solid gold stays on the main button, the active menu item, focus rings and the logo; the
-   income series uses the "In progress" gold tint and gold line (--st-progress-bg / --st-progress-fg), never a solid gold fill. */
-.fin { --fin-exp-bg: rgba(163, 154, 140, .14); /* the expenses series: a muted tint under a muted line */
-  display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); min-height: 100vh; }
+   weights, short fades only. Solid gold stays on the main button, the active menu item, focus rings and the logo. The chart's
+   income series is the "In progress" gold mixed into the panel (a warm, clearly muted gold, never the solid gold); expenses
+   are a cool neutral grey, and in the line view a dashed line, so the two never depend on colour alone. */
+.fin { display: grid; grid-template-columns: var(--rail) minmax(0, 1fr); min-height: 100vh; }
 
 /* ---------- side menu: the same rail, menu items and footer as DentFlow's own ---------- */
 .fin-side { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: var(--sp-4); padding: var(--sp-24) var(--sp-16) var(--sp-16); border-inline-end: 1px solid var(--hairline); background: var(--panel); overflow-y: auto; }
@@ -71,9 +71,14 @@
 .fhero-body { display: grid; grid-template-columns: minmax(0, 1fr) 210px; gap: var(--sp-24); margin-top: var(--sp-24); }
 .flegend-top { display: flex; flex-wrap: wrap; gap: var(--sp-16); margin-bottom: var(--sp-8); font-size: var(--fs-12); color: var(--muted); }
 .flegend-top span { display: flex; align-items: center; gap: var(--sp-8); }
-.lg { display: inline-block; width: 12px; height: 12px; border-radius: 2px; border: 1px solid; }
-.lg.inc { background: var(--st-progress-bg); border-color: var(--st-progress-fg); }
-.lg.exp { background: var(--fin-exp-bg); border-color: var(--muted); }
+.lg { display: inline-block; flex: none; width: 12px; height: 12px; border-radius: 2px; }
+/* the two series: legend swatches and bars share one fill each */
+.fb.inc, .lg.inc { background: color-mix(in srgb, var(--st-progress-fg) 70%, var(--panel)); }
+.fb.exp, .lg.exp { background: color-mix(in srgb, var(--muted) 50%, var(--panel)); }
+/* in the line view the legend shows the lines themselves: solid income, dashed expenses */
+.fhero[data-chart="line"] .flegend-top .lg { width: 16px; height: 0; border-radius: 0; background: none; border-top: 2px solid var(--muted); }
+.fhero[data-chart="line"] .flegend-top .lg.inc { border-top-color: var(--st-progress-fg); }
+.fhero[data-chart="line"] .flegend-top .lg.exp { border-top-style: dashed; }
 
 .fchart { position: relative; display: grid; grid-template-columns: 40px minmax(0, 1fr); grid-template-rows: 248px auto; direction: ltr; }
 .fyaxis { position: relative; }
@@ -85,17 +90,17 @@
 .fcol::before { content: ''; position: absolute; inset: 0 4%; border-radius: var(--radius); background: transparent; transition: background var(--dur-fast); }
 .fcol:hover::before { background: var(--raised); }
 .fcol:focus-visible { outline-offset: -2px; }
-/* income and expenses side by side: tinted columns under a 1px line (no hatching, no glow) */
-.fb { --h: 0%; position: absolute; bottom: 0; height: var(--h); border: 1px solid; border-bottom: 0; border-radius: 4px 4px 0 0; transition: opacity var(--dur); }
-.fb.inc { left: 14%; right: calc(50% + 1px); background: var(--st-progress-bg); border-color: var(--st-progress-fg); }
-.fb.exp { left: calc(50% + 1px); right: 14%; background: var(--fin-exp-bg); border-color: var(--muted); }
+/* income and expenses side by side: flat solid columns (no hatching, no glow) */
+.fb { --h: 0%; position: absolute; bottom: 0; height: var(--h); border-radius: 2px 2px 0 0; transition: opacity var(--dur); }
+.fb.inc { left: 14%; right: calc(50% + 1px); }
+.fb.exp { left: calc(50% + 1px); right: 14%; }
 .fchart.play .fb { animation: fade var(--dur) both; }
 .fchart[data-type="line"] .fb { opacity: 0; pointer-events: none; animation: none; }
 .fsvg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; transition: opacity var(--dur); }
 .fchart[data-type="bar"] .fsvg { opacity: 0; }
 .fsvg .ln { fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .fsvg .ln.inc { stroke: var(--st-progress-fg); }
-.fsvg .ln.exp { stroke: var(--muted); }
+.fsvg .ln.exp { stroke: var(--muted); stroke-dasharray: 6 4; } /* dashed: told apart without colour */
 .fsvg .dot { stroke: var(--panel); stroke-width: 2; }
 .fsvg .dot.inc { fill: var(--st-progress-fg); }
 .fsvg .dot.exp { fill: var(--muted); }

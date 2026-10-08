@@ -38,12 +38,31 @@ async function openFinance(page, lang, sub = 'overview') {
 }
 const realErrors = (page) => page.consoleErrors.filter((e) => !/status of 401/.test(e));
 
-// contrast of a computed rgb()/rgba() colour on the panel colour
-function contrastOnPanel(css) {
-  const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(css); assert.ok(m, css);
-  const a = m[4] === undefined ? 1 : +m[4], c = [1, 2, 3].map((i, k) => +m[i] * a + PANEL[k] * (1 - a));
-  const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
-  const [x, y] = [lum(c), lum(PANEL)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05);
+// A computed colour as [r, g, b] (0-255) laid over the panel. Accepts rgb()/rgba() and the color(srgb …) form that color-mix() computes to.
+function rgbOnPanel(css) {
+  let m = /^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/.exec(css), c, a;
+  if (m) { c = [+m[1], +m[2], +m[3]]; a = m[4] === undefined ? 1 : +m[4]; }
+  else { m = /^color\(srgb ([\d.]+) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)$/.exec(css); assert.ok(m, `not a colour: ${css}`); c = [+m[1] * 255, +m[2] * 255, +m[3] * 255]; a = m[4] === undefined ? 1 : +m[4]; }
+  return c.map((x, k) => x * a + PANEL[k] * (1 - a));
+}
+const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+const contrast = (p, q) => { const [x, y] = [lum(p), lum(q)].sort((s, t) => t - s); return (x + 0.05) / (y + 0.05); };
+const contrastOnPanel = (css) => contrast(rgbOnPanel(css), PANEL);
+// Where a colour sits on the line from the panel to the gold (t: 0 = panel, 1 = solid gold) and how far off that line it is (RGB units).
+function goldMix(css) {
+  const c = rgbOnPanel(css), G = [201, 164, 108], d = G.map((g, k) => g - PANEL[k]);
+  const t = c.reduce((s, x, k) => s + (x - PANEL[k]) * d[k], 0) / d.reduce((s, x) => s + x * x, 0);
+  return { t, off: Math.hypot(...c.map((x, k) => x - (PANEL[k] + t * d[k]))) };
+}
+const chroma = (css) => { const c = rgbOnPanel(css); return (Math.max(...c) - Math.min(...c)) / 255; };
+// the two chart series must be told apart at a glance: different brightness, warm gold against a near-grey, both visible on the panel
+function assertSeriesApart(inc, exp, where) {
+  const m = goldMix(inc), ratio = contrast(rgbOnPanel(inc), rgbOnPanel(exp));
+  assert.ok(m.off < 2 && m.t >= 0.5 && m.t <= 0.9, `${where}: income is the gold mixed into the panel, clearly filled but not the solid gold: ${inc} ${J(m)}`);
+  assert.ok(chroma(exp) < 0.06, `${where}: expenses are a neutral grey: ${exp} chroma ${chroma(exp).toFixed(3)}`);
+  assert.ok(chroma(inc) - chroma(exp) >= 0.15, `${where}: income is clearly warmer than expenses`);
+  assert.ok(ratio >= 1.4, `${where}: income and expenses differ in brightness (${ratio.toFixed(2)}:1)`);
+  assert.ok(contrastOnPanel(inc) >= 3 && contrastOnPanel(exp) >= 2, `${where}: both fills stand out from the panel (${contrastOnPanel(inc).toFixed(2)}, ${contrastOnPanel(exp).toFixed(2)})`);
 }
 
 // Everything inside .fin: sizes, weights, gradients, shadows, glows and solid gold backgrounds.
@@ -76,9 +95,14 @@ test('a stored Neon choice is cleared and Finance draws in the gold colours (Ara
       assert.notEqual(await page.eval(`document.documentElement.dataset.fin`), 'neon', `${lang}: no Neon theme on <html>`);
       assert.equal(await page.eval(`document.documentElement.dataset.fin`), 'gold', `${lang}: Finance runs in its one look`);
       const bar = await page.eval(`getComputedStyle(document.querySelector('.fchart .fb.inc')).backgroundColor`);
-      assert.ok([GOLD, GOLD_TINT].includes(bar), `${lang}: the first income bar is gold or the gold tint: ${bar}`);
-      const sw = await page.eval(`getComputedStyle(document.querySelector('.flegend-top .lg.inc')).backgroundColor`);
-      assert.equal(sw, bar, `${lang}: the legend swatch matches the bar`);
+      // the first income bar is the gold family (the In-progress gold mixed into the panel), never the solid gold or a 14% ghost
+      assert.ok(![GOLD, GOLD_TINT].includes(bar), `${lang}: ${bar}`);
+      const expBar = await page.eval(`getComputedStyle(document.querySelector('.fchart .fb.exp')).backgroundColor`);
+      assertSeriesApart(bar, expBar, `${lang} bars`);
+      // legend: solid swatches matching the bars (no outlined, checkbox-like boxes)
+      const sw = await page.eval(`[...document.querySelectorAll('.flegend-top .lg')].map((e) => { const s = getComputedStyle(e); return { bg: s.backgroundColor, border: s.borderTopWidth, label: e.parentElement.textContent.trim() }; })`);
+      assert.deepEqual(sw.map((s) => [s.bg, s.border]), [[bar, '0px'], [expBar, '0px']], `${lang}: ${J(sw)}`);
+      assert.deepEqual(sw.map((s) => s.label), lang === 'ar' ? ['الإيرادات', 'المصروفات'] : ['Income', 'Expenses']);
       assert.equal(await page.eval(`document.querySelectorAll('[data-act=fin-theme], .fin-toggle [data-v=neon]').length`), 0, `${lang}: no theme switch`);
     }
     // a full page load with 'neon' stored (someone who picked Neon in 1.1 opens 1.2 straight on Finance)
@@ -144,7 +168,15 @@ test('accounts are a plain table (number, name, balance); budgets use .progress;
       assert.equal(t.rows.length, 4, J(t.rows));
       assert.deepEqual(t.rows.map((r) => r[0]), ['1232', '1231', '1221 · 1222', '2111 · 2112']);
       assert.deepEqual(t.rows.map((r) => r[1]), lang === 'ar' ? ['البنوك', 'الخزينة', 'مستحق من العملاء', 'مستحق للموردين'] : ['Bank', 'Cash box', 'Customers owe you', 'You owe suppliers']);
-      for (const r of t.rows) assert.match(r[2], /^-?[\d,]+(\.\d+)?$/, `a plain balance, no masked card number: ${J(r)}`);
+      // whole pounds, like every other figure on the overview (no masked card number, no .00)
+      for (const r of t.rows) assert.match(r[2], /^-?\d{1,3}(,\d{3})*$/, `a plain whole-pound balance: ${J(r)}`);
+      const statFmt = await page.eval(`[...document.querySelectorAll('.fstat-v .num, .fbig .num')].map((e) => e.textContent)`);
+      for (const s of statFmt.filter((x) => !/[%—]/.test(x))) assert.match(s, /^-?\d{1,3}(,\d{3})*$/, `overview figure ${J(s)}`);
+      // the change against the previous period keeps its sign on the left in Arabic too ("+171.2%", not "171.2%+")
+      const deltas = await page.eval(`[...document.querySelectorAll('.fstats .fdelta')].map((e) => { const n = e.firstChild, a = document.createRange(), b = document.createRange(); a.setStart(n, 0); a.setEnd(n, 1); b.setStart(n, 1); b.setEnd(n, 2);
+        return { text: e.textContent, dir: getComputedStyle(e).direction, signLeft: a.getBoundingClientRect().left < b.getBoundingClientRect().left }; })`);
+      assert.ok(deltas.length >= 2, J(deltas));
+      for (const d of deltas) { assert.match(d.text, /^[+−]\d+\.\d%$/, J(d)); assert.equal(d.dir, 'ltr', `${lang}: ${J(d)}`); assert.equal(d.signLeft, true, `${lang}: the sign sits left of the digits: ${J(d)}`); }
       assert.ok(t.money, 'balances are .num');
       assert.ok(!(await page.eval(`/····/.test(document.querySelector('.fin').innerText)`)), 'no masked card numbers');
       const bud = await page.eval(`[...document.querySelectorAll('.fbud .progress')].map((p) => { const i = p.querySelector(':scope > i'); return { fill: i ? getComputedStyle(i).backgroundColor : null, w: i ? i.getBoundingClientRect().width : 0, h: p.getBoundingClientRect().height }; })`);
@@ -191,13 +223,16 @@ test('chart: readable axes (F27 .fxaxis), bars and line in the gold colours, too
       await page.eval(`${col}.dispatchEvent(new MouseEvent('mouseenter'))`);
       await page.eval(`window.dispatchEvent(new Event('scroll'))`);
       assert.equal(await page.eval(`!!document.querySelector('.ftip.on')`), false, `${lang}: hidden on scroll`);
-      // line chart: gold-coloured income line, muted expenses, no gradient fill, no glow
+      // line chart: a solid gold-coloured income line, a dashed muted expenses line (told apart without colour), no gradient fill, no glow;
+      // the legend switches to the same solid / dashed lines
       await page.eval(`document.querySelector('[data-act=fin-chart][data-t=line]').click()`);
       await page.waitFor(`document.querySelector('.fchart').dataset.type === 'line' && !!document.querySelector('.fsvg path.ln.inc')`);
-      const ln = await page.eval(`(() => { const p = document.querySelector('.fsvg path.ln.inc'), e = document.querySelector('.fsvg path.ln.exp'); return { inc: getComputedStyle(p).stroke, exp: getComputedStyle(e).stroke, glow: getComputedStyle(p).filter, grad: document.querySelectorAll('.fsvg linearGradient, .fsvg [fill^="url("]').length, on: document.querySelector('[data-act=fin-chart].on')?.dataset.t }; })()`);
-      assert.deepEqual(ln, { inc: GOLD, exp: 'rgb(163, 154, 140)', glow: 'none', grad: 0, on: 'line' }, `${lang}: ${J(ln)}`);
+      const ln = await page.eval(`(() => { const p = document.querySelector('.fsvg path.ln.inc'), e = document.querySelector('.fsvg path.ln.exp'), lg = (k) => { const s = getComputedStyle(document.querySelector('.flegend-top .lg.' + k)); return [s.borderTopStyle, s.borderTopColor, s.height]; };
+        return { inc: getComputedStyle(p).stroke, exp: getComputedStyle(e).stroke, incDash: getComputedStyle(p).strokeDasharray, expDash: getComputedStyle(e).strokeDasharray, glow: getComputedStyle(p).filter, grad: document.querySelectorAll('.fsvg linearGradient, .fsvg [fill^="url("]').length, on: document.querySelector('[data-act=fin-chart].on')?.dataset.t, lgInc: lg('inc'), lgExp: lg('exp') }; })()`);
+      assert.deepEqual({ ...ln, expDash: ln.expDash !== 'none' }, { inc: GOLD, exp: 'rgb(163, 154, 140)', incDash: 'none', expDash: true, glow: 'none', grad: 0, on: 'line', lgInc: ['solid', GOLD, '2px'], lgExp: ['dashed', 'rgb(163, 154, 140)', '2px'] }, `${lang}: ${J(ln)}`);
       await page.eval(`document.querySelector('[data-act=fin-chart][data-t=bar]').click()`);
       assert.equal(await page.eval(`document.querySelector('.fchart').dataset.type`), 'bar');
+      assert.equal(await page.eval(`getComputedStyle(document.querySelector('.flegend-top .lg.inc')).borderTopStyle`), 'none', `${lang}: back to solid swatches`);
       // a range change reloads the chart (4 weekly bars)
       await page.eval(`(() => { const s = document.querySelector('[data-fin-range]'); s.value = '4w'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await page.waitFor(`document.querySelectorAll('.fchart .fcol').length === 4`, 10000);

@@ -190,6 +190,30 @@ test('the gold rule: var(--gold*) only on the main button, the active tab or men
   assert.deepEqual(nearGold('a { color: rgba(201, 164, 108, .3); b: #cba66e; c: #c9a46c; d: #A39A8C; e: rgb(27,26,24) }'), ['rgba(201, 164, 108', '#cba66e', '#c9a46c']);
 });
 
+// Task 18 fix: --st-progress-fg is the gold itself (#C9A46C), kept as its own token for the "In progress" status. It may only
+// colour that status (the badge, the phase chip, the accepted request, the current step, the chosen urgency) and the Finance
+// chart's income series (bar, legend swatch, line, point); anywhere else it would be gold by another name.
+function progressFgAllowed(sel, file) {
+  const subj = subjectOf(sel);
+  if (/^\.(?:badge\.st-progress|status\.accepted|phase\.in_progress|step\.current)$/.test(subj)) return true;
+  if (/^\.urgency-pick button\.on$/.test(sel.trim())) return true;
+  return file === 'finance.css' && /^\.(?:fb|lg|ln|dot)\.inc$/.test(subj);
+}
+test('the gold rule has no back door: var(--st-progress-fg) only on the In progress status and the Finance income series', () => {
+  let uses = 0;
+  for (const [f, css] of files) {
+    if (f === 'tokens.css') continue;
+    for (const { sels, body } of rulesOf(css)) if (/var\(--st-progress-fg\)/.test(body)) for (const sel of sels) { uses++; assert.ok(progressFgAllowed(sel, f), `${f}: "${sel}" uses --st-progress-fg (the gold)`); }
+  }
+  assert.ok(uses >= 8, `found ${uses} uses`);
+  for (const f of fs.readdirSync(path.join(PUB, 'js')).filter((x) => x.endsWith('.js'))) assert.doesNotMatch(fs.readFileSync(path.join(PUB, 'js', f), 'utf8'), /var\(--st-progress-fg\)/, `${f}: page code writes the gold through the status token`);
+  // the rule itself
+  for (const [s, f] of [['.badge.st-progress', 'components.css'], ['.status.accepted', 'components.css'], ['.phase.in_progress', 'projects.css'], ['.drawer .step.current', 'projects.css'], ['.urgency-pick button.on', 'components.css'],
+    ['.fb.inc', 'finance.css'], ['.fsvg .ln.inc', 'finance.css'], ['.fhero[data-chart="line"] .flegend-top .lg.inc', 'finance.css'], ['.fsvg .dot.inc', 'finance.css']]) assert.equal(progressFgAllowed(s, f), true, `${s} in ${f}`);
+  for (const [s, f] of [['a', 'components.css'], ['.notif.unread', 'shell.css'], ['.badge.st-progress .count', 'components.css'], ['button.on', 'components.css'], ['.tab.active', 'components.css'],
+    ['.fb.inc', 'projects.css'], ['.fb.inc .x', 'finance.css'], ['.fin-queue b', 'finance.css'], ['.fb.exp', 'finance.css']]) assert.equal(progressFgAllowed(s, f), false, `${s} in ${f}`);
+});
+
 // Task 17: page code writes no gold and no fixed spacing or type inline. An inline style="" in public/js only carries a value
 // computed from data (a width in %, a department colour, a position), never margin, padding, gap or font. finance.js is checked too (Task 18).
 const jsFilesChecked = () => fs.readdirSync(path.join(PUB, 'js')).filter((f) => f.endsWith('.js') && f !== 'format.js');

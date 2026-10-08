@@ -58,14 +58,15 @@ const finLoc = () => (finLang() === 'ar' ? 'ar-EG-u-nu-latn' : 'en-GB');
 const finDate = (s, o) => new Date(s + 'T00:00:00').toLocaleDateString(finLoc(), o || { day: 'numeric', month: 'short' });
 const finBucketLabel = (b, n) => (b.kind === 'day' ? finDate(b.from, { weekday: 'short' }) : b.kind === 'month' ? finDate(b.from, { month: 'short' }) : n > 6 ? stripBidi(finDate(b.from, { day: 'numeric', month: 'numeric' })) : finDate(b.from));
 const finInitials = (n) => ([...(String(n).match(/[\p{L}\p{N}]+/gu) || ['?'])].slice(0, 2).map((w) => [...w][0]).join('') || '?').toUpperCase();
-// a change against the previous period, as a signed percentage: green when it is good news, red when it is not
-const finDelta = (pct, goodUp) => { if (pct == null) return ''; const up = pct >= 0, good = up === goodUp; return `<span class="fdelta ${good ? 'good' : 'bad'}">${up ? '+' : '−'}${Math.abs(pct).toFixed(1)}%</span> `; };
+// a change against the previous period, as a signed percentage: green when it is good news, red when it is not.
+// .num makes it a left-to-right island, so Arabic shows "+171.2%" and not "171.2%+".
+const finDelta = (pct, goodUp) => { if (pct == null) return ''; const up = pct >= 0, good = up === goodUp; return `<span class="fdelta num ${good ? 'good' : 'bad'}">${up ? '+' : '−'}${Math.abs(pct).toFixed(1)}%</span> `; };
 // budget use: 90% and over is a warning (amber), 100% and over a problem (red)
 const finBudCls = (used) => (used != null && used >= 100 ? 'over' : used != null && used >= 90 ? 'hot' : '');
 // "483,600 of 780,000" and "work done 44%": each number is its own left-to-right island, so Arabic keeps the words in order
 const finOf = (a, b, T) => `<span><span class="num">${finInt(a)}</span> ${T.of} <span class="num">${finInt(b)}</span></span>`;
 const finDone = (pct, T) => `<span>${T.workDone} <span class="num">${pct}%</span></span>`;
-const PHASE_BADGE ={ brief: 'st-brief', in_progress: 'st-progress', review: 'st-waiting', delivered: 'st-done' };
+const PHASE_BADGE = { brief: 'st-brief', in_progress: 'st-progress', review: 'st-waiting', delivered: 'st-done' };
 const finSkeleton = () => `<div class="fgrid no-enter"><div class="fp fhero fsk"></div><div class="fp faccts fsk"></div><div class="fp fbud fsk"></div><div class="fp fmix fsk"></div><div class="fp fgauge fsk"></div></div>`;
 
 // ---------- shell
@@ -88,7 +89,7 @@ async function viewFinance(sub) {
 }
 ACT['fin-lang'] = (el) => { store.set('df_fin_lang', el.dataset.v); reload(); };
 ACT['fin-chart'] = (el) => {
-  FIN.chart = el.dataset.t; const c = $('.fchart'); if (!c) return; c.dataset.type = FIN.chart;
+  FIN.chart = el.dataset.t; const c = $('.fchart'); if (!c) return; c.dataset.type = FIN.chart; const hero = c.closest('.fhero'); if (hero) hero.dataset.chart = FIN.chart;
   $$('[data-act=fin-chart]').forEach((b) => { b.classList.toggle('on', b === el); b.setAttribute('aria-pressed', String(b === el)); });
   if (FIN.chart === 'line') finDrawLines(); else { c.classList.remove('play'); void c.offsetWidth; c.classList.add('play'); }
 };
@@ -143,7 +144,7 @@ function finPaint(d, enter) {
       <div class="fbrow-bot">${finOf(x.costs, x.budget, T)}${x.progress != null ? finDone(x.progress, T) : ''}</div></a>`; };
   const margin = t.margin == null ? null : Number(t.margin);
   const html = `<div class="fgrid ${enter ? '' : 'no-enter'}">
-    <section class="fp fhero"><div class="fhero-top"><div><div class="flabel">${T.netResult} <span class="badge ${t.net >= 0 ? 'st-done' : 'st-problem'}">${t.net >= 0 ? T.profit : T.loss}</span></div>
+    <section class="fp fhero" data-chart="${FIN.chart}"><div class="fhero-top"><div><div class="flabel">${T.netResult} <span class="badge ${t.net >= 0 ? 'st-done' : 'st-problem'}">${t.net >= 0 ? T.profit : T.loss}</span></div>
       <div class="fbig"><small>${esc(cur)}</small><span class="num">${f(t.net)}</span></div><div class="fsmall">${esc(finDate(d.from))} – ${esc(finDate(d.to, { day: 'numeric', month: 'short', year: 'numeric' }))}</div></div>
       <div class="fctl"><select class="select fsel" data-fin-range aria-label="range">${rangeOpts.map((r) => `<option value="${r}" ${FIN.range === r ? 'selected' : ''}>${T['r' + r]}</option>`).join('')}</select><select class="select fsel" data-fin-scope aria-label="scope">${scopeOpts}</select>
         <div class="fseg" role="group" aria-label="${T.chartType}">${[['bar', T.bars], ['line', T.line]].map(([k, l]) => `<button type="button" data-act="fin-chart" data-t="${k}" class="${FIN.chart === k ? 'on' : ''}" aria-pressed="${FIN.chart === k}">${l}</button>`).join('')}</div></div></div>
@@ -151,7 +152,7 @@ function finPaint(d, enter) {
         <div class="fstats">${stat(T.income, t.income, finDelta(dInc, true))}${stat(T.expenses, t.expenses, finDelta(dExp, false))}${stat(T.cashBank, d.cash.now, finDelta(dCash, true), T.vsStart + (FIN.scope ? ' · ' + T.wholeNote : ''))}</div></div></section>
     <section class="fp faccts"><div class="fp-head"><h3>${T.accounts}</h3><span class="fsmall">${T.asOf} ${esc(finDate(b.as_of))} · ${T.companyWide} · ${esc(cur)}</span></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>${T.accNo}</th><th>${T.accName}</th><th class="right">${T.accBal}</th></tr></thead>
-        <tbody>${accts.map(([num, val, name]) => `<tr><td class="num">${num}</td><td>${name}</td><td class="right num">${fmtMoney(val)}</td></tr>`).join('')}</tbody></table></div>
+        <tbody>${accts.map(([num, val, name]) => `<tr><td class="num">${num}</td><td>${name}</td><td class="right num">${f(val)}</td></tr>`).join('')}</tbody></table></div>
       ${d.projects.length ? `<div class="fjump"><div class="flabel">${T.jump}</div><div class="favs">${d.projects.map((p) => `<a class="fav" href="#/finance/projects" data-fin-focus="${p.id}" title="${esc(p.name)}" style="--c:${esc(p.department_color)}">${esc(finInitials(p.name))}</a>`).join('')}</div></div>` : ''}</section>
     <section class="fp fbud"><div class="fp-head"><h3>${T.budgets}</h3><a class="flink" href="#/finance/projects">${T.toBoard}</a></div>${d.budgets.length ? `<div class="fbrows">${d.budgets.slice(0, 4).map(bud).join('')}</div>` : `<div class="fempty"><b>${T.noBudgets}</b><p>${T.setBudgets}</p></div>`}</section>
     <section class="fp fmix"><div class="flabel">${T.revMix}</div>${seg(d.mix.revenue)}<div class="flabel mt-24">${T.expMix}</div>${seg(d.mix.expenses)}</section>
