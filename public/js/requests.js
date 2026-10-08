@@ -1,15 +1,21 @@
 /* DentFlow requests and problems: their rows, and accept, done, decline, report, escalate, resolve and reopen. */
 import { S, ACT, FORM, api, $, $$, modal, toast, reload, after, isOversight } from './core.js';
-import { esc, ago, urgencyMeter, URGENCY, STATUS, ROLE, projectLink } from './format.js';
+import { esc, ago, fmtDate, fmtTime, urgencyMeter, URGENCY, STATUS, ROLE, projectLink, icon } from './format.js';
+import { dropzone, withFile } from './upload.js';
 
+// "Accepted by <name> · 8 Oct 2026 09:05 PM" (spec 17.11). Names go inside <bdi>, the date and time are the fixed Western-digit text.
+const stamp = (iso) => (iso ? ` · ${fmtDate(iso)} ${fmtTime(iso)}` : '');
+const NOTE_LABEL = { done: 'Done note', declined: 'Decline reason' }; // the note is labelled by the status it was written for
 export function reqRow(r) {
   const canHandle = isOversight() || (S.me.role === 'lead' && S.me.department_id === r.to_department_id) || S.me.id === r.tagged_user_id;
   const active = r.status === 'open' || r.status === 'accepted';
+  const who = [r.accepted_by_name ? `Accepted by <bdi>${esc(r.accepted_by_name)}</bdi>${stamp(r.accepted_at)}` : '',
+    r.done_by_name && (r.status === 'done' || r.status === 'declined') ? `${r.status === 'done' ? 'Done' : 'Declined'} by <bdi>${esc(r.done_by_name)}</bdi>${stamp(r.resolved_at)}` : ''].filter(Boolean);
   return `<div class="item"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(r.urgency)}<span class="ttl" dir="auto">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
     <div class="muted small"><bdi>${esc(r.from_name)}</bdi> asked <bdi>${esc(r.to_name)}</bdi>${r.tagged_name ? ` (<bdi>${esc(r.tagged_name)}</bdi>)` : ''}${r.project_name ? ` · ${projectLink(r.project_name, r.project_id, 'requests', r.project_visible)}` : ''} · <bdi>${esc(r.created_by_name)}</bdi>, ${ago(r.created_at)}</div>
-    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">Response: ${esc(r.response)}</div>` : ''}</div>
-    ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="done">Mark done</button><button class="btn sm quiet danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
+    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${who.length ? `<div class="small muted mt-4">${who.join(' · ')}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">${NOTE_LABEL[r.status] || 'Response'}: ${esc(r.response)}</div>` : ''}${r.done_file ? `<div class="small mt-4">${icon('file')} <a href="/api/files/${r.done_file.id}/download" dir="auto">${esc(r.done_file.original_name)}</a></div>` : ''}</div>
+    ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm" data-act="req-done" data-id="${r.id}">Mark done</button><button class="btn sm quiet danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
   </div></div>`;
 }
 export function escRow(e, showDept) {
@@ -41,6 +47,7 @@ Object.assign(ACT, {
     <label class="field"><span>Details</span><textarea class="textarea" name="details"></textarea></label><div class="field"><span>Urgency</span>${urgencyPicker(2)}</div>
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Send request</button></div></form>`, true); loadTagUsers(); },
   'req-status': async (el) => { try { await api.patch(`/api/requests/${el.dataset.id}`, { status: el.dataset.status }); toast('Request ' + el.dataset.status); reload(); } catch (e) { toast(e.message, 'err'); } },
+  'req-done': (el) => modal(`<h2>Mark this request done</h2><p class="lead">The asking department is told. You can add a note and a file they can open.</p><form data-form="req-done"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Done note (optional)</span><textarea class="textarea" name="response" maxlength="1000"></textarea></label><div class="field"><span>Attach a file (optional)</span>${dropzone('Drop a file here or click to choose')}</div><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Mark done</button></div></form>`),
   'req-decline': (el) => modal(`<h2>Decline this request</h2><form data-form="req-decline"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Why?</span><textarea class="textarea" name="response" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Decline</button></div></form>`),
   'new-problem': (el) => { const pid = el.dataset.project, did = el.dataset.dept; modal(`<h2>Report a problem</h2><p class="lead">The coordinator, the CEO and your lead are notified immediately. Set how urgent it is.</p><form data-form="add-problem">${pid ? `<input type="hidden" name="project_id" value="${pid}">` : `<input type="hidden" name="department_id" value="${did}"><label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions()}</select></label>`}
     <label class="field"><span>Problem</span><input class="input" name="title" placeholder="e.g. Compressor delivery delayed two weeks" required></label><label class="field"><span>Details</span><textarea class="textarea" name="details"></textarea></label>
@@ -51,6 +58,8 @@ Object.assign(ACT, {
 });
 Object.assign(FORM, {
   'add-request': async (f, d) => { await api.post('/api/requests', d); after('Request sent'); },
+  // the file is uploaded as kind "submission" with no project (17.11), then linked by the PATCH that marks the request done
+  'req-done': async (f, d) => { const up = await withFile(f, { kind: 'submission' }); await api.patch(`/api/requests/${d.id}`, { status: 'done', response: d.response, ...(up ? { done_file_id: up.id } : {}) }); after('Request done'); },
   'req-decline': async (f, d) => { await api.patch(`/api/requests/${d.id}`, { status: 'declined', response: d.response }); after('Request declined'); },
   'add-problem': async (f, d) => { await api.post('/api/escalations', d); after('Problem reported'); },
   'esc-resolve': async (f, d) => { await api.patch(`/api/escalations/${d.id}`, { status: 'resolved', resolution: d.resolution }); after('Problem resolved'); },

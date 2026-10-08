@@ -104,7 +104,9 @@ test('A13: request project must belong to the requesting department; status tran
   assert.deepEqual(res(await slead.req('PATCH', `/api/requests/${id}`, { status: 'done' })), [409, 'This request is already declined.']);
 });
 
-test('accepted_by backfill runs on every start (rows written by 1.1)', async () => {
+// Task 25: the activity-log part of the backfill runs once (settings.migr_accepted_by_backfill); the test removes the flag, as an upgrade from 1.1 has none.
+// The cheap "accepted rows stamped through resolved_*" part still runs on every start, so that part is checked on both restarts.
+test('accepted_by backfill: rows written by 1.1 are filled on upgrade (activity part once, resolved_* part every start)', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-t11-'));
   try {
     let s = await startDemo({ dataDir: dir });
@@ -125,10 +127,11 @@ test('accepted_by backfill runs on every start (rows written by 1.1)', async () 
       db.prepare('UPDATE requests SET accepted_by=?, accepted_at=? WHERE id=?').run(ceo, '2026-09-09T09:09:09.000Z', idX); // already filled: must not be rewritten
       db.prepare('UPDATE requests SET accepted_by=NULL, accepted_at=NULL, resolved_by=NULL, resolved_at=NULL WHERE id=?').run(idR);
       db.prepare('DELETE FROM activity WHERE entity_type=? AND entity_id=? AND action=?').run('request', idL, 'request_accepted');
+      db.prepare('DELETE FROM settings WHERE key=?').run('migr_accepted_by_backfill'); // 1.1 never set it
       return { slead, ceo, latest: db.prepare(`SELECT created_at FROM activity WHERE action='request_accepted' AND entity_type='request' AND entity_id=? ORDER BY created_at DESC, id DESC LIMIT 1`).get(idD).created_at };
     });
     const read = (id) => withDb(dir, (db) => db.prepare('SELECT accepted_by, accepted_at, resolved_by, resolved_at FROM requests WHERE id=?').get(id));
-    for (let start = 0; start < 2; start++) { // twice: the backfill is idempotent and not a once-only step
+    for (let start = 0; start < 2; start++) { // twice: the backfill is idempotent
       s = await startDemo({ dataDir: dir, args: [] });
       await s.stop(); assert.deepEqual(s.errors(), []);
       const rowA = read(idA), rowD = read(idD), rowX = read(idX), rowL = read(idL), rowR = read(idR);

@@ -292,13 +292,11 @@ addCol('sessions', 'created_at', 'TEXT'); addCol('sessions', 'ip', "TEXT NOT NUL
 // A13: who accepted a request is kept apart from who finished it (resolved_* now means done or declined only).
 addCol('requests', 'accepted_by', 'INTEGER REFERENCES users(id)'); addCol('requests', 'accepted_at', 'TEXT');
 addCol('submissions', 'signature_source', 'TEXT'); // 1.2: 'stored' = confirmed with the signature given when signing onto the project; NULL = drawn on the submission
-// Backfill on every start (never a once-only step), so rows written by 1.1 during a rollback are filled after the next upgrade. Only empty values are filled.
-db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`);
-for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined') AND accepted_by IS NULL`)) {
-  const a = q.get(`SELECT user_id, created_at FROM activity WHERE action='request_accepted' AND entity_type='request' AND entity_id=? AND user_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, r.id);
-  if (a) q.run(`UPDATE requests SET accepted_by=?, accepted_at=? WHERE id=? AND accepted_by IS NULL`, a.user_id, a.created_at, r.id);
-}
+addCol('requests', 'done_file_id', 'INTEGER REFERENCES files(id) ON DELETE SET NULL'); // 1.2: the optional file a request was finished with
+db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`); // cheap and index-free: runs on every start, only empty values are filled
 db.exec(`
+CREATE INDEX IF NOT EXISTS idx_activity_entity ON activity(entity_type, entity_id, action);
+
 CREATE TABLE IF NOT EXISTS logins (id INTEGER PRIMARY KEY, user_id INTEGER REFERENCES users(id) ON DELETE SET NULL, email TEXT NOT NULL,
   event TEXT NOT NULL, ip TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_logins_time ON logins(created_at);
@@ -308,6 +306,15 @@ CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, department_id INTEGER N
 `);
 const getSet = (k, d = '') => { const r = q.get(`SELECT value FROM settings WHERE key=?`, k); return r ? r.value : d; };
 const putSet = (k, v) => q.run(`INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, String(v));
+// Who accepted a request that is already done or declined: recovered from the activity log ONCE (the stored flag), so the scan does not run on
+// every start and a request that was reopened (accepted_by cleared on purpose) and finished again is never filled in from its old history.
+if (!getSet('migr_accepted_by_backfill')) {
+  for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined') AND accepted_by IS NULL`)) {
+    const a = q.get(`SELECT user_id, created_at FROM activity WHERE action='request_accepted' AND entity_type='request' AND entity_id=? AND user_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, r.id);
+    if (a) q.run(`UPDATE requests SET accepted_by=?, accepted_at=? WHERE id=? AND accepted_by IS NULL`, a.user_id, a.created_at, r.id);
+  }
+  putSet('migr_accepted_by_backfill', now());
+}
 
 // ---------------------------------------------------------------- departments and the tools each one gets
 const ALL_MODULES = ['projects', 'tasks', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots'];
@@ -653,6 +660,11 @@ const withProjectVisible = (u, rows) => { if (isOversight(u)) return rows.map((r
   if (!r.project_id) return { ...r, project_visible: true };
   if (!dep.has(r.project_id)) dep.set(r.project_id, (q.get(`SELECT department_id FROM projects WHERE id=?`, r.project_id) || {}).department_id);
   return { ...r, project_visible: canAccessDept(u, dep.get(r.project_id)) }; }); };
+// Request rows (17.11): who accepted it, who finished it, and the file it was finished with. done_file is {id, original_name} or null.
+const REQ_EXTRA_COLS = ', ab.name AS accepted_by_name, rb.name AS done_by_name, df.id AS df_id, df.original_name AS df_name';
+const REQ_EXTRA_JOINS = ' LEFT JOIN users ab ON ab.id=r.accepted_by LEFT JOIN users rb ON rb.id=r.resolved_by LEFT JOIN files df ON df.id=r.done_file_id';
+const shapeReq = ({ df_id, df_name, ...r }) => ({ ...r, done_file: df_id ? { id: df_id, original_name: df_name } : null });
+const requestRows = (u, rows) => withProjectVisible(u, rows.map(shapeReq));
 route('GET', '/api/overview', (ctx) => {
   if (!seesOverview(ctx.user)) forbid('Only the coordinator can see the overview.');
   const view = (rows) => withProjectVisible(ctx.user, rows);
@@ -669,9 +681,9 @@ route('GET', '/api/overview', (ctx) => {
       FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
       JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
       WHERE e.status='open' ORDER BY e.urgency DESC, e.created_at DESC LIMIT 20`)),
-    requests: view(q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name
+    requests: requestRows(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name${REQ_EXTRA_COLS}
       FROM requests r JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id
-      LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id
+      LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id${REQ_EXTRA_JOINS}
       WHERE r.status IN ('open','accepted') ORDER BY r.urgency DESC, r.created_at DESC LIMIT 20`)),
     activity: activityRows('1=1', 12),
   };
@@ -689,9 +701,9 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
     projects: projectRows('p.department_id=?', id),
     members: q.all(`SELECT id,name,role,email,COALESCE(phone,'') AS phone FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, id),
     templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, id),
-    requests: withProjectVisible(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name
+    requests: requestRows(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name${REQ_EXTRA_COLS}
       FROM requests r JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id
-      LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id
+      LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id${REQ_EXTRA_JOINS}
       WHERE r.from_department_id=? OR r.to_department_id=? ORDER BY (r.status IN ('open','accepted')) DESC, r.urgency DESC, r.created_at DESC LIMIT 100`, id, id)),
     escalations: withProjectVisible(ctx.user, q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
       FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
@@ -741,9 +753,9 @@ route('GET', '/api/projects/:id', (ctx) => {
     papers: q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id),
     escalations: q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by
       LEFT JOIN departments t ON t.id=e.escalated_to_department_id WHERE e.project_id=? ORDER BY (e.status='open') DESC, e.created_at DESC`, p.id),
-    requests: withProjectVisible(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, u.name AS created_by_name, g.name AS tagged_name FROM requests r
+    requests: requestRows(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, u.name AS created_by_name, g.name AS tagged_name${REQ_EXTRA_COLS} FROM requests r
       JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id JOIN users u ON u.id=r.created_by
-      LEFT JOIN users g ON g.id=r.tagged_user_id WHERE r.project_id=? ORDER BY r.created_at DESC`, p.id)),
+      LEFT JOIN users g ON g.id=r.tagged_user_id${REQ_EXTRA_JOINS} WHERE r.project_id=? ORDER BY r.created_at DESC`, p.id)),
   };
 });
 
@@ -812,7 +824,7 @@ route('POST', '/api/projects/:id/submissions', (ctx) => {
     sig = m.signature; sigSource = 'stored';
   } else { sig = String(b.signature || ''); if (!validSig(sig)) bad('Sign the submission before sending it.'); }
   // A7: only the person's own submission file that is not attached anywhere yet, or already attached to this same project (a resubmission)
-  const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND (project_id IS NULL OR project_id=?)`, fid, ctx.user.id, p.id)) bad('Attached file not found.');
+  const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND (project_id IS NULL OR project_id=?) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL)`, fid, ctx.user.id, p.id)) bad('Attached file not found.'); // a request's done file counts as attached (17.11)
   if (tid && q.get(`SELECT id FROM submissions WHERE project_id=? AND template_id=? AND status IN ('submitted','verified')`, p.id, tid)) bad('This task is already submitted or verified. Ask a lead to return it if it needs re-work.');
   const r = q.run(`INSERT INTO submissions (project_id,template_id,name,details,file_id,signature,signature_source,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?,?)`,
     p.id, tid || null, name, str(b.details), fid || null, sig, sigSource, ctx.user.id, now());
@@ -911,7 +923,9 @@ route('DELETE', '/api/levels/:id', (ctx) => {
 function fileAccess(user, f) {
   if (isOversight(user)) return true;
   if (f.kind === 'document') return deptMods(user.department_id).includes('documents') && (f.department_id == null || f.department_id === user.department_id); // A5
-  return f.department_id === user.department_id;
+  if (f.department_id === user.department_id) return true;
+  // 17.11: the done file of a request is also open to both departments of that request (and to no one else)
+  return f.kind === 'submission' && user.department_id != null && !!q.get(`SELECT id FROM requests WHERE done_file_id=? AND (from_department_id=? OR to_department_id=?)`, f.id, user.department_id, user.department_id);
 }
 route('POST', '/api/upload', async (ctx) => {
   const u = new URL(ctx.req.url, 'http://x'); const kind = u.searchParams.get('kind');
@@ -1015,12 +1029,22 @@ route('PATCH', '/api/requests/:id', (ctx) => {
   if (!(NEXT[r.status] || []).includes(status) && !(status === 'open' && isOversight(u))) throw new HttpError(409, 'This request is already ' + r.status + '.');
   const response = str(ctx.body.response, 1000);
   if (status === 'declined' && !response) bad('Say why you are declining.');
+  // 17.11: the optional done file. Only the handler (checked above) may link it, only when marking done, and only a submission-kind file they
+  // uploaded themselves that is not attached anywhere yet (no submission, no other request, no project). Anything else gets the same answer.
+  let doneFile = null; const rawFid = ctx.body.done_file_id;
+  if (rawFid != null && rawFid !== '') {
+    if (status !== 'done') bad('A file can only be attached when marking a request done.');
+    const fid = int(rawFid);
+    doneFile = fid && q.get(`SELECT id, original_name FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND project_id IS NULL
+      AND id NOT IN (SELECT file_id FROM submissions WHERE file_id IS NOT NULL) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL AND id<>?)`, fid, u.id, r.id);
+    if (!doneFile) bad('Attached file not found.');
+  }
   const finished = status === 'done' || status === 'declined', stamp = now();
   // accepted_* say who took it on (kept when it is finished, cleared when it is reopened); resolved_* only describe done or declined.
-  q.run(`UPDATE requests SET status=?, response=?, accepted_by=?, accepted_at=?, resolved_by=?, resolved_at=? WHERE id=?`, status, response,
+  q.run(`UPDATE requests SET status=?, response=?, accepted_by=?, accepted_at=?, resolved_by=?, resolved_at=?, done_file_id=? WHERE id=?`, status, response,
     status === 'accepted' ? u.id : status === 'open' ? null : r.accepted_by, status === 'accepted' ? stamp : status === 'open' ? null : r.accepted_at,
-    finished ? u.id : null, finished ? stamp : null, r.id);
-  log(u, 'request_' + status, { entity_type: 'request', entity_id: r.id, department_id: r.to_department_id, project_id: r.project_id, detail: r.title + (response ? ': ' + response : '') });
+    finished ? u.id : null, finished ? stamp : null, doneFile ? doneFile.id : null, r.id);
+  log(u, 'request_' + status, { entity_type: 'request', entity_id: r.id, department_id: r.to_department_id, project_id: r.project_id, detail: r.title + (response ? ': ' + response : '') + (doneFile ? ` (file: ${doneFile.original_name})` : '') });
   notify([r.created_by, ...leadIds(r.from_department_id), ...oversightIds()], 'request', `Request ${status}: ${r.title}`, `${u.name}${response ? ' — ' + response : ''}`, `#/dept/${r.from_department_id}/requests`, u.id);
   return { ok: true };
 });
