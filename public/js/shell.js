@@ -12,7 +12,7 @@ const ROOTS_ART = `<svg class="roots" viewBox="0 0 800 900" preserveAspectRatio=
 </svg>`;
 
 export const brandHtml = () => { const w = S.branding.name.trim().split(/\s+/); const first = w[0] || 'MK', rest = w.slice(1).join(' ');
-  return `<a class="brand" href="#/" aria-label="${esc(S.branding.name)}">${S.branding.logo || S.branding.name.trim().toLowerCase() === 'mk roots' ? `<img src="${esc(S.branding.logo || 'logo.png')}" alt="${esc(S.branding.name)}">` : `<span class="mark"><span class="mk">${esc(first.toUpperCase())}</span>${rest ? `<span class="roots">${esc(rest.toUpperCase())}</span>` : ''}<span class="tk">${esc((S.branding.tagline || 'DentFlow').toUpperCase())}</span></span>`}</a>`; };
+  return `<a class="brand" href="#/" aria-label="${esc(S.branding.name)}">${S.branding.logo || S.branding.name.trim().toLowerCase() === 'mk roots' ? `<img src="${esc(S.branding.logo || '/mk-roots-logo.svg')}" alt="${esc(S.branding.name)}">` : `<span class="mark"><span class="mk">${esc(first.toUpperCase())}</span>${rest ? `<span class="roots">${esc(rest.toUpperCase())}</span>` : ''}<span class="tk">${esc((S.branding.tagline || 'DentFlow').toUpperCase())}</span></span>`}</a>`; };
 export const testStripHtml = () => (S.test ? '<div id="test-strip" role="note">TEST COPY</div>' : '');
 
 export function shellHtml(out, parts) {
@@ -56,7 +56,7 @@ export function shellHtml(out, parts) {
 }
 function gate(inner) {
   const photo = S.branding.photo;
-  return `${testStripHtml()}<div class="gate"><div class="gate-art ${photo ? '' : 'logo-hero'}" ${photo ? `style="background-image:url('${cssUrl(photo)}')"` : ''}>${photo ? '' : ROOTS_ART + `<div class="hero-logo"><img src="${esc(S.branding.logo || 'logo.png')}" alt="${esc(S.branding.name)}"></div>`}<div class="tag"><div class="eyebrow">Smart medical turnkey projects</div><h2>Every project, every department, <em>one place.</em></h2><p>From concept and design to installation — submitted, verified and tracked step by step.</p></div></div>
+  return `${testStripHtml()}<div class="gate"><div class="gate-art ${photo ? '' : 'logo-hero'}" ${photo ? `style="background-image:url('${cssUrl(photo)}')"` : ''}>${photo ? '' : ROOTS_ART + `<div class="hero-logo"><img src="${esc(S.branding.logo || '/mk-monogram.svg')}" alt="${esc(S.branding.name)}"></div>`}<div class="tag"><div class="eyebrow">Smart medical turnkey projects</div><h2>Every project, every department, <em>one place.</em></h2><p>From concept and design to installation — submitted, verified and tracked step by step.</p></div></div>
     <div class="gate-form"><div class="gate-card">${photo ? brandHtml() : ''}${inner}</div></div></div>`;
 }
 export function signinView() {

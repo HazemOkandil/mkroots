@@ -1,1 +1,131 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="6" fill="#000"/><path d="M8 24 C 10 12, 14 10, 15 20 S 20 10, 24 24" fill="none" stroke="#D4AF37" stroke-width="2.4" stroke-linecap="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-2 -49.55 248 248" width="248" height="248" role="img" aria-label="MK Roots monogram"><rect x="-2" y="-49.55" width="248" height="248" fill="#141312"/><!-- MK Roots logo, vector redraw. Animatable parts: #m-outline (one path per line), #k-lower, #k-upper -->
+<title>MK Roots monogram</title><defs>
+<linearGradient id="mk-m1" gradientUnits="userSpaceOnUse" x1="2.5" y1="1.45" x2="2.5" y2="147.5">
+  <stop offset="0.056" stop-color="#F4CC7E"/>
+  <stop offset="0.167" stop-color="#F6D487"/>
+  <stop offset="0.278" stop-color="#F8DA90"/>
+  <stop offset="0.389" stop-color="#F8DE96"/>
+  <stop offset="0.5" stop-color="#F8E19B"/>
+  <stop offset="0.611" stop-color="#F8E09B"/>
+  <stop offset="0.722" stop-color="#F8DC93"/>
+  <stop offset="0.833" stop-color="#F6D386"/>
+  <stop offset="0.944" stop-color="#F0C575"/></linearGradient>
+<linearGradient id="mk-m2" gradientUnits="userSpaceOnUse" x1="2.2" y1="147.5" x2="34.5" y2="147.5">
+  <stop offset="0.25" stop-color="#E3B769"/>
+  <stop offset="0.75" stop-color="#C58D44"/></linearGradient>
+<linearGradient id="mk-m3" gradientUnits="userSpaceOnUse" x1="34.5" y1="147.5" x2="34.5" y2="74.19">
+  <stop offset="0.1" stop-color="#BA7E38"/>
+  <stop offset="0.3" stop-color="#BC803A"/>
+  <stop offset="0.5" stop-color="#BA7E39"/>
+  <stop offset="0.7" stop-color="#B37733"/></linearGradient>
+<linearGradient id="mk-m4" gradientUnits="userSpaceOnUse" x1="2.2" y1="1.5" x2="35.13" y2="1.5">
+  <stop offset="0.25" stop-color="#EDD99C"/>
+  <stop offset="0.75" stop-color="#EDD899"/></linearGradient>
+<linearGradient id="mk-m5" gradientUnits="userSpaceOnUse" x1="2.21" y1="1.45" x2="67.06" y2="147.5">
+  <stop offset="0.056" stop-color="#F5D492"/>
+  <stop offset="0.167" stop-color="#F5D596"/>
+  <stop offset="0.278" stop-color="#F5D798"/>
+  <stop offset="0.389" stop-color="#F3D695"/>
+  <stop offset="0.5" stop-color="#F2CE8A"/>
+  <stop offset="0.611" stop-color="#EFC47D"/>
+  <stop offset="0.722" stop-color="#EBBA72"/>
+  <stop offset="0.833" stop-color="#E3AF68"/>
+  <stop offset="0.944" stop-color="#D69F58"/></linearGradient>
+<linearGradient id="mk-m6" gradientUnits="userSpaceOnUse" x1="35.13" y1="1.45" x2="83.22" y2="111.56">
+  <stop offset="0.063" stop-color="#F3D795"/>
+  <stop offset="0.188" stop-color="#F2D494"/>
+  <stop offset="0.313" stop-color="#F2D18E"/>
+  <stop offset="0.438" stop-color="#F2CA84"/>
+  <stop offset="0.563" stop-color="#ECBF78"/>
+  <stop offset="0.688" stop-color="#E1B16B"/>
+  <stop offset="0.813" stop-color="#D29F59"/>
+  <stop offset="0.938" stop-color="#BE8840"/></linearGradient>
+<linearGradient id="mk-m11" gradientUnits="userSpaceOnUse" x1="132.5" y1="73.78" x2="132.5" y2="147.5">
+  <stop offset="0.1" stop-color="#D5A65A"/>
+  <stop offset="0.3" stop-color="#E5B567"/>
+  <stop offset="0.5" stop-color="#EFC272"/>
+  <stop offset="0.7" stop-color="#F1C777"/>
+  <stop offset="0.9" stop-color="#EFC676"/></linearGradient>
+<linearGradient id="mk-m12" gradientUnits="userSpaceOnUse" x1="132.5" y1="147.5" x2="165.1" y2="147.5">
+  <stop offset="0.25" stop-color="#DCAC64"/>
+  <stop offset="0.75" stop-color="#C38B41"/></linearGradient>
+<linearGradient id="mk-m13" gradientUnits="userSpaceOnUse" x1="165" y1="147.5" x2="165" y2="1.45">
+  <stop offset="0.056" stop-color="#B98242"/>
+  <stop offset="0.167" stop-color="#B37A3A"/>
+  <stop offset="0.278" stop-color="#A96D2B"/>
+  <stop offset="0.722" stop-color="#A96C2A"/>
+  <stop offset="0.833" stop-color="#B27836"/>
+  <stop offset="0.944" stop-color="#B68241"/></linearGradient>
+<linearGradient id="mk-m10" gradientUnits="userSpaceOnUse" x1="132.75" y1="1.5" x2="165.1" y2="1.5">
+  <stop offset="0.25" stop-color="#CA934B"/>
+  <stop offset="0.75" stop-color="#C38942"/></linearGradient>
+<linearGradient id="mk-m7" gradientUnits="userSpaceOnUse" x1="132.76" y1="1.46" x2="67.06" y2="147.51">
+  <stop offset="0.056" stop-color="#D59F5D"/>
+  <stop offset="0.167" stop-color="#DFB16C"/>
+  <stop offset="0.278" stop-color="#EAC27E"/>
+  <stop offset="0.389" stop-color="#F1CC89"/>
+  <stop offset="0.5" stop-color="#F2CF8C"/>
+  <stop offset="0.611" stop-color="#F0CC87"/>
+  <stop offset="0.722" stop-color="#EDC57F"/>
+  <stop offset="0.833" stop-color="#ECC17A"/>
+  <stop offset="0.944" stop-color="#ECBE75"/></linearGradient>
+<linearGradient id="mk-m8" gradientUnits="userSpaceOnUse" x1="67.05" y1="147.5" x2="99.27" y2="147.5">
+  <stop offset="0.25" stop-color="#E3BB6D"/>
+  <stop offset="0.75" stop-color="#E1B76B"/></linearGradient>
+<linearGradient id="mk-m9" gradientUnits="userSpaceOnUse" x1="165.1" y1="1.45" x2="99.27" y2="147.5">
+  <stop offset="0.056" stop-color="#B68040"/>
+  <stop offset="0.167" stop-color="#BE8947"/>
+  <stop offset="0.278" stop-color="#C99551"/>
+  <stop offset="0.389" stop-color="#D29F59"/>
+  <stop offset="0.5" stop-color="#D9A660"/>
+  <stop offset="0.611" stop-color="#E1B26B"/>
+  <stop offset="0.722" stop-color="#E8BD77"/>
+  <stop offset="0.833" stop-color="#EAC079"/>
+  <stop offset="0.944" stop-color="#E9BB72"/></linearGradient>
+<linearGradient id="mk-kl" gradientUnits="userSpaceOnUse" x1="159.82" y1="79.12" x2="229.14" y2="150.72">
+  <stop offset="0.071" stop-color="#9C621E"/>
+  <stop offset="0.214" stop-color="#B57A31"/>
+  <stop offset="0.357" stop-color="#CB9144"/>
+  <stop offset="0.5" stop-color="#DAA253"/>
+  <stop offset="0.643" stop-color="#E5AE5F"/>
+  <stop offset="0.786" stop-color="#EDBA6B"/>
+  <stop offset="0.929" stop-color="#F5C87B"/></linearGradient>
+<linearGradient id="mk-ku" gradientUnits="userSpaceOnUse" x1="200.96" y1="-7.43" x2="171.68" y2="85.59">
+  <stop offset="0.071" stop-color="#C78D41"/>
+  <stop offset="0.214" stop-color="#CA8E41"/>
+  <stop offset="0.357" stop-color="#D49A4C"/>
+  <stop offset="0.5" stop-color="#E2AC5E"/>
+  <stop offset="0.643" stop-color="#EDBD6F"/>
+  <stop offset="0.786" stop-color="#F5C97B"/>
+  <stop offset="0.929" stop-color="#F9D07F"/></linearGradient>
+</defs>
+<g id="monogram">
+<g id="m-outline" fill="none" stroke-width="2.85">
+<path stroke="url(#mk-m1)" d="M2.2,1.45L2.2,147.5"/>
+<path stroke="url(#mk-m2)" d="M2.2,147.5L34.5,147.5"/>
+<path stroke="url(#mk-m1)" d="M2.2,146.3L2.2,147.5L3.4,147.5"/>
+<path stroke="url(#mk-m3)" d="M34.5,147.5L34.5,74.19"/>
+<path stroke="url(#mk-m2)" d="M33.3,147.5L34.5,147.5L34.5,146.3"/>
+<path stroke="url(#mk-m4)" d="M2.2,1.45L35.13,1.45"/>
+<path stroke="url(#mk-m1)" d="M2.2,2.65L2.2,1.45L3.4,1.45"/>
+<path stroke="url(#mk-m5)" d="M2.2,1.45L67.05,147.5"/>
+<path stroke="url(#mk-m6)" d="M35.13,1.45L83.22,111.55"/>
+<path stroke="url(#mk-m4)" d="M33.93,1.45L35.13,1.45L35.61,2.55"/>
+<path stroke="url(#mk-m11)" d="M132.5,73.78L132.5,147.5"/>
+<path stroke="url(#mk-m12)" d="M132.5,147.5L165.1,147.5"/>
+<path stroke="url(#mk-m13)" d="M165.1,147.5L165.1,1.45"/>
+<path stroke="url(#mk-m12)" d="M132.5,146.3L132.5,147.5L133.7,147.5"/>
+<path stroke="url(#mk-m13)" d="M163.9,147.5L165.1,147.5L165.1,146.3"/>
+<path stroke="url(#mk-m13)" d="M165.1,2.65L165.1,1.45L163.9,1.45"/>
+<path stroke="url(#mk-m10)" d="M132.75,1.45L165.1,1.45"/>
+<path stroke="url(#mk-m7)" d="M132.75,1.45L67.05,147.5"/>
+<path stroke="url(#mk-m8)" d="M67.05,147.5L99.27,147.5"/>
+<path stroke="url(#mk-m9)" d="M165.1,1.45L99.27,147.5"/>
+<path stroke="url(#mk-m10)" d="M133.95,1.45L132.75,1.45L132.26,2.54"/>
+<path stroke="url(#mk-m8)" d="M66.56,146.4L67.05,147.5L68.25,147.5"/>
+<path stroke="url(#mk-m8)" d="M98.07,147.5L99.27,147.5L99.76,146.41"/>
+</g>
+<path id="k-lower" fill="url(#mk-kl)" d="M150,55.5L151.25,54.28L243.11,148.45H209.8L183,120.5L150,87.3Z"/>
+<path id="k-upper" fill="url(#mk-ku)" d="M205.16,0H239.3L184.6,55L167.5,70.95L166.94,70.36L150,87.3V55.5Z"/>
+</g>
+</svg>

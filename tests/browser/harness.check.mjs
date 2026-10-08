@@ -120,10 +120,10 @@ test('a screenshot compared with itself is identical and with a perturbed copy i
 test('the driver collects console errors, blocks urls and reports requests', async () => {
   const p = await browser.newPage({ width: 1280, height: 800 });
   try {
-    await p.block(['*/logo.png*']);
+    await p.block(['*/mk-monogram.svg*']);
     await p.goto(demo.base + '/');
     await p.waitFor('!!document.querySelector("form[data-form=login]")');
-    const logo = p.requests.find((r) => /\/logo\.png/.test(r.url)); assert.ok(logo, 'the logo request is listed'); assert.ok(!(logo.status >= 200 && logo.status < 300), 'and it was blocked');
+    const logo = p.requests.find((r) => /\/mk-monogram\.svg/.test(r.url)); assert.ok(logo, 'the logo request is listed'); assert.ok(!(logo.status >= 200 && logo.status < 300), 'and it was blocked');
     assert.ok(p.requests.every((r) => typeof r.t === 'number' && r.method));
     await p.eval('console.error("planted console error")');
     await p.eval('setTimeout(() => { throw new Error("planted exception"); }, 0); 1');

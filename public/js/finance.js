@@ -79,7 +79,7 @@ async function viewFinance(sub) {
   const nav = ['overview', 'projects', 'journal', 'accounts', 'trial', 'pnl'];
   const langBtn = (v, label) => `<button type="button" data-act="fin-lang" data-v="${v}" class="${lang === v ? 'on' : ''}" aria-pressed="${lang === v}">${label}</button>`;
   const html = `<div class="fin" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" lang="${lang}">
-    <aside class="fin-side"><a class="brand fin-brand" href="#/finance"><img src="${S.branding.logo || 'logo.png'}" alt=""><span class="fin-brand-t"><b>${esc(S.branding.name)}</b><small>${T.brandSub}</small></span></a>
+    <aside class="fin-side"><a class="brand fin-brand" href="#/finance"><img src="${S.branding.logo || '/mk-monogram.svg'}" alt=""><span class="fin-brand-t"><b>${esc(S.branding.name)}</b><small>${T.brandSub}</small></span></a>
       <nav class="fin-nav" aria-label="${T.brandSub}">${nav.map((k) => `<a class="nav ${sub === k ? 'active' : ''}" href="#/finance/${k}"${sub === k ? ' aria-current="page"' : ''}><span>${T['nav_' + k]}</span></a>`).join('')}</nav>
       <a class="fin-queue hide" id="fin-queue" href="#/finance/journal"><b id="fin-queue-n">0</b><span>${T.queue}</span></a>
       <div class="fin-foot"><div class="fin-toggle" role="group" aria-label="${T.lang}">${langBtn('ar', 'العربية')}${langBtn('en', 'English')}</div>
