@@ -61,6 +61,12 @@ export async function as(demo, who) {
   return c;
 }
 
+// Create a project the way a lead's form does (1.2 decision 16): departments that have Photo requests must be told Clinic fit-out or
+// Lab / case job, so the default here is 'clinic' (the 1.1 behaviour). A body that sets job_type itself wins; Sales and others ignore it.
+export function createProject(client, body) {
+  return client.req('POST', '/api/projects', { job_type: 'clinic', ...body });
+}
+
 let counter = 0;
 // Create a person through the admin API, then sign them in with their own chosen password.
 export async function newUser(demo, admin, { role, department_id, email, name, phone } = {}) {

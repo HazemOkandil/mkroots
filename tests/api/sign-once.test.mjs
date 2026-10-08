@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -14,7 +14,7 @@ let d, admin, dmem;
 before(async () => { d = await startDemo(); admin = await as(d, 'admin'); dmem = await as(d, 'dmem'); });
 after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });
 
-const newProject = async (name) => { const r = await admin.req('POST', '/api/projects', { name, doctor: 'Dr. Once', department_id: 1 }); assert.equal(r.status, 200, r.text); return r.json.id; };
+const newProject = async (name) => { const r = await createProject(admin, { name, doctor: 'Dr. Once', department_id: 1 }); assert.equal(r.status, 200, r.text); return r.json.id; };
 const row = (id) => withDb(d.dataDir, (db) => ({ ...db.prepare(`SELECT signature, signature_source FROM submissions WHERE id=?`).get(id) }));
 const member = (pid) => withDb(d.dataDir, (db) => ({ ...db.prepare(`SELECT signature FROM project_members WHERE project_id=? AND user_id=(SELECT id FROM users WHERE email='designer@dentflow.local')`).get(pid) }));
 

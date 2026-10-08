@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startDemo, REPO_ROOT } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const TOOL = path.join(REPO_ROOT, 'server-setup', 'dbcheck.js');
@@ -59,7 +59,7 @@ test('snapshot of a database whose recent rows live only in -wal', async () => {
   try {
     const ceo = await as(d, 'ceo');
     const me = await ceo.req('GET', '/api/me');
-    const made = await ceo.req('POST', '/api/projects', { name: 'WAL-ONLY 1', doctor: 'Dr Wal', details: '', department_id: me.json.departments[0].id });
+    const made = await createProject(ceo, { name: 'WAL-ONLY 1', doctor: 'Dr Wal', details: '', department_id: me.json.departments[0].id });
     assert.equal(made.status, 200, made.text);
     // A live server keeps reading after a write. Its reads settle the read marks in the -shm file; without one more read here, the first
     // outside reader (the snapshot) would legitimately move a read mark, which is not a change to anyone's data. (In test-copy mode the server

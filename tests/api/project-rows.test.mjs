@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 let d, admin, ceo, dmem;
@@ -40,7 +40,7 @@ test('an extra verified submission counts as extra, a verified checklist item as
 });
 
 test('a department without checklist items has tpl_total 0 and every verified submission is extra', async () => {
-  const made = await admin.req('POST', '/api/projects', { name: 'Rows Sales project', doctor: 'Dr. R', department_id: 5 });
+  const made = await createProject(admin, { name: 'Rows Sales project', doctor: 'Dr. R', department_id: 5 });
   assert.equal(made.status, 200, made.text);
   const s = await admin.req('POST', `/api/projects/${made.json.id}/submissions`, { name: 'Price list', signature: SIG });
   assert.equal(s.status, 200, s.text);

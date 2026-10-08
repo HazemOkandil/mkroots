@@ -33,7 +33,7 @@ const stamp = Date.now().toString(36);
 // ------------------------------------------------------------------ A6
 if (which === 'all' || which === 'A6') {
   console.log('\n===== A6: archived project still accepts sign + submissions =====');
-  let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY A6 archived ${stamp}`, doctor: 'QA-VERIFY Dr', details: 'a6', department_id: 1 }); show('admin creates project', r); const pid = r.json.id;
+  let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY A6 archived ${stamp}`, doctor: 'QA-VERIFY Dr', details: 'a6', department_id: 1, job_type: 'clinic' }); show('admin creates project', r); const pid = r.json.id;
   r = await req('admin', 'PATCH', `/api/projects/${pid}`, { archived: 1 }); show('admin archives project', r);
   let pj = (await req('admin', 'GET', `/api/projects/${pid}`)).json; console.log('project.archived =', pj.project.archived);
   const ws = (await req('dmem', 'GET', '/api/departments/1/workspace')).json; console.log('archived project in design workspace list?', ws.projects.some((x) => x.id === pid));
@@ -51,8 +51,8 @@ if (which === 'all' || which === 'A6') {
 // ------------------------------------------------------------------ A7
 if (which === 'all' || which === 'A7') {
   console.log('\n===== A7: submission with file_id of a paper from another project moves the file =====');
-  let r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY A7 project A ${stamp}`, doctor: 'QA-VERIFY Dr A', department_id: 1 }); const A = r.json.id;
-  r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY A7 project B ${stamp}`, doctor: 'QA-VERIFY Dr B', department_id: 1 }); const B = r.json.id;
+  let r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY A7 project A ${stamp}`, doctor: 'QA-VERIFY Dr A', department_id: 1, job_type: 'clinic' }); const A = r.json.id;
+  r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY A7 project B ${stamp}`, doctor: 'QA-VERIFY Dr B', department_id: 1, job_type: 'clinic' }); const B = r.json.id;
   console.log('project A =', A, ' project B =', B);
   r = await upload('dmem', `/api/upload?kind=paper&project=${A}&title=QA-VERIFY%20A7%20permit%20for%20A`, 'QA-VERIFY a7-permit.pdf', '%PDF-1.4 permit A'); show('member uploads paper to A', r); const fid = r.json.id;
   let pa = (await req('dmem', 'GET', `/api/projects/${A}`)).json; console.log('A papers before:', pa.papers.map((f) => `${f.id}:${f.title}`));
@@ -77,7 +77,7 @@ if (which === 'all' || which === 'A7') {
 // ------------------------------------------------------------------ U4
 if (which === 'all' || which === 'U4') {
   console.log('\n===== U4: Submissions tab counter ignores extra submissions; Delivered with nothing submitted =====');
-  let r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY U4 counters ${stamp}`, doctor: 'QA-VERIFY Dr', department_id: 1 }); const pid = r.json.id;
+  let r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY U4 counters ${stamp}`, doctor: 'QA-VERIFY Dr', department_id: 1, job_type: 'clinic' }); const pid = r.json.id;
   let d = (await req('dmem', 'GET', `/api/projects/${pid}`)).json; console.log('design standard tasks:', d.templates.map((t) => t.name));
   const t0 = d.templates[0];
   const ids = [];
@@ -96,14 +96,14 @@ if (which === 'all' || which === 'U4') {
   console.log(`UI Overview "Verified" = ${overviewVerified}; card/list "Done" (workspace row.done) = ${row.done}`);
   r = await req('dlead', 'PATCH', `/api/projects/${pid}`, { phase: 'delivered' }); show('lead marks project Delivered with ' + (d.templates.length - verifiedT) + ' standard tasks never submitted', r);
   d = (await req('dmem', 'GET', `/api/projects/${pid}`)).json; console.log('phase now =', d.project.phase);
-  r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY U4 empty delivered ${stamp}`, department_id: 1 }); const p2 = r.json.id;
+  r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY U4 empty delivered ${stamp}`, department_id: 1, job_type: 'clinic' }); const p2 = r.json.id;
   r = await req('dlead', 'PATCH', `/api/projects/${p2}`, { phase: 'delivered' }); show('lead marks a project with ZERO submissions Delivered', r);
 }
 
 // ------------------------------------------------------------------ U5
 if (which === 'all' || which === 'U5') {
   console.log('\n===== U5: who can change phase =====');
-  let r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY U5 phase ${stamp}`, department_id: 1 }); const pid = r.json.id;
+  let r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY U5 phase ${stamp}`, department_id: 1, job_type: 'clinic' }); const pid = r.json.id;
   r = await req('dmem', 'PATCH', `/api/projects/${pid}`, { phase: 'in_progress' }); show('design MEMBER sets phase in_progress', r);
   r = await req('dmem', 'PATCH', `/api/projects/${pid}`, { phase: 'delivered' }); show('design MEMBER sets phase delivered', r);
   let d = (await req('dmem', 'GET', `/api/projects/${pid}`)).json; console.log('phase now =', d.project.phase);

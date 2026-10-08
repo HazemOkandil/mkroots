@@ -7,7 +7,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn, noHorizontalScroll } from './ui.mjs';
 
@@ -189,7 +189,7 @@ test('photo requests are grouped under "<project> · <level>", filtered by proje
   try {
     const admin = await as(d, 'admin'), smem = await as(d, 'smem');
     const nile = await projectId(admin, NILE);
-    const other = await admin.req('POST', '/api/projects', { name: 'Second Site Clinic', doctor: 'Dr. Two', department_id: SITE });
+    const other = await createProject(admin, { name: 'Second Site Clinic', doctor: 'Dr. Two', department_id: SITE });
     assert.equal(other.status, 200, other.text);
     const shots = (await smem.req('GET', `/api/mkt/my-shots?department=${SITE}`)).json.shots;
     const during = shots.find((s) => s.project_id === nile && s.level_name === MEP && s.stage === 'during');
@@ -313,7 +313,7 @@ test('on an archived project the buttons the server refuses are not shown', asyn
     await openDrawer(sm, nile, 'problems'); assert.equal(await count(sm, '.drawer [data-act=new-problem]'), 0, 'no Report a problem');
     await openDrawer(sm, nile, 'requests'); assert.equal(await count(sm, '.drawer [data-act=new-request]'), 0, 'no New request');
     // the same buttons are there on a project that is not archived (so the zeros above mean something)
-    const live = await admin.req('POST', '/api/projects', { name: 'Live Site Clinic', doctor: 'Dr. Live', department_id: SITE });
+    const live = await createProject(admin, { name: 'Live Site Clinic', doctor: 'Dr. Live', department_id: SITE });
     assert.equal(live.status, 200, live.text);
     await openDrawer(sm, live.json.id, 'papers'); assert.equal(await count(sm, '.drawer [data-act=upload-paper]'), 1);
     await openDrawer(sm, live.json.id, 'problems'); assert.equal(await count(sm, '.drawer [data-act=new-problem]'), 1);

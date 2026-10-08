@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn } from './ui.mjs';
 
@@ -90,7 +90,7 @@ test('an unsigned member sees the pad only', async () => {
   const d = await startDemo({ testCopy: false });
   try {
     const admin = await as(d, 'admin');
-    const made = await admin.req('POST', '/api/projects', { name: 'Once unsigned browser', doctor: 'Dr. U', department_id: 1 });
+    const made = await createProject(admin, { name: 'Once unsigned browser', doctor: 'Dr. U', department_id: 1 });
     assert.equal(made.status, 200, made.text);
     const page = await newPage();
     await page.goto(d.base + '/');

@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 
 const MSG = 'This project is archived. Ask the coordinator to restore it first.';
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -21,7 +21,7 @@ before(async () => {
   who = {};
   for (const n of ['ceo', 'dlead', 'dmem', 'mkt']) who[n] = await as(d, n);
   who.admin = await as(d, 'admin');
-  p = (await who.admin.req('POST', '/api/projects', { name: 'Task10 archived project', department_id: 1 })).json.id;
+  p = (await createProject(who.admin, { name: 'Task10 archived project', department_id: 1 })).json.id;
   assert.ok(p);
   lv = (await who.admin.req('POST', `/api/projects/${p}/levels`, { name: 'Level 1' })).json.id;
   assert.ok(lv);

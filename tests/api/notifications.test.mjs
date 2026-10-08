@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const DESIGN = 1, SITE = 2;
@@ -23,8 +23,8 @@ before(async () => {
   demo = await startDemo();
   [dmem, dlead, ceo, admin] = [await as(demo, 'dmem'), await as(demo, 'dlead'), await as(demo, 'ceo'), await as(demo, 'admin')];
   dmemId = (await dmem.req('GET', '/api/me')).json.user.id;
-  siteP = (await admin.req('POST', '/api/projects', { name: 'Task22 site project', department_id: SITE })).json.id;
-  designP = (await admin.req('POST', '/api/projects', { name: 'Task22 design project', department_id: DESIGN })).json.id;
+  siteP = (await createProject(admin, { name: 'Task22 site project', department_id: SITE })).json.id;
+  designP = (await createProject(admin, { name: 'Task22 design project', department_id: DESIGN })).json.id;
   assert.ok(siteP && designP);
 });
 after(async () => { await demo.stop(); assert.deepEqual(demo.errors(), []); });

@@ -6,7 +6,7 @@ import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { scryptSync } from 'node:crypto';
 import { startDemo, REPO_ROOT } from '../helpers/demo-server.mjs';
-import { as, newUser, Client, DEMO, DEMO_PW } from '../helpers/client.mjs';
+import { as, newUser, Client, DEMO, DEMO_PW, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 let d, anon, admin, designId;
@@ -137,7 +137,7 @@ test('first-time password change marks earlier notifications read', async () => 
   const email = `fresh.${Date.now().toString(36)}@dentflow.local`;
   const made = await admin.req('POST', '/api/users', { name: 'Fresh Person', email, role: 'member', department_id: designId, password: 'TempUser!2026a' });
   assert.equal(made.status, 200, made.text);
-  assert.equal((await admin.req('POST', '/api/projects', { name: 'Fresh notice project', doctor: 'Dr Test', department_id: designId })).status, 200);
+  assert.equal((await createProject(admin, { name: 'Fresh notice project', doctor: 'Dr Test', department_id: designId })).status, 200);
   const freshId = made.json.id;
   assert.ok(count('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0', freshId) > 0, 'the new project notified the department');
   const fresh = new Client(d.base);

@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn } from './ui.mjs';
@@ -20,8 +20,8 @@ before(async () => {
   edge = await launchEdge(); demo = await startDemo();
   const admin = await as(demo, 'admin'), dmem = await as(demo, 'dmem');
   dmemId = (await dmem.req('GET', '/api/me')).json.user.id;
-  siteP = (await admin.req('POST', '/api/projects', { name: 'Notif site project', department_id: 2 })).json.id;
-  designP = (await admin.req('POST', '/api/projects', { name: 'Notif design project', department_id: 1 })).json.id;
+  siteP = (await createProject(admin, { name: 'Notif site project', department_id: 2 })).json.id;
+  designP = (await createProject(admin, { name: 'Notif design project', department_id: 1 })).json.id;
   const t = Date.now();
   withDb(demo.dataDir, (db) => {
     const st = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,created_at) VALUES (?,?,?,?,?,?,?)`);

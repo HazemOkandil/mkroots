@@ -5,7 +5,7 @@ let projs = load('qa-projects.json') || {};
 const deptKeys = { design: 1, site: 2, inst: 3, mkt: 4, sales: 5, acc: 6, rec: 7 };
 for (const [k, d] of Object.entries(deptKeys)) {
   if (projs[k]) continue;
-  const r = await req('admin', 'POST', '/api/projects', { name: `QA-API ${k} project`, doctor: 'QA-API Dr. Test', details: 'QA-API', department_id: d });
+  const r = await req('admin', 'POST', '/api/projects', { name: `QA-API ${k} project`, doctor: 'QA-API Dr. Test', details: 'QA-API', department_id: d, job_type: 'clinic' });
   console.log('create project', k, r.status, r.text); if (r.status === 200) projs[k] = r.json.id;
 }
 save('qa-projects.json', projs);

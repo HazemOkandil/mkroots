@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, newUser } from '../helpers/client.mjs';
+import { as, newUser, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
@@ -18,8 +18,8 @@ before(async () => {
   d = await startDemo();
   admin = await as(d, 'admin'); ceo = await as(d, 'ceo'); mkt = await as(d, 'mkt'); acc = await as(d, 'acc'); rec = await as(d, 'rec'); smem = await as(d, 'smem');
   recLead = (await newUser(d, admin, { role: 'lead', department_id: await deptId(rec), name: 'Task9 Reception Lead' })).client;
-  salesP = (await admin.req('POST', '/api/projects', { name: 'Task9 sales project', department_id: 5 })).json.id;
-  designP = (await admin.req('POST', '/api/projects', { name: 'Task9 design project', department_id: 1 })).json.id;
+  salesP = (await createProject(admin, { name: 'Task9 sales project', department_id: 5 })).json.id;
+  designP = (await createProject(admin, { name: 'Task9 design project', department_id: 1 })).json.id;
   assert.ok(salesP && designP);
 });
 after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });
@@ -37,14 +37,14 @@ test('A4: Marketing sees only pipeline projects', async () => {
   assert.equal((await admin.upload(`/api/mkt/upload?line=turnkey&project=${designP}`, 'b.jpg', JPG)).status, 200);
 
   const before = (await notes(mkt)).length;
-  await admin.req('POST', '/api/projects', { name: 'A4 sales', department_id: 5 });
-  await admin.req('POST', '/api/projects', { name: 'A4 accounting', department_id: 6 });
-  await admin.req('POST', '/api/projects', { name: 'A4 reception', department_id: 7 });
-  const sp = (await admin.req('POST', '/api/projects', { name: 'A4 sales phase', department_id: 5 })).json.id;
+  await createProject(admin, { name: 'A4 sales', department_id: 5 });
+  await createProject(admin, { name: 'A4 accounting', department_id: 6 });
+  await createProject(admin, { name: 'A4 reception', department_id: 7 });
+  const sp = (await createProject(admin, { name: 'A4 sales phase', department_id: 5 })).json.id;
   await admin.req('PATCH', `/api/projects/${sp}`, { phase: 'delivered' });
   assert.equal((await notes(mkt)).length, before, 'no alert for projects outside the content pipeline');
   assert.ok(!(await titles(mkt)).some((t) => /A4 (sales|accounting|reception)/.test(t)));
-  await admin.req('POST', '/api/projects', { name: 'A4 design', department_id: 1, job_type: 'clinic' });
+  await createProject(admin, { name: 'A4 design', department_id: 1, job_type: 'clinic' });
   assert.ok((await titles(mkt)).some((t) => t.includes('A4 design')), 'a pipeline project still alerts Marketing');
 });
 
@@ -91,14 +91,14 @@ test('A15: unknown department refused', async () => {
 });
 
 test('A16: Projects tool off blocks leads, not the coordinator/CEO', async () => {
-  const r = await recLead.req('POST', '/api/projects', { name: 'x', department_id: 7 });
+  const r = await createProject(recLead, { name: 'x', department_id: 7 });
   assert.equal(r.status, 403);
-  assert.equal((await admin.req('POST', '/api/projects', { name: 'A16 override', department_id: 7 })).status, 200);
-  assert.equal((await ceo.req('POST', '/api/projects', { name: 'A16 ceo override', department_id: 7 })).status, 200);
+  assert.equal((await createProject(admin, { name: 'A16 override', department_id: 7 })).status, 200);
+  assert.equal((await createProject(ceo, { name: 'A16 ceo override', department_id: 7 })).status, 200);
   // a lead whose department has the tool is unaffected
   const dl = await as(d, 'dlead');
-  assert.equal((await dl.req('POST', '/api/projects', { name: 'A16 design lead', department_id: 1 })).status, 200);
-  assert.equal((await dl.req('POST', '/api/projects', { name: 'A16 wrong dept', department_id: 2 })).status, 403);
+  assert.equal((await createProject(dl, { name: 'A16 design lead', department_id: 1 })).status, 200);
+  assert.equal((await createProject(dl, { name: 'A16 wrong dept', department_id: 2 })).status, 403);
 });
 
 test('A17: photo requests only to departments with Photo requests or Marketing', async () => {

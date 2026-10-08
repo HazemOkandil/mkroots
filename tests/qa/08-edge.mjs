@@ -16,7 +16,7 @@ let r = await req(null, 'GET', '/api/me', undefined, { headers: { cookie: COOKIE
 r = await req(null, 'GET', '/api/branding', undefined, { headers: { cookie: 'x=%' } }); check('malformed unrelated cookie on public endpoint -> 200', r.status === 200, `got ${r.status}`);
 r = await req('dmem', 'POST', `/api/upload?kind=paper&project=${W.pid}`, undefined, { raw: Buffer.from('x'), headers: { 'x-file-name': '%E0%A4%A.pdf' } }); check('malformed x-file-name -> 4xx', r.status >= 400 && r.status < 500, `got ${r.status}`);
 r = await req(null, 'GET', '/%E0%A4%A'); check('malformed static path -> 4xx', r.status >= 400 && r.status < 500, `got ${r.status}`);
-r = await req('admin', 'POST', '/api/projects', { name: 'QA-API csrf', department_id: 1 }, { headers: { origin: 'http://evil.example' } }); expectStatus('cross-origin write blocked', r, 403);
+r = await req('admin', 'POST', '/api/projects', { name: 'QA-API csrf', department_id: 1, job_type: 'clinic' }, { headers: { origin: 'http://evil.example' } }); expectStatus('cross-origin write blocked', r, 403);
 
 // --- invalid ids
 for (const id of ['abc', '-1', '0', '1e400', '99999999999999999999', '1.5', '%20']) {
@@ -112,9 +112,9 @@ r = await req('admin', 'POST', '/api/departments', { name: 'مشتريات' }); 
 r = await req('admin', 'POST', '/api/departments', { name: 'مبيعات' }); console.log('   second Arabic-only dept name:', r.status, r.text); const arD2 = r.json && r.json.id;
 expectStatus('modules [] -> 400', await req('admin', 'PATCH', `/api/departments/${qd}`, { modules: [] }), 400);
 expectStatus('modules [bogus] -> 400', await req('admin', 'PATCH', `/api/departments/${qd}`, { modules: ['bogus'] }), 400);
-r = await req('admin', 'POST', '/api/projects', { name: 'QA-API in qa dept', department_id: qd }); const qdp = r.json.id;
+r = await req('admin', 'POST', '/api/projects', { name: 'QA-API in qa dept', department_id: qd, job_type: 'clinic' }); const qdp = r.json.id;
 r = await req('admin', 'DELETE', `/api/departments/${qd}`); check('delete dept with project -> hidden', r.status === 200 && r.json.hidden === true, r.text);
-expectStatus('cannot create project in hidden dept', await req('admin', 'POST', '/api/projects', { name: 'QA-API x', department_id: qd }), 400);
+expectStatus('cannot create project in hidden dept', await req('admin', 'POST', '/api/projects', { name: 'QA-API x', department_id: qd, job_type: 'clinic' }), 400);
 const ovp = (await req('admin', 'GET', '/api/overview')).json.projects; check('hidden dept project not in overview', !ovp.some((p) => p.id === qdp));
 for (const id of [arD, arD2].filter(Boolean)) { r = await req('admin', 'DELETE', `/api/departments/${id}`); console.log('   delete empty dept', id, r.status, r.text); }
 r = await req('admin', 'DELETE', '/api/projects/' + P.rec); console.log('   DELETE project route:', r.status, r.text);

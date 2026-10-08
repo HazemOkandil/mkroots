@@ -21,7 +21,7 @@ for (const [k, [e, p]] of Object.entries(creds)) { const r = await req(k, 'POST'
 const stamp = Date.now().toString(36);
 
 console.log('\n== A6 skeptic ==');
-let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY SK A6 ${stamp}`, department_id: 1 }); const pid = r.json.id;
+let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY SK A6 ${stamp}`, department_id: 1, job_type: 'clinic' }); const pid = r.json.id;
 r = await req('admin', 'PATCH', `/api/projects/${pid}`, { archived: 1 }); show('archive', r);
 r = await req('dmem', 'GET', `/api/projects/${pid}`); console.log('member GET archived project (old link opens drawer):', r.status, 'archived flag in payload =', r.json && r.json.project.archived);
 r = await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG }); show('member signs archived', r);
@@ -30,8 +30,8 @@ r = await req('admin', 'PATCH', `/api/projects/${pid}`, { archived: 0 }); show('
 r = await req('admin', 'PATCH', `/api/projects/${pid}`, { archived: 1 }); show('re-archive', r);
 
 console.log('\n== A7 skeptic ==');
-r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY SK A7 A ${stamp}`, department_id: 1 }); const A = r.json.id;
-r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY SK A7 B ${stamp}`, department_id: 1 }); const B = r.json.id;
+r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY SK A7 A ${stamp}`, department_id: 1, job_type: 'clinic' }); const A = r.json.id;
+r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY SK A7 B ${stamp}`, department_id: 1, job_type: 'clinic' }); const B = r.json.id;
 r = await upload('dmem', `/api/upload?kind=paper&project=${A}&title=QA-VERIFY%20SK%20paper`, 'QA-VERIFY sk.pdf', '%PDF-1.4 sk'); const paper = r.json.id;
 r = await req('dmem', 'DELETE', `/api/files/${paper}`); show('member deletes OWN paper outright (already allowed)', r);
 // verified-evidence file moved to another project: does that bypass the delete guard or hide evidence?
@@ -45,7 +45,7 @@ r = await req('dmem', 'GET', `/api/files/${ev}/view`); console.log('evidence sti
 r = await req('dmem', 'DELETE', `/api/files/${ev}`); show('member delete evidence after move (guard still holds?)', r);
 
 console.log('\n== U5 skeptic ==');
-r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY SK U5 ${stamp}`, department_id: 1 }); const p5 = r.json.id;
+r = await req('dlead', 'POST', '/api/projects', { name: `QA-VERIFY SK U5 ${stamp}`, department_id: 1, job_type: 'clinic' }); const p5 = r.json.id;
 r = await req('dmem', 'PATCH', `/api/projects/${p5}`, { phase: 'delivered' }); show('member -> delivered', r);
 r = await req('dmem', 'PATCH', `/api/projects/${p5}`, { phase: 'brief' }); show('member -> back to brief (reversible?)', r);
 const pj = (await req('admin', 'GET', `/api/projects/${p5}`)).json; console.log('phase now', pj.project.phase);

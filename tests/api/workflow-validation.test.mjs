@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, DEMO } from '../helpers/client.mjs';
+import { as, DEMO, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -21,9 +21,9 @@ before(async () => {
   d = await startDemo();
   admin = await as(d, 'admin');
   dmem = await as(d, 'dmem'); slead = await as(d, 'slead'); smem = await as(d, 'smem'); mkt = await as(d, 'mkt');
-  designA = (await admin.req('POST', '/api/projects', { name: 'T11 design A', department_id: 1 })).json.id;
-  designB = (await admin.req('POST', '/api/projects', { name: 'T11 design B', department_id: 1 })).json.id;
-  siteProject = (await admin.req('POST', '/api/projects', { name: 'T11 site project', department_id: SITE })).json.id;
+  designA = (await createProject(admin, { name: 'T11 design A', department_id: 1 })).json.id;
+  designB = (await createProject(admin, { name: 'T11 design B', department_id: 1 })).json.id;
+  siteProject = (await createProject(admin, { name: 'T11 site project', department_id: SITE })).json.id;
   lv = (await admin.req('POST', `/api/projects/${siteProject}/levels`, { name: 'Level 1' })).json.id;
   assert.ok(designA && designB && siteProject && lv);
 });
@@ -149,7 +149,7 @@ test('A14: escalating to your own department refused', async () => {
 });
 
 test('escalation on an archived project: department and tool checks come before the archived check', async () => {
-  const p = (await admin.req('POST', '/api/projects', { name: 'T11 archived', department_id: 1 })).json.id;
+  const p = (await createProject(admin, { name: 'T11 archived', department_id: 1 })).json.id;
   assert.equal((await admin.req('PATCH', `/api/projects/${p}`, { archived: 1 })).status, 200);
   const MSG = 'This project is archived. Ask the coordinator to restore it first.';
   // another department gets 403: a 409 would tell them the project is archived

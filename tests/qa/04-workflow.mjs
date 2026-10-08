@@ -6,10 +6,10 @@ const lastN = async (u, n = 5) => (await notifs(u)).notifications.slice(0, n).ma
 const has = async (u, frag) => (await notifs(u)).notifications.some((x) => x.title.includes(frag));
 
 // ---- project creation rights
-let r = await req('dlead', 'POST', '/api/projects', { name: 'QA-API Design WF', doctor: 'QA-API Dr', details: 'wf', department_id: 1 });
+let r = await req('dlead', 'POST', '/api/projects', { name: 'QA-API Design WF', doctor: 'QA-API Dr', details: 'wf', department_id: 1, job_type: 'clinic' });
 expectStatus('design lead creates project in own dept', r, 200); const pid = r.json.id;
-expectStatus('design lead cannot create in Site', await req('dlead', 'POST', '/api/projects', { name: 'QA-API x', department_id: 2 }), 403);
-expectStatus('design member cannot create project', await req('dmem', 'POST', '/api/projects', { name: 'QA-API x', department_id: 1 }), 403);
+expectStatus('design lead cannot create in Site', await req('dlead', 'POST', '/api/projects', { name: 'QA-API x', department_id: 2, job_type: 'clinic' }), 403);
+expectStatus('design member cannot create project', await req('dmem', 'POST', '/api/projects', { name: 'QA-API x', department_id: 1, job_type: 'clinic' }), 403);
 expectStatus('CEO creates project in Sales', await req('ceo', 'POST', '/api/projects', { name: 'QA-API CEO sales', department_id: 5 }), 200);
 check('design member notified of new project', await has('dmem', 'QA-API Design WF'));
 check('marketing notified of new design project', await has('mkt', 'QA-API Design WF'));

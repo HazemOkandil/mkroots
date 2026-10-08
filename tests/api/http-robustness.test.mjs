@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, Client, DEMO, DEMO_PW, ADMIN } from '../helpers/client.mjs';
+import { as, Client, DEMO, DEMO_PW, ADMIN, createProject } from '../helpers/client.mjs';
 
 let d, anon, admin, dlead, dmem, acc, mkt, designDept;
 const JSON_HDR = { 'content-type': 'application/json' };
@@ -82,7 +82,7 @@ test('U1: COOKIE_SECURE=1 -> __Host-dfsession with Secure, Path=/ and no Domain'
 });
 
 test('A8: non-object JSON bodies -> 400', async () => {
-  const pid = (await admin.req('POST', '/api/projects', { name: 'A8 project', department_id: designDept })).json.id;
+  const pid = (await createProject(admin, { name: 'A8 project', department_id: designDept })).json.id;
   ROUTES10 = [['POST', '/api/projects'], ['PATCH', '/api/me'], ['POST', '/api/requests'], ['POST', '/api/escalations'], ['POST', '/api/logs'], ['POST', '/api/notifications/read'], ['POST', '/api/me/password'], ['PATCH', `/api/projects/${pid}`], ['POST', '/api/acc/entries'], ['POST', '/api/login']];
   for (const raw of ['null', '[]', '5', '"x"']) for (const [m, p] of ROUTES10) {
     const r = await admin.req(m, p, undefined, { raw: Buffer.from(raw), headers: JSON_HDR });
@@ -91,7 +91,7 @@ test('A8: non-object JSON bodies -> 400', async () => {
   assert.equal((await admin.req('POST', '/api/projects', undefined, { raw: Buffer.from('{bad'), headers: JSON_HDR })).json.error, 'Invalid JSON body.');
   // an empty body still means {} (the route's own validation answers), and objects still work
   assert.equal((await admin.req('POST', '/api/projects', undefined, { raw: Buffer.alloc(0), headers: JSON_HDR })).status, 400);
-  assert.equal((await admin.req('POST', '/api/projects', { name: 'A8 still works', department_id: designDept })).status, 200);
+  assert.equal((await createProject(admin, { name: 'A8 still works', department_id: designDept })).status, 200);
 });
 
 test('A9: ids must be a list', async () => {
@@ -113,7 +113,7 @@ test('A10: null journal line -> 400 not 500', async () => {
 });
 
 test('A11: garbled x-file-name -> 4xx on all three upload routes, and a malformed static path -> 400', async () => {
-  const pid = (await admin.req('POST', '/api/projects', { name: 'A11 project', department_id: designDept })).json.id;
+  const pid = (await createProject(admin, { name: 'A11 project', department_id: designDept })).json.id;
   const garbled = { 'x-file-name': '%E0%A4%A', 'content-type': 'application/octet-stream' };
   const up = await dlead.req('POST', `/api/upload?kind=paper&project=${pid}`, undefined, { raw: Buffer.from('x'), headers: garbled });
   assert.equal(up.status, 400, up.text);
@@ -134,7 +134,7 @@ test('A11: garbled x-file-name -> 4xx on all three upload routes, and a malforme
 });
 
 test('A20: route ids must be whole positive integers', async () => {
-  const pid = (await admin.req('POST', '/api/projects', { name: 'A20 ids', department_id: designDept })).json.id;
+  const pid = (await createProject(admin, { name: 'A20 ids', department_id: designDept })).json.id;
   assert.equal((await admin.req('GET', `/api/projects/${pid}`)).status, 200);
   for (const id of ['1.5', '1e2', '-1', '0', '01', '+1', '1.0', 'abc', '%20', '1e400', '99999999999999999999', `${pid}.5`, `${pid}e0`]) {
     assert.equal((await admin.req('GET', `/api/projects/${id}`)).status, 404, `GET /api/projects/${id}`);
@@ -148,8 +148,8 @@ test('A20: route ids must be whole positive integers', async () => {
 
 test('A20/U9: object and array names refused; numbers kept as text; no [object Object] cost centre', async () => {
   assert.equal((await admin.req('POST', '/api/projects', { name: { a: 1 }, department_id: 1 })).status, 400);
-  assert.equal((await admin.req('POST', '/api/projects', { name: ['x'], department_id: 1 })).status, 400);
-  const n = await admin.req('POST', '/api/projects', { name: 12345, department_id: 1 }); assert.equal(n.status, 200);
+  assert.equal((await createProject(admin, { name: ['x'], department_id: 1 })).status, 400);
+  const n = await createProject(admin, { name: 12345, department_id: 1 }); assert.equal(n.status, 200);
   assert.equal((await admin.req('GET', `/api/projects/${n.json.id}`)).json.project.name, '12345');
   // PATCH with an object name keeps the old name
   assert.equal((await admin.req('PATCH', `/api/projects/${n.json.id}`, { name: { a: 1 } })).status, 200);

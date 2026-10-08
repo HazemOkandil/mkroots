@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const MSG = 'Only the lead, coordinator or CEO can change a Delivered project.';
@@ -31,9 +31,9 @@ before(async () => {
   SD = withDb(d.dataDir, (db) => db.prepare("SELECT id FROM departments WHERE key='sales'").get().id);
   // the Sales department really has no lead (the rule for such a department is tested below)
   assert.equal(withDb(d.dataDir, (db) => db.prepare("SELECT COUNT(*) AS n FROM users WHERE role='lead' AND department_id=?").get(SD).n), 0);
-  P = (await admin.req('POST', '/api/projects', { name: 'Task12 delivered project', department_id: 1 })).json.id;
-  P2 = (await admin.req('POST', '/api/projects', { name: 'Task12 member project', department_id: 1 })).json.id;
-  S = (await admin.req('POST', '/api/projects', { name: 'Task12 sales project', department_id: SD })).json.id;
+  P = (await createProject(admin, { name: 'Task12 delivered project', department_id: 1 })).json.id;
+  P2 = (await createProject(admin, { name: 'Task12 member project', department_id: 1 })).json.id;
+  S = (await createProject(admin, { name: 'Task12 sales project', department_id: SD })).json.id;
   assert.ok(P && P2 && S);
 });
 after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });

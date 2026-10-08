@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startDemo, REPO_ROOT } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 
 const CSP_REPORT_ONLY = "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; font-src 'self'; connect-src 'self'; manifest-src 'self'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; report-uri /api/csp-report";
 const PUBLIC = path.join(REPO_ROOT, 'public');
@@ -26,7 +26,7 @@ before(async () => {
   d = await startDemo(); base = d.base;
   admin = await as(d, 'admin'); dlead = await as(d, 'dlead');
   const dept = (await dlead.req('GET', '/api/me')).json.user.department_id;
-  const pid = (await admin.req('POST', '/api/projects', { name: 'Static files project', department_id: dept })).json.id;
+  const pid = (await createProject(admin, { name: 'Static files project', department_id: dept })).json.id;
   const up = await dlead.upload(`/api/upload?kind=paper&project=${pid}`, 'plan.pdf', Buffer.from('%PDF-1.4 test'));
   assert.equal(up.status, 200, up.text);
   fileId = up.json.id;

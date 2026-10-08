@@ -5,7 +5,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, newUser } from '../helpers/client.mjs';
+import { as, newUser, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn } from './ui.mjs';
@@ -93,7 +93,7 @@ test('a department added later opens on its first tool, and its projects open on
   const dep = (await admin.req('POST', '/api/departments', { name: 'Shell Lab' })).json.id; assert.ok(dep);
   assert.equal((await admin.req('PATCH', `/api/departments/${dep}`, { modules: ['levels', 'projects', 'tasks'] })).status, 200);
   const lead = await newUser(demo, admin, { role: 'lead', department_id: dep, email: 'shell.lab@dentflow.local' });
-  const pid = (await admin.req('POST', '/api/projects', { name: 'Shell Lab project', department_id: dep })).json.id; assert.ok(pid);
+  const pid = (await createProject(admin, { name: 'Shell Lab project', department_id: dep })).json.id; assert.ok(pid);
   assert.equal((await admin.req('POST', `/api/projects/${pid}/levels`, { name: 'Stage one' })).status, 200);
   const page = await edge.newPage({ width: 1440, height: 900 });
   try {

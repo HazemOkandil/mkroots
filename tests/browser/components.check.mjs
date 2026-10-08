@@ -6,7 +6,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, newUser } from '../helpers/client.mjs';
+import { as, newUser, createProject } from '../helpers/client.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn, noHorizontalScroll } from './ui.mjs';
 import { ROLE_SCREENS, openScreen } from './screens.mjs';
@@ -402,8 +402,8 @@ test('Review Focus 1: Arabic and mixed names run right-to-left inside their own 
   try {
     const AR_PROJECT = 'مشروع عيادة الأسنان — Dr. أحمد', AR_DEPT = 'المبيعات';
     const admin = await as(d, 'admin');
-    assert.equal((await admin.req('POST', '/api/projects', { name: 'English Notice Clinic', doctor: 'Dr. Lee', department_id: DESIGN })).status, 200, 'an English notification to compare with');
-    const pr = await admin.req('POST', '/api/projects', { name: AR_PROJECT, doctor: 'د. أحمد سامي', department_id: DESIGN });
+    assert.equal((await createProject(admin, { name: 'English Notice Clinic', doctor: 'Dr. Lee', department_id: DESIGN })).status, 200, 'an English notification to compare with');
+    const pr = await createProject(admin, { name: AR_PROJECT, doctor: 'د. أحمد سامي', department_id: DESIGN });
     assert.equal(pr.status, 200, pr.text);
     const dep = await admin.req('POST', '/api/departments', { name: AR_DEPT });
     assert.equal(dep.status, 200, dep.text);
@@ -461,7 +461,7 @@ test('Review Focus 2: 300-character words in a project, file, department, person
   try {
     const admin = await as(d, 'admin'), lead = await as(d, 'dlead');
     const smile = await projectId(admin, SMILE);
-    assert.equal((await admin.req('POST', '/api/projects', { name: 'Short notice clinic', doctor: 'Dr. Short', department_id: DESIGN })).status, 200, 'the Design lead gets a short notification to compare with');
+    assert.equal((await createProject(admin, { name: 'Short notice clinic', doctor: 'Dr. Short', department_id: DESIGN })).status, 200, 'the Design lead gets a short notification to compare with');
     // the short-name run first: the widths of the non-table pieces before any long name exists
     const measure = async (page, w) => {
       const out = {};
@@ -482,7 +482,7 @@ test('Review Focus 2: 300-character words in a project, file, department, person
     try { await lp0.click('.bell'); await lp0.waitFor(`!!document.querySelector('#notif-panel .notif')`, 10000); notifW0 = (await rect(lp0, '#notif-panel .notif')).w; } finally { await lp0.close(); }
 
     const W = (c) => c.repeat(300);
-    const p = await admin.req('POST', '/api/projects', { name: W('P'), doctor: 'Dr. Long', department_id: DESIGN });
+    const p = await createProject(admin, { name: W('P'), doctor: 'Dr. Long', department_id: DESIGN });
     assert.equal(p.status, 200, p.text);
     assert.equal((await lead.upload(`/api/upload?kind=paper&title=${W('F')}&department=${DESIGN}&project=${p.json.id}`, 'long.pdf', PDF)).status, 200);
     assert.equal((await admin.req('POST', '/api/departments', { name: W('D') })).status, 200);

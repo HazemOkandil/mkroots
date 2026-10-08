@@ -11,7 +11,7 @@ const cnt = async (who, needle) => ((await req(who, 'GET', '/api/notifications')
 
 // ---- A12
 out('\n== A12');
-let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY skeptic A12 ${stamp}`, doctor: 'QA-VERIFY', department_id: 2 }); const pid = r.json.id; out('project', r.status, pid);
+let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY skeptic A12 ${stamp}`, doctor: 'QA-VERIFY', department_id: 2, job_type: 'clinic' }); const pid = r.json.id; out('project', r.status, pid);
 const LN = `QA-VERIFY SL-${stamp}`;
 r = await req('admin', 'POST', `/api/projects/${pid}/levels`, { name: LN, start_date: '2026-13-45', end_date: 'abcdefghijklmnop' }); let lid = r.json?.id; out('POST level bad dates', r.status);
 if (!lid) lid = (await req('admin', 'POST', `/api/projects/${pid}/levels`, { name: LN })).json.id; // fixed servers refuse bad dates (A12); carry on with a plain level

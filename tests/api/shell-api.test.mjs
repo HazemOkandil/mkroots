@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 
 const DESIGN = 1, SITE = 2;
 let demo, admin, dmem, dlead, dmemId, siteP, designP;
@@ -14,8 +14,8 @@ before(async () => {
   demo = await startDemo();
   [admin, dmem, dlead] = [await as(demo, 'admin'), await as(demo, 'dmem'), await as(demo, 'dlead')];
   dmemId = (await dmem.req('GET', '/api/me')).json.user.id;
-  siteP = (await admin.req('POST', '/api/projects', { name: 'Shell site project', department_id: SITE })).json.id;
-  designP = (await admin.req('POST', '/api/projects', { name: 'Shell design project', department_id: DESIGN })).json.id;
+  siteP = (await createProject(admin, { name: 'Shell site project', department_id: SITE })).json.id;
+  designP = (await createProject(admin, { name: 'Shell design project', department_id: DESIGN })).json.id;
   assert.ok(siteP && designP);
 });
 after(async () => { await demo.stop(); assert.deepEqual(demo.errors(), []); });

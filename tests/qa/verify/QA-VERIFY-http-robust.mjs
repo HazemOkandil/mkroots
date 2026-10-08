@@ -85,7 +85,7 @@ line('A11', 'GET /api/branding (server still alive)', await req(null, 'GET', '/a
 
 // ================= A20/U9 non-string fields coerced
 console.log('\n===== A20/U9 non-string coercion');
-const mk = async (name, doctor) => { const rr = await req('admin', 'POST', '/api/projects', { name, doctor, details: 'QA-VERIFY A20 coercion test', department_id: design.id }); return rr; };
+const mk = async (name, doctor) => { const rr = await req('admin', 'POST', '/api/projects', { name, doctor, details: 'QA-VERIFY A20 coercion test', department_id: design.id, job_type: 'clinic' }); return rr; };
 const p1 = await mk({ a: 1 }, 'QA-VERIFY A20 object'); line('A20', 'POST /api/projects name={a:1}', p1);
 const p2 = await mk(['QA-VERIFY', 'A20 array'], 'QA-VERIFY A20 array'); line('A20', 'POST /api/projects name=["QA-VERIFY","A20 array"]', p2);
 const p3 = await mk(12345, 'QA-VERIFY A20 number'); line('A20', 'POST /api/projects name=12345', p3);

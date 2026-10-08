@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -25,7 +25,7 @@ before(async () => {
   d = await startDemo();
   admin = await as(d, 'admin');
   dmem = await as(d, 'dmem'); dlead = await as(d, 'dlead'); slead = await as(d, 'slead'); smem = await as(d, 'smem'); mkt = await as(d, 'mkt');
-  designProject = (await admin.req('POST', '/api/projects', { name: 'T25 design project', department_id: DESIGN })).json.id;
+  designProject = (await createProject(admin, { name: 'T25 design project', department_id: DESIGN })).json.id;
 });
 after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });
 
@@ -111,7 +111,7 @@ test('linking a file: only the handler, only their own fresh file, only when mar
   const subFile = await upload(dmem, 'sub.pdf');
   assert.equal((await dmem.req('POST', `/api/projects/${designProject}/submissions`, { name: 'attached elsewhere', file_id: subFile, signature: SIG })).status, 200);
   const sl2 = await upload(slead, 'sl2.pdf');
-  const siteProject = (await admin.req('POST', '/api/projects', { name: 'T25 site project', department_id: SITE })).json.id;
+  const siteProject = (await createProject(admin, { name: 'T25 site project', department_id: SITE })).json.id;
   assert.equal((await slead.req('POST', `/api/projects/${siteProject}/submissions`, { name: 'site sub', file_id: sl2, signature: SIG })).status, 200);
   assert.deepEqual(res(await slead.req('PATCH', `/api/requests/${id}`, { status: 'done', done_file_id: sl2 })), [400, NOT_FOUND], 'already attached to a submission');
   // a file already attached to another request
@@ -134,7 +134,7 @@ test('linking a file: only the handler, only their own fresh file, only when mar
 test('A7: the done file cannot be used in a submission any more', async () => {
   const id = await newRequest('a7');
   const fid = await upload(slead, 'a7.pdf');
-  const siteProject = (await admin.req('POST', '/api/projects', { name: 'T25 A7 site', department_id: SITE })).json.id;
+  const siteProject = (await createProject(admin, { name: 'T25 A7 site', department_id: SITE })).json.id;
   // before linking it is a fresh file and could be attached
   assert.equal((await slead.req('PATCH', `/api/requests/${id}`, { status: 'done', done_file_id: fid })).status, 200);
   const r = await slead.req('POST', `/api/projects/${siteProject}/submissions`, { name: 'reuse done file', file_id: fid, signature: SIG });
@@ -218,7 +218,7 @@ test('M3: done_file.can_open is per viewer; a third department that sees the row
   const ilead = await as(d, 'ilead');
   const third = (await ilead.req('GET', '/api/me')).json.user.department_id;
   assert.ok(third && third !== DESIGN && third !== SITE);
-  const p = (await admin.req('POST', '/api/projects', { name: 'T25 third dept project', department_id: third })).json.id;
+  const p = (await createProject(admin, { name: 'T25 third dept project', department_id: third })).json.id;
   // the coordinator may tie any project to a request (design asks site, the project belongs to a third department)
   const mk = await admin.req('POST', '/api/requests', { from_department_id: DESIGN, to_department_id: SITE, title: 'Third dept row', project_id: p });
   assert.equal(mk.status, 200, mk.text);

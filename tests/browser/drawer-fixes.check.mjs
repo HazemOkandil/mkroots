@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn } from './ui.mjs';
 
@@ -65,7 +65,7 @@ test('drawer: A14 escalate list, U4 wording, U5 stepper, U7 tabs, U11 signature 
     const admin = await as(d, 'admin');
     const smile = await projectId(admin, SMILE);
     // a Sales project with one verified submission and no checklist items
-    const sales = (await admin.req('POST', '/api/projects', { name: 'Sales Task13 project', doctor: 'Dr. S', department_id: 5 }));
+    const sales = (await createProject(admin, { name: 'Sales Task13 project', doctor: 'Dr. S', department_id: 5 }));
     assert.equal(sales.status, 200, sales.text);
     const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
     const sub = await admin.req('POST', `/api/projects/${sales.json.id}/submissions`, { name: 'Price list', signature: SIG });
@@ -180,7 +180,7 @@ test('U3: a new page opens at the top, and Back returns to where the list was', 
   const d = await startDemo({ testCopy: false });
   try {
     const lead = await as(d, 'dlead');
-    for (let i = 0; i < 40; i++) assert.equal((await lead.req('POST', '/api/projects', { name: `Scroll project ${i}`, doctor: 'Dr. Tall', department_id: DESIGN })).status, 200);
+    for (let i = 0; i < 40; i++) assert.equal((await createProject(lead, { name: `Scroll project ${i}`, doctor: 'Dr. Tall', department_id: DESIGN })).status, 200);
     for (let i = 0; i < 40; i++) assert.equal((await lead.upload(`/api/upload?kind=paper&title=Tall%20paper%20${i}&department=${DESIGN}`, `p${i}.pdf`, PDF)).status, 200);
     const page = await newPage();
     await page.goto(d.base + '/');

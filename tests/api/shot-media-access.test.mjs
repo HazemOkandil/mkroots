@@ -5,7 +5,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 16, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 0xff, 0xd9]);
 const SITE = 2;
@@ -15,7 +15,7 @@ after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });
 
 test('my-shots hides media the caller cannot open and keeps their own and their department\'s', async () => {
   const admin = await as(d, 'admin'), mkt = await as(d, 'mkt'), smem = await as(d, 'smem'), slead = await as(d, 'slead');
-  const design = (await admin.req('POST', '/api/projects', { name: 'Shot media design project', department_id: 1 })).json.id;
+  const design = (await createProject(admin, { name: 'Shot media design project', department_id: 1 })).json.id;
   assert.ok(design);
   // a Design project's shot, asked of Site
   const cross = (await mkt.req('POST', `/api/mkt/projects/${design}/shots`, { title: 'Cross shot', assigned_department_id: SITE })).json.id;

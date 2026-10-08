@@ -73,7 +73,7 @@ function drawerBody(d, tab, o) {
     const mine = d.members.find((m) => m.user_id === S.me.id);
     return `<div class="kv"><div><div class="n waiting">${d.submissions.filter((s) => s.status === 'submitted').length}</div><div class="l">Awaiting verification</div></div><div><div class="n">${d.submissions.filter((s) => s.status === 'verified').length}</div><div class="l">Verified submissions</div></div><div><div class="n ${d.escalations.some((e) => e.status === 'open') ? 'red' : ''}">${d.escalations.filter((e) => e.status === 'open').length}</div><div class="l">Open problems</div></div></div>
     <div class="section-title"><h2>Project details</h2>${o.canEdit ? `<button class="btn sm" data-act="edit-project">Edit</button>` : ''}</div>
-    <div class="detail-box"><dl><dt>Doctor</dt><dd dir="auto">${esc(p.doctor) || '—'}</dd><dt>Department</dt><dd dir="auto">${esc(p.department_name)}</dd><dt>Phase</dt><dd>${phaseLabel(p.phase)}</dd><dt>Created</dt><dd>${fmtDate(p.created_at)}${p.created_by_name ? ' by ' + esc(p.created_by_name) : ''}</dd><dt>Details</dt><dd>${esc(p.details) || '<span class="muted">No details yet.</span>'}</dd></dl></div>
+    <div class="detail-box"><dl><dt>Doctor</dt><dd dir="auto">${esc(p.doctor) || '—'}</dd><dt>Department</dt><dd dir="auto">${esc(p.department_name)}</dd><dt>Phase</dt><dd>${phaseLabel(p.phase)}</dd>${feedsMarketing(d.modules) ? `<dt>Job type</dt><dd>${p.job_type === 'lab' ? 'Lab / case job' : 'Clinic fit-out'}</dd>` : ''}<dt>Created</dt><dd>${fmtDate(p.created_at)}${p.created_by_name ? ' by ' + esc(p.created_by_name) : ''}</dd><dt>Details</dt><dd>${esc(p.details) || '<span class="muted">No details yet.</span>'}</dd></dl></div>
     <div class="section-title spaced"><h2>Working on this project</h2>${o.inDept || isOversight() ? `<div class="row">${mine ? `<button class="btn sm quiet" data-act="unsign">Remove my signature</button>` : ''}${o.archived ? '' : `<button class="btn sm ${mine ? '' : 'primary'}" data-act="sign">${mine ? 'Sign again' : 'Sign onto this project'}</button>`}</div>` : ''}</div>
     <div class="panel rows">${d.members.length ? d.members.map((m) => `<div class="member">${sigPreview(m.signature, m.name)}<div class="grow"><div dir="auto">${esc(m.name)}</div><div class="muted small">${ROLE[m.role]} · signed on ${fmtDate(m.signed_at)}</div></div></div>`).join('') : `<div class="empty">No one has signed on yet.${o.inDept ? ' Your signature here tells the coordinator you are working on it.' : ''}</div>`}</div>`;
   }
@@ -153,12 +153,21 @@ export function initSigPads(root) {
 
 Object.assign(UI, { openProject, initSigPads });
 
+// Clinic fit-out or Lab / case job (decision 16). Only departments that feed Marketing (Photo requests, not Marketing itself) ask; a project with no value counts as a clinic.
+const feedsMarketing = (mods) => (mods || []).includes('shots') && !(mods || []).includes('marketing');
+const jobTypeField = (selected) => `<div class="field" role="radiogroup" aria-labelledby="jt-label"><span id="jt-label">Job type</span>
+    <label class="check"><input type="radio" name="job_type" value="clinic" ${selected === 'clinic' ? 'checked' : ''}>Clinic fit-out</label>
+    <label class="check"><input type="radio" name="job_type" value="lab" ${selected === 'lab' ? 'checked' : ''}>Lab / case job</label>
+    <div class="hint">A lab / case job gets no site photo requests.</div></div>`;
+
 Object.assign(ACT, {
   'new-project': (el) => modal(`<h2>New project</h2><p class="lead">Once created, the team can sign onto it and submit their work against it.</p><form data-form="add-project"><input type="hidden" name="department_id" value="${el.dataset.dept}">
     <label class="field"><span>Project name</span><input class="input" name="name" placeholder="e.g. Smile Clinic #204" required></label><label class="field"><span>Doctor</span><input class="input" name="doctor" placeholder="Dr. …"></label>
     <label class="field"><span>Details</span><textarea class="textarea" name="details" placeholder="Scope, materials, site address, anything the team needs to know"></textarea></label>
+    ${feedsMarketing(modsOf(el.dataset.dept)) ? jobTypeField('') : ''}
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Create project</button></div></form>`),
   'edit-project': () => { const p = S.proj.project; modal(`<h2>Edit project</h2><form data-form="edit-project"><label class="field"><span>Project name</span><input class="input" name="name" value="${esc(p.name)}" required></label><label class="field"><span>Doctor</span><input class="input" name="doctor" value="${esc(p.doctor)}"></label><label class="field"><span>Details</span><textarea class="textarea" name="details">${esc(p.details)}</textarea></label>
+    ${feedsMarketing(S.proj.modules) ? jobTypeField(p.job_type === 'lab' ? 'lab' : 'clinic') : ''}
     <div class="form-error"></div><div class="form-actions">${isOversight() ? `<button class="btn quiet danger" type="button" data-act="archive-project">Archive</button>` : ''}<span class="grow"></span><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
   'archive-project': () => confirmModal('Archive this project?', 'It disappears from every list. The coordinator can restore it from the database later.', 'Archive', async () => { await api.patch(`/api/projects/${S.proj.project.id}`, { archived: 1 }); toast('Project archived'); go(basePath()); }, true),
   'set-phase': async (el) => { if (el.getAttribute('aria-disabled') === 'true' || el.classList.contains('current')) return; const pid = S.proj.project.id, phase = el.dataset.phase;

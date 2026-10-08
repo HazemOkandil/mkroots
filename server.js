@@ -293,6 +293,7 @@ addCol('sessions', 'created_at', 'TEXT'); addCol('sessions', 'ip', "TEXT NOT NUL
 addCol('requests', 'accepted_by', 'INTEGER REFERENCES users(id)'); addCol('requests', 'accepted_at', 'TEXT');
 addCol('submissions', 'signature_source', 'TEXT'); // 1.2: 'stored' = confirmed with the signature given when signing onto the project; NULL = drawn on the submission
 addCol('requests', 'done_file_id', 'INTEGER REFERENCES files(id) ON DELETE SET NULL'); // 1.2: the optional file a request was finished with
+addCol('projects', 'job_type', 'TEXT'); // 1.2 decision 16: 'clinic' | 'lab'; NULL (every project made before 1.2) means clinic, so no backfill is needed
 db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`); // cheap and index-free: runs on every start, only empty values are filled
 db.exec(`
 CREATE INDEX IF NOT EXISTS idx_activity_entity ON activity(entity_type, entity_id, action);
@@ -734,8 +735,10 @@ route('POST', '/api/projects', (ctx) => {
   if (!isOversight(ctx.user) && !(ctx.user.role === 'lead' && ctx.user.department_id === did)) forbid('Only the coordinator, CEO or the department lead can create projects.');
   requireModule(ctx.user, did, 'projects'); // A16: leads need the Projects tool; the coordinator and CEO keep their override
   if (!str(name)) bad('Project name is required.');
-  const r = q.run(`INSERT INTO projects (name,doctor,details,department_id,created_by,created_at) VALUES (?,?,?,?,?,?)`,
-    str(name, 200), str(doctor, 200), str(details), did, ctx.user.id, now());
+  // decision 16: a department that feeds Marketing (has Photo requests, is not Marketing) must say Clinic fit-out or Lab / case job; elsewhere the field is ignored
+  const jobType = inFeed(did) ? validJobType(ctx.body.job_type) : null;
+  const r = q.run(`INSERT INTO projects (name,doctor,details,department_id,created_by,created_at,job_type) VALUES (?,?,?,?,?,?,?)`,
+    str(name, 200), str(doctor, 200), str(details), did, ctx.user.id, now(), jobType);
   const pid = r.lastInsertRowid;
   ensureProjectCostCenter(pid);
   mktOnProjectCreated(project(pid), ctx.user);
@@ -767,8 +770,22 @@ route('GET', '/api/projects/:id', (ctx) => {
 const PHASES = ['brief', 'in_progress', 'review', 'delivered'];
 const canChangeDelivered = (u, p) => isOversight(u) || (u.role === 'lead' && u.department_id === p.department_id);
 route('PATCH', '/api/projects/:id', (ctx) => {
-  const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
+  let p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
   const b = ctx.body; const canEdit = isOversight(ctx.user) || (ctx.user.role === 'lead' && ctx.user.department_id === p.department_id);
+  // decision 16: checked before anything is written, so a refused job_type never leaves a half-applied phase change
+  let newJobType = null;
+  if (b.job_type !== undefined) {
+    if (!canEdit) forbid('Only the coordinator, CEO or department lead can change the job type.');
+    newJobType = validJobType(b.job_type);
+    assertLive(p);
+  }
+  if (newJobType && inFeed(p.department_id) && p.job_type !== newJobType) { // outside the content pipeline the choice is ignored, as when creating
+    const wasLab = isLab(p);
+    q.run(`UPDATE projects SET job_type=? WHERE id=?`, newJobType, p.id);
+    log(ctx.user, 'project_edited', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: ${newJobType === 'lab' ? 'Lab / case job' : 'Clinic fit-out'}` });
+    p = project(p.id);
+    if (wasLab && newJobType === 'clinic') mktStandardPlan(p, ctx.user); // clinic -> lab deletes nothing: requests that exist stay
+  }
   if (b.phase !== undefined) {
     if (!PHASES.includes(b.phase)) bad('Unknown phase.');
     // decision 13: Delivered is guarded in both directions (into it and back out of it); 403 comes before the 409 archived check
@@ -1668,6 +1685,10 @@ const mktFeedSql = () => { const ids = q.all(`SELECT id FROM departments WHERE a
 const inFeed = (did) => mktFeedSql().split(',').map(Number).includes(did);
 const mktProject = (u, id) => { const p = project(id); if (!isOversight(u) && !inFeed(p.department_id)) notFound('Project not found.'); return p; };
 const STAGES = ['before', 'during', 'after', 'vests', 'design', 'other'];
+// decision 16 / 17.14: NULL (a project made before 1.2) is a clinic fit-out; only 'lab' switches the site photo requests off
+const isLab = (p) => p.job_type === 'lab';
+const JOB_TYPE_MSG = 'Choose Clinic fit-out or Lab / case job.';
+const validJobType = (v) => { if (v !== 'clinic' && v !== 'lab') bad(JOB_TYPE_MSG); return v; };
 
 function addShot(pid, o) {
   if (q.get(`SELECT id FROM mkt_shots WHERE project_id=? AND title=? AND COALESCE(level_id,0)=COALESCE(?,0)`, pid, o.title, o.level_id || null)) return null;
@@ -1682,22 +1703,42 @@ function defaultPlan(deptKey) {
   })[deptKey] || [];
 }
 function levelPlan(lvl) { const started = Number(lvl.progress) > 0; return [[`${lvl.name} — before`, 'before', started ? 0 : 1, started ? 'Work had already started when this plan was created — upload an earlier photo if one exists.' : 'Take this BEFORE work starts — it cannot be retaken afterwards.'], [`${lvl.name} — during`, 'during', 0, 'Work in progress: crew, tools, process.'], [`${lvl.name} — after`, 'after', 1, 'Finished result, same angle as the before shot.']]; }
+// The department's standard plan; a lab / case job keeps only the design-stage request (the approved 3D render is an export, not a site photo). addShot() skips a title that already exists.
+function mktAddPlan(p, d, user) {
+  let n = 0; for (const [title, stage, kind, req, note] of defaultPlan(d.key)) if ((!isLab(p) || stage === 'design') && addShot(p.id, { title, stage, kind, assigned: d.id, required: req, note, by: user && user.id })) n++;
+  return n;
+}
+function mktAddHandover(p, user) {
+  const md = mktDeptIds()[0];
+  if (md && addShot(p.id, { title: 'Handover walkthrough video', stage: 'after', kind: 'video', assigned: md, required: 1, note: 'Final walkthrough of the finished clinic.', by: user.id })) { notify(mktIds(), 'shots', `Delivered: ${p.name}`, 'Handover walkthrough video added to your capture plan', `#/mkt/${p.id}`, user.id); return true; }
+  return false;
+}
+// Lab / case job switched to Clinic fit-out: the standard requests are added (nothing is duplicated), including the level shots and, on a Delivered project, the walkthrough video.
+function mktStandardPlan(p, user) {
+  const d = dept(p.department_id); if (!d || !inFeed(d.id) || isLab(p)) return;
+  db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
+  const count = () => q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE project_id=?`, p.id).n, n0 = count();
+  mktAddPlan(p, d, user); for (const l of q.all(`SELECT * FROM levels WHERE project_id=? ORDER BY sort, id`, p.id)) mktOnLevelAdded(l, p, user, true);
+  if (p.phase === 'delivered') mktAddHandover(p, user);
+  const n = count() - n0;
+  if (n) notify(deptUserIds(d.id), 'shots', `Marketing needs ${n} photo${n === 1 ? '' : 's'} for ${p.name}`, 'Open the Photos tab on the project', `#/project/${p.id}/shots`, user.id);
+}
 function mktOnProjectCreated(p, user, silent) {
   const d = dept(p.department_id); if (!d || !inFeed(d.id)) return; // A4: only content-pipeline departments feed Marketing
   db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
-  let n = 0; for (const [title, stage, kind, req, note] of defaultPlan(d.key)) if (addShot(p.id, { title, stage, kind, assigned: d.id, required: req, note, by: user && user.id })) n++;
+  const n = mktAddPlan(p, d, user);
   if (silent) return;
   notify(mktIds(), 'project', `New project for content: ${p.name}`, `${d.name}${p.doctor ? ' · ' + p.doctor : ''}${n ? ` · ${n} shot${n === 1 ? '' : 's'} requested` : ''}`, `#/mkt/${p.id}`, user && user.id);
   if (n) notify(deptUserIds(d.id), 'shots', `Marketing needs ${n} photo${n === 1 ? '' : 's'} for ${p.name}`, 'Open the Photos tab on the project', `#/project/${p.id}/shots`, user && user.id);
 }
 function mktOnLevelAdded(lvl, p, user, silent) {
-  if (!inFeed(p.department_id)) return; db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
+  if (!inFeed(p.department_id) || isLab(p)) return; db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id); // lab / case job: no level photos
   let n = 0; for (const [title, stage, req, note] of levelPlan(lvl)) if (addShot(p.id, { level_id: lvl.id, title, stage, kind: 'photo', assigned: p.department_id, required: req, note, by: user && user.id })) n++;
   if (silent || !n) return;
   notify([...mktIds(), ...deptUserIds(p.department_id)], 'shots', `Level added: ${lvl.name} — ${p.name}`, 'Before, during and after photos are now requested', `#/project/${p.id}/shots`, user && user.id);
 }
 function mktOnProgress(l, p, prev, next, user) {
-  if (!inFeed(p.department_id)) return;
+  if (!inFeed(p.department_id) || isLab(p)) return; // lab / case job: no before/during/after prompts
   const before = q.get(`SELECT * FROM mkt_shots WHERE level_id=? AND stage='before'`, l.id);
   if (prev === 0 && next > 0) {
     if (before && ['open', 'reshoot'].includes(before.status)) notify([...mktIds(), ...deptUserIds(p.department_id)], 'shots', `BEFORE photo still missing — work started on ${l.name}`, `${p.name}: upload it now, the original state is being lost`, `#/project/${p.id}/shots`, user.id);
@@ -1711,10 +1752,8 @@ function mktOnProgress(l, p, prev, next, user) {
 function mktOnPhase(p, phase, user) {
   if (!inFeed(p.department_id)) return;
   const label = phase.replace('_', ' '); notify(mktIds(), 'project', `${p.name} moved to ${label}`, dept(p.department_id).name, `#/mkt/${p.id}`, user.id);
-  if (phase === 'delivered') {
-    const md = mktDeptIds()[0];
-    if (md && addShot(p.id, { title: 'Handover walkthrough video', stage: 'after', kind: 'video', assigned: md, required: 1, note: 'Final walkthrough of the finished clinic.', by: user.id })) notify(mktIds(), 'shots', `Delivered: ${p.name}`, 'Handover walkthrough video added to your capture plan', `#/mkt/${p.id}`, user.id);
-  }
+  if (phase === 'delivered' && !isLab(p)) mktAddHandover(p, user); // the moved-to note above stays for a lab job; the walkthrough video does not
+
 }
 // existing projects get their capture plan once, silently (no notification flood)
 if (!getSet('mkt_backfill_v1')) {
@@ -1731,7 +1770,7 @@ const shotStats = `(SELECT COUNT(*) FROM mkt_shots s WHERE s.project_id=p.id AND
   (SELECT COUNT(*) FROM mkt_media m WHERE m.project_id=p.id AND m.kind='photo') AS photos, (SELECT COUNT(*) FROM mkt_media m WHERE m.project_id=p.id AND m.kind='video') AS videos`;
 route('GET', '/api/mkt/pipeline', (ctx) => {
   requireMkt(ctx.user);
-  const projects = q.all(`SELECT p.id, p.name, p.doctor, p.phase, p.created_at, d.id AS department_id, d.name AS department_name, d.color AS department_color, COALESCE(m.permission,'pending') AS permission,
+  const projects = q.all(`SELECT p.id, p.name, p.doctor, p.phase, p.job_type, p.created_at, d.id AS department_id, d.name AS department_name, d.color AS department_color, COALESCE(m.permission,'pending') AS permission,
     (SELECT ROUND(AVG(progress)) FROM levels WHERE project_id=p.id) AS progress, (SELECT COUNT(*) FROM levels WHERE project_id=p.id) AS levels, ${shotStats}
     FROM projects p JOIN departments d ON d.id=p.department_id LEFT JOIN mkt_project m ON m.project_id=p.id
     WHERE p.archived=0 AND d.active=1 AND p.department_id IN (${mktFeedSql()}) ORDER BY missed_before DESC, to_review DESC, p.created_at DESC`);
@@ -1752,7 +1791,7 @@ function shotsWithMedia(pid) {
 route('GET', '/api/mkt/projects/:id', (ctx) => {
   requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
   return {
-    project: { id: p.id, name: p.name, doctor: p.doctor, phase: p.phase, department_id: p.department_id, department_name: deptName(p.department_id), department_color: dept(p.department_id).color },
+    project: { id: p.id, name: p.name, doctor: p.doctor, phase: p.phase, job_type: p.job_type, department_id: p.department_id, department_name: deptName(p.department_id), department_color: dept(p.department_id).color },
     permission: q.get(`SELECT permission, note FROM mkt_project WHERE project_id=?`, p.id),
     levels: q.all(`SELECT id,name,progress,start_date,end_date,updated_at FROM levels WHERE project_id=? ORDER BY sort,id`, p.id), // read-only view of the site phases
     deliverables: q.all(`SELECT t.name, (SELECT s.status FROM submissions s WHERE s.project_id=? AND s.template_id=t.id ORDER BY s.submitted_at DESC LIMIT 1) AS status FROM task_templates t WHERE t.department_id=? ORDER BY t.sort,t.id`, p.id, p.department_id), // names + status only

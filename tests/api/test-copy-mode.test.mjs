@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, newUser, Client } from '../helpers/client.mjs';
+import { as, newUser, Client, createProject } from '../helpers/client.mjs';
 
 const OFF_EMAIL = 'Email is switched off on a test copy.';
 const OFF_BACKUP = 'Backups are switched off on a test copy.';
@@ -58,7 +58,7 @@ test('test copy: test-email, backup run, send-login, new person and the flag', a
         assert.equal(made.status, 200, made.text); assert.equal(made.json.emailed, false); assert.equal(made.json.emailError, OFF_EMAIL); assert.ok(made.json.password.length >= 8);
         // a notification that would normally be mailed to a real address opens no connection to the mail server
         const dept = (me.json.all_departments.find((d) => d.key === 'design')).id;
-        const p = await admin.req('POST', '/api/projects', { name: 'Mail probe', doctor: 'Dr X', department_id: dept });
+        const p = await createProject(admin, { name: 'Mail probe', doctor: 'Dr X', department_id: dept });
         assert.equal(p.status, 200, p.text);
         await wait(800);
         assert.equal(smtp.count(), 0, 'no mail connection in test-copy mode');
@@ -94,7 +94,7 @@ test('live-style start: a notification really does open a connection to the conf
     await pointMailAt(admin, smtp);
     const owner = await newUser(demo, admin, { role: 'ceo', email: 'owner@example.com', name: 'Real Owner' }); void owner;
     const dept = (await admin.req('GET', '/api/me')).json.all_departments.find((d) => d.key === 'design').id;
-    const p = await admin.req('POST', '/api/projects', { name: 'Mail probe', doctor: 'Dr X', department_id: dept });
+    const p = await createProject(admin, { name: 'Mail probe', doctor: 'Dr X', department_id: dept });
     assert.equal(p.status, 200, p.text);
     const end = Date.now() + 5000; while (smtp.count() === 0 && Date.now() < end) await wait(50);
     assert.ok(smtp.count() >= 1, 'the server tried to send mail');

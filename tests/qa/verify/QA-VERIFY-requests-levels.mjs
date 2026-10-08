@@ -28,7 +28,7 @@ const stamp = Date.now().toString(36);
 
 // ================================================================ A12 levels
 out('\n===== A12 levels =====');
-let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY A12 site ${stamp}`, doctor: 'QA-VERIFY', department_id: 2 });
+let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY A12 site ${stamp}`, doctor: 'QA-VERIFY', department_id: 2, job_type: 'clinic' });
 out('create site project', sh(r)); const pid = r.json.id;
 const LNAME = `QA-VERIFY L-${stamp}`;
 r = await req('admin', 'POST', `/api/projects/${pid}/levels`, { name: LNAME, start_date: 'not-a-date', end_date: '2025-13-99' });
