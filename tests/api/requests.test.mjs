@@ -167,31 +167,34 @@ test('decline with a reason: stored, status declined, the label data is on the r
   assert.equal(row.accepted_by_name, null); assert.ok(row.done_by_name); assert.equal(row.done_file, null);
 });
 
-test('accepted_by backfill from the activity log runs once: a reopened request that is finished again is not refilled', async () => {
+test('accepted_by backfill (every start): a 1.1-style row is filled, a request reopened after its last acceptance is not', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-t25-'));
   try {
     let s = await startDemo({ dataDir: dir });
     const sl = await as(s, 'slead'); const ad = await as(s, 'admin'); const dm = await as(s, 'dmem');
-    const flag = () => withDb(dir, (db) => db.prepare(`SELECT value FROM settings WHERE key='migr_accepted_by_backfill'`).get());
     const read = (id) => withDb(dir, (db) => ({ ...db.prepare('SELECT accepted_by, accepted_at, status FROM requests WHERE id=?').get(id) }));
-    assert.ok(flag(), 'the first start records that the backfill ran');
-    const id = (await dm.req('POST', '/api/requests', { to_department_id: SITE, title: 'reopened' })).json.id;
-    const legacy = (await dm.req('POST', '/api/requests', { to_department_id: SITE, title: 'legacy' })).json.id;
-    for (const rid of [id, legacy]) assert.equal((await sl.req('PATCH', `/api/requests/${rid}`, { status: 'accepted' })).status, 200);
-    assert.equal((await ad.req('PATCH', `/api/requests/${id}`, { status: 'open' })).status, 200);
-    assert.equal((await sl.req('PATCH', `/api/requests/${id}`, { status: 'done' })).status, 200); // done without a new acceptance
-    assert.equal((await sl.req('PATCH', `/api/requests/${legacy}`, { status: 'done' })).status, 200);
-    assert.equal(read(id).accepted_by, null);
+    const mk = async (title) => (await dm.req('POST', '/api/requests', { to_department_id: SITE, title })).json.id;
+    const patch = async (id, c, body) => assert.equal((await c.req('PATCH', `/api/requests/${id}`, body)).status, 200);
+    const legacy = await mk('1.1 style: accepted then done');
+    const reopened = await mk('accepted, reopened, declined');
+    const again = await mk('accepted, reopened, accepted again, done');
+    await patch(legacy, sl, { status: 'accepted' }); await patch(legacy, sl, { status: 'done' });
+    await patch(reopened, sl, { status: 'accepted' }); await patch(reopened, ad, { status: 'open' }); await patch(reopened, sl, { status: 'declined', response: 'no capacity' });
+    await patch(again, sl, { status: 'accepted' }); await patch(again, ad, { status: 'open' }); await patch(again, sl, { status: 'accepted' }); await patch(again, sl, { status: 'done' });
+    assert.equal(read(reopened).accepted_by, null, 'a reopen clears accepted_by and the later decline does not refill it');
+    assert.ok(read(legacy).accepted_by && read(again).accepted_by);
     await s.stop();
-    // restart with the flag set: the NULL stays NULL (the old request_accepted activity row is not used again)
-    s = await startDemo({ dataDir: dir, args: [] }); await s.stop(); assert.deepEqual(s.errors(), []);
-    assert.equal(read(id).accepted_by, null, 'not refilled from the old history');
-    // an upgrade from 1.1 has no flag: rows missing accepted_by are filled from the activity log, then the flag is set
-    withDb(dir, (db) => { db.prepare(`UPDATE requests SET accepted_by=NULL, accepted_at=NULL WHERE id=?`).run(legacy); db.prepare(`DELETE FROM settings WHERE key='migr_accepted_by_backfill'`).run(); });
-    s = await startDemo({ dataDir: dir, args: [] }); await s.stop(); assert.deepEqual(s.errors(), []);
-    assert.ok(read(legacy).accepted_by, 'filled from the activity log when the flag was absent');
-    assert.ok(flag());
-    // the index the backfill uses exists
+    // what 1.1 leaves behind: finished rows whose accepted_* were never written
+    withDb(dir, (db) => db.prepare(`UPDATE requests SET accepted_by=NULL, accepted_at=NULL WHERE id IN (?,?)`).run(legacy, again));
+    for (let start = 0; start < 2; start++) { // twice: it runs on every start and is idempotent
+      s = await startDemo({ dataDir: dir, args: [] }); await s.stop(); assert.deepEqual(s.errors(), []);
+      assert.ok(read(legacy).accepted_by, 'a 1.1-style row is backfilled from the latest acceptance');
+      assert.ok(read(again).accepted_by, 'accepted again after the reopen: the newer acceptance counts');
+      assert.equal(read(reopened).accepted_by, null, 'reopened after its last acceptance: not refilled');
+      assert.equal(read(reopened).accepted_at, null);
+    }
+    assert.equal(withDb(dir, (db) => db.prepare(`SELECT COUNT(*) n FROM settings WHERE key LIKE 'migr_accepted%'`).get().n), 0, 'no once-only flag');
+    // the index the backfill lookups use exists
     assert.ok(withDb(dir, (db) => db.prepare(`SELECT name FROM sqlite_master WHERE type='index' AND name='idx_activity_entity'`).get()));
   } finally { fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

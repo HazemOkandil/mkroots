@@ -306,14 +306,14 @@ CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, department_id INTEGER N
 `);
 const getSet = (k, d = '') => { const r = q.get(`SELECT value FROM settings WHERE key=?`, k); return r ? r.value : d; };
 const putSet = (k, v) => q.run(`INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, String(v));
-// Who accepted a request that is already done or declined: recovered from the activity log ONCE (the stored flag), so the scan does not run on
-// every start and a request that was reopened (accepted_by cleared on purpose) and finished again is never filled in from its old history.
-if (!getSet('migr_accepted_by_backfill')) {
-  for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined') AND accepted_by IS NULL`)) {
-    const a = q.get(`SELECT user_id, created_at FROM activity WHERE action='request_accepted' AND entity_type='request' AND entity_id=? AND user_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, r.id);
-    if (a) q.run(`UPDATE requests SET accepted_by=?, accepted_at=? WHERE id=? AND accepted_by IS NULL`, a.user_id, a.created_at, r.id);
-  }
-  putSet('migr_accepted_by_backfill', now());
+// Who accepted a request that is already done or declined, recovered from the activity log on every start (rows written by 1.1 during a rollback).
+// Only empty values are filled, from the latest 'request_accepted'; and not when the request was reopened ('request_open') after that acceptance,
+// because a reopen clears accepted_by on purpose. "After" compares created_at, then id. The index idx_activity_entity keeps each lookup short.
+for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined') AND accepted_by IS NULL`)) {
+  const a = q.get(`SELECT id, user_id, created_at FROM activity WHERE action='request_accepted' AND entity_type='request' AND entity_id=? AND user_id IS NOT NULL ORDER BY created_at DESC, id DESC LIMIT 1`, r.id);
+  if (!a) continue;
+  if (q.get(`SELECT id FROM activity WHERE action='request_open' AND entity_type='request' AND entity_id=? AND (created_at>? OR (created_at=? AND id>?)) LIMIT 1`, r.id, a.created_at, a.created_at, a.id)) continue;
+  q.run(`UPDATE requests SET accepted_by=?, accepted_at=? WHERE id=? AND accepted_by IS NULL`, a.user_id, a.created_at, r.id);
 }
 
 // ---------------------------------------------------------------- departments and the tools each one gets
