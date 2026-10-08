@@ -772,14 +772,21 @@ const canChangeDelivered = (u, p) => isOversight(u) || (u.role === 'lead' && u.d
 route('PATCH', '/api/projects/:id', (ctx) => {
   let p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id);
   const b = ctx.body; const canEdit = isOversight(ctx.user) || (ctx.user.role === 'lead' && ctx.user.department_id === p.department_id);
-  // decision 16: checked before anything is written, so a refused job_type never leaves a half-applied phase change
+  // decision 16: everything this request can refuse is checked here, before the first write, so a refused request changes nothing
+  // (a bad phase, a Delivered or archive refusal or an archived project never leaves a switched job type or new shots behind).
+  // Outside the content pipeline job_type is ignored, as when creating.
   let newJobType = null;
   if (b.job_type !== undefined) {
     if (!canEdit) forbid('Only the coordinator, CEO or department lead can change the job type.');
-    newJobType = validJobType(b.job_type);
-    assertLive(p);
+    if (inFeed(p.department_id)) {
+      newJobType = validJobType(b.job_type);
+      if (b.phase !== undefined && !PHASES.includes(b.phase)) bad('Unknown phase.');
+      if (b.phase !== undefined && (b.phase === 'delivered' || p.phase === 'delivered') && !canChangeDelivered(ctx.user, p)) forbid('Only the lead, coordinator or CEO can change a Delivered project.');
+      if (b.archived !== undefined && !isOversight(ctx.user)) forbid('Only the coordinator or CEO can archive projects.');
+      assertLive(p);
+    }
   }
-  if (newJobType && inFeed(p.department_id) && p.job_type !== newJobType) { // outside the content pipeline the choice is ignored, as when creating
+  if (newJobType && (p.job_type || 'clinic') !== newJobType) { // a pre-1.2 project (NULL) already is a clinic: saving "clinic" unchanged writes and logs nothing
     const wasLab = isLab(p);
     q.run(`UPDATE projects SET job_type=? WHERE id=?`, newJobType, p.id);
     log(ctx.user, 'project_edited', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: ${newJobType === 'lab' ? 'Lab / case job' : 'Clinic fit-out'}` });

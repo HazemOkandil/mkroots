@@ -150,3 +150,29 @@ test('Edit details has no choice for a member (no Edit button) or for a Sales pr
     assert.deepEqual(clean(page), []);
   } finally { await d.stop(); }
 });
+
+test('the Delivered confirm drops the walkthrough-video sentence for a lab job and keeps it for a clinic', { timeout: 120000 }, async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dlead = await as(d, 'dlead');
+    const lab = (await createProject(dlead, { name: 'Confirm lab case', department_id: 1, job_type: 'lab' })).json.id;
+    const clinic = (await createProject(dlead, { name: 'Confirm clinic case', department_id: 1, job_type: 'clinic' })).json.id;
+    const page = await edge.newPage({ width: 1440, height: 900 });
+    await page.goto(d.base + '/'); await signIn(page, d, 'dlead');
+    const confirmText = async (id) => {
+      await page.eval(`location.hash = '#/project/${id}/overview'`);
+      await page.waitFor(`!!document.querySelector('.stepper .step[data-phase=delivered][data-act]')`);
+      await page.click('.stepper .step[data-phase=delivered]');
+      await page.waitFor(`!!document.querySelector('#modal-root #confirm-ok')`);
+      const s = await text(page, '#modal-root .lead');
+      await page.eval(`document.querySelector('#modal-root [data-act=modal-close]').click()`);
+      await page.waitFor(`!document.querySelector('#modal-root #confirm-ok')`);
+      return s;
+    };
+    const labText = await confirmText(lab);
+    assert.match(labText, /Marketing is notified straight away\./);
+    assert.doesNotMatch(labText, /walkthrough/i);
+    assert.match(await confirmText(clinic), /a walkthrough video is requested for this project\./);
+    assert.deepEqual(clean(page), []);
+  } finally { await d.stop(); }
+});

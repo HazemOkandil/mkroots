@@ -175,7 +175,7 @@ Object.assign(ACT, {
     if (phase === 'delivered') { // warns, never blocks: lists the checklist items whose latest submission is not verified
       const latest = (t) => S.proj.submissions.find((s) => s.template_id === t.id);
       const open = S.proj.templates.filter((t) => (latest(t) || {}).status !== 'verified').map((t) => esc(t.name));
-      return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away and a walkthrough video is requested for this project.`, 'Mark delivered', save);
+      return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away${S.proj.project.job_type === 'lab' ? '.' : ' and a walkthrough video is requested for this project.'}`, 'Mark delivered', save);
     }
     try { await save(); } catch (e) { toast(e.message, 'err'); } },
   sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign">${sigPad()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),

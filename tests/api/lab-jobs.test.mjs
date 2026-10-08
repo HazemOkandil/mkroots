@@ -154,3 +154,40 @@ test('the Marketing pipeline rows and the project detail carry job_type', async 
   assert.equal(rows.find((p) => p.id === cl).job_type, 'clinic');
   assert.equal((await dlead.req('GET', `/api/projects/${lab}`)).json.project.job_type, 'lab');
 });
+
+test('fix round 1: a non-shots department ignores any job_type on PATCH; an archived project is a 409', async () => {
+  const id = (await admin.req('POST', '/api/projects', { name: 'T27 sales garbage', department_id: SALES })).json.id;
+  for (const v of ['garbage', null, '', 7]) {
+    assert.equal((await admin.req('PATCH', `/api/projects/${id}`, { job_type: v })).status, 200, String(v));
+    assert.equal(jobType(id), null);
+  }
+  const arch = await make(dlead, { name: 'T27 archived', job_type: 'lab' });
+  assert.equal((await ceo.req('PATCH', `/api/projects/${arch}`, { archived: 1 })).status, 200);
+  const r = await dlead.req('PATCH', `/api/projects/${arch}`, { job_type: 'clinic' });
+  assert.equal(r.status, 409, r.text); assert.equal(jobType(arch), 'lab');
+});
+
+test('fix round 1: PATCH is all or nothing - a refused field leaves job_type and the shots untouched', async () => {
+  const id = await make(dlead, { name: 'T27 atomic', job_type: 'lab' });
+  const t0 = await titles(id);
+  const bad = await dlead.req('PATCH', `/api/projects/${id}`, { job_type: 'clinic', phase: 'bogus' });
+  assert.equal(bad.status, 400, bad.text);
+  assert.equal(jobType(id), 'lab'); assert.deepEqual(await titles(id), t0, 'no new shots');
+  // a lead cannot archive: refused as a whole, not after the job type was switched
+  const arch = await dlead.req('PATCH', `/api/projects/${id}`, { job_type: 'clinic', archived: 1 });
+  assert.equal(arch.status, 403, arch.text);
+  assert.equal(jobType(id), 'lab'); assert.deepEqual(await titles(id), t0);
+  assert.equal((await ceo.req('GET', `/api/projects/${id}`)).json.project.archived, 0);
+});
+
+test('fix round 1: saving a pre-1.2 (NULL) project as clinic writes and logs nothing', async () => {
+  const id = await make(dlead, { name: 'T27 null edit', job_type: 'clinic' });
+  withDb(d.dataDir, (db) => db.prepare('UPDATE projects SET job_type=NULL WHERE id=?').run(id));
+  const edited = () => withDb(d.dataDir, (db) => db.prepare("SELECT COUNT(*) AS n FROM activity WHERE action='project_edited' AND project_id=?").get(id).n);
+  const t0 = await titles(id);
+  assert.equal((await dlead.req('PATCH', `/api/projects/${id}`, { job_type: 'clinic' })).status, 200);
+  assert.equal(jobType(id), null, 'the legacy row is not rewritten'); assert.equal(edited(), 0, 'no project_edited row'); assert.deepEqual(await titles(id), t0);
+  // a real change is still written and logged once
+  assert.equal((await dlead.req('PATCH', `/api/projects/${id}`, { job_type: 'lab' })).status, 200);
+  assert.equal(jobType(id), 'lab'); assert.equal(edited(), 1);
+});
