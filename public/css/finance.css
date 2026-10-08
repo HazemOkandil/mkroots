@@ -162,3 +162,5 @@ html[data-fin="neon"] body { background: radial-gradient(1000px 520px at 14% -10
   .fboard { grid-template-columns: minmax(0, 1fr); } .fboard-top { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; } .fboard-top .fstat { padding: 14px; } .fboard-top .fstat-v span { font-size: 20px; } .fpc-head { flex-wrap: wrap; }
   .fin-legacy { overflow-x: auto; } .fin-legacy .row { flex-wrap: wrap; } }
 @media (prefers-reduced-motion: reduce) { .fin *, .fin *::before, .fin *::after { animation: none !important; transition: none !important; } .fpbar i, .fseg-bar i { width: var(--w) !important; } .fpbar u { inset-inline-start: var(--w) !important; opacity: 1 !important; } .fring .rv { stroke-dashoffset: calc(289 - 289 * var(--vv, 0) / 100) !important; } }
+/* Task 17: money never breaks across lines (body text may wrap anywhere) */
+.fbig span, .fcard-amt span, .fstat-v span { white-space: nowrap; overflow-wrap: normal; }

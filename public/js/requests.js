@@ -6,19 +6,19 @@ export function reqRow(r) {
   const canHandle = isOversight() || (S.me.role === 'lead' && S.me.department_id === r.to_department_id) || S.me.id === r.tagged_user_id;
   const active = r.status === 'open' || r.status === 'accepted';
   return `<div class="item"><div class="row between wrap"><div class="grow">
-    <div class="row wrap">${urgencyMeter(r.urgency)}<span class="ttl">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
-    <div class="muted small">${esc(r.from_name)} asked ${esc(r.to_name)}${r.tagged_name ? ` (${esc(r.tagged_name)})` : ''}${r.project_name ? ` · <a href="#/project/${r.project_id}/requests">${esc(r.project_name)}</a>` : ''} · ${esc(r.created_by_name)}, ${ago(r.created_at)}</div>
-    ${r.details ? `<div class="small" style="margin-top:6px;color:var(--text)">${esc(r.details)}</div>` : ''}${r.response ? `<div class="small muted" style="margin-top:4px">Response: ${esc(r.response)}</div>` : ''}</div>
-    ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm primary" data-act="req-status" data-id="${r.id}" data-status="done">Mark done</button><button class="btn sm ghost danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
+    <div class="row wrap">${urgencyMeter(r.urgency)}<span class="ttl" dir="auto">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
+    <div class="muted small"><bdi>${esc(r.from_name)}</bdi> asked <bdi>${esc(r.to_name)}</bdi>${r.tagged_name ? ` (<bdi>${esc(r.tagged_name)}</bdi>)` : ''}${r.project_name ? ` · <a href="#/project/${r.project_id}/requests" dir="auto">${esc(r.project_name)}</a>` : ''} · <bdi>${esc(r.created_by_name)}</bdi>, ${ago(r.created_at)}</div>
+    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">Response: ${esc(r.response)}</div>` : ''}</div>
+    ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="done">Mark done</button><button class="btn sm quiet danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
   </div></div>`;
 }
 export function escRow(e, showDept) {
   const can = isOversight() || (S.me.role === 'lead' && (S.me.department_id === e.department_id || S.me.department_id === e.escalated_to_department_id)) || S.me.id === e.created_by;
   return `<div class="item"><div class="row between wrap"><div class="grow">
-    <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl">${esc(e.title)}</span><span class="status ${e.status}">${STATUS[e.status]}</span></div>
-    <div class="muted small">${showDept && e.department_name ? esc(e.department_name) + ' · ' : ''}${e.project_name ? `<a href="#/project/${e.project_id}/problems">${esc(e.project_name)}</a> · ` : ''}${e.escalated_to_name ? `escalated to ${esc(e.escalated_to_name)} · ` : ''}${esc(e.created_by_name)}, ${ago(e.created_at)}</div>
-    ${e.details ? `<div class="small" style="margin-top:6px;color:var(--text)">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted" style="margin-top:4px">Resolution: ${esc(e.resolution)}</div>` : ''}</div>
-    ${can ? `<div class="row">${e.status === 'open' ? `<button class="btn sm primary" data-act="esc-resolve" data-id="${e.id}">Resolve</button>` : `<button class="btn sm ghost" data-act="esc-reopen" data-id="${e.id}">Reopen</button>`}</div>` : ''}
+    <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl" dir="auto">${esc(e.title)}</span><span class="status ${e.status}">${STATUS[e.status]}</span></div>
+    <div class="muted small">${showDept && e.department_name ? '<bdi>' + esc(e.department_name) + '</bdi> · ' : ''}${e.project_name ? `<a href="#/project/${e.project_id}/problems" dir="auto">${esc(e.project_name)}</a> · ` : ''}${e.escalated_to_name ? `escalated to <bdi>${esc(e.escalated_to_name)}</bdi> · ` : ''}<bdi>${esc(e.created_by_name)}</bdi>, ${ago(e.created_at)}</div>
+    ${e.details ? `<div class="small text-main mt-8" dir="auto">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted mt-4" dir="auto">Resolution: ${esc(e.resolution)}</div>` : ''}</div>
+    ${can ? `<div class="row">${e.status === 'open' ? `<button class="btn sm" data-act="esc-resolve" data-id="${e.id}">Resolve</button>` : `<button class="btn sm quiet" data-act="esc-reopen" data-id="${e.id}">Reopen</button>`}</div>` : ''}
   </div></div>`;
 }
 const urgencyPicker = (v = 2) => `<div class="urgency-pick" data-pick="urgency">${[1, 2, 3, 4, 5].map((u) => `<button type="button" data-u="${u}" class="${u === v ? 'on' : ''}">${URGENCY[u]}</button>`).join('')}</div><input type="hidden" name="urgency" value="${v}">`;

@@ -9,7 +9,7 @@ export const APP_VERSION = '1.2.0';
 export const VIEWS = {}; // VIEWS[name] = async (a, b) => ({ title, html, actions?, after?, fullPage?, eyebrow?, sub?, topClass? })
 export const ACT = {}; // ACT[name] = (el, ev) => …   for [data-act=name]
 export const FORM = {}; // FORM[name] = async (form, data) => …   for form[data-form=name]
-export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), passwordView() (shell.js); openProject(id, tab, silent), initSigPads(root) (projects.js)
+export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), passwordView(), tabArrows(root) (shell.js); openProject(id, tab, silent), initSigPads(root) (projects.js)
 export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js)
 
 // ---------------------------------------------------------------- utilities
@@ -113,7 +113,7 @@ window.addEventListener('hashchange', (ev) => { try { S.scrollMap[new URL(ev.old
   tagEntry(); S.dirty = false; refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); });
 // "New updates" note shown instead of re-rendering while someone is typing in a form
 export function refreshNote(show) { let el = $('#refresh-note'); if (!show) { if (el) el.remove(); return; } if (el) return; el = document.createElement('div'); el.id = 'refresh-note'; el.className = 'toast action';
-  el.innerHTML = '<span>New updates</span><button type="button" class="btn sm" data-act="apply-refresh">Refresh</button><button type="button" class="btn sm ghost" data-act="dismiss-refresh" aria-label="Dismiss">' + icon('x') + '</button>'; $('#toast-root').appendChild(el); }
+  el.innerHTML = '<span>New updates</span><button type="button" class="btn sm" data-act="apply-refresh">Refresh</button><button type="button" class="btn sm quiet" data-act="dismiss-refresh" aria-label="Dismiss">' + icon('x') + '</button>'; $('#toast-root').appendChild(el); }
 // someone is mid-edit: a typed-in form inside the page or the drawer, or the cursor sits in a field
 export const busyEditing = () => S.dirty || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName);
 
@@ -128,7 +128,18 @@ export function modal(html, wide) {
 }
 export function closeModal() { const was = !!$('#modal-root').firstChild; $('#modal-root').innerHTML = ''; if (was) { focusBack(S.modalOpener); S.modalOpener = null; } }
 export function closeDrawer() { const was = !!$('#drawer-root').firstChild; $('#drawer-root').innerHTML = ''; S.proj = null; if (was) { const o = S.drawerOpener; S.refocusTo = o && o.dataset ? o.dataset.to : null; focusBack(o); S.drawerOpener = null; } }
-export function toast(msg, kind = 'ok') { const el = document.createElement('div'); el.className = 'toast ' + kind; if (kind === 'err') el.setAttribute('role', 'alert'); el.textContent = msg; $('#toast-root').appendChild(el); setTimeout(() => el.remove(), kind === 'err' ? 5000 : 2800); }
+// toast(msg, kind) -> the toast element. Bottom-right (bottom-centre on phones), newest on top, at most 3 at once (the oldest goes
+// first; the "New updates" note is not counted and never pushed out, ruling F19). A success fades after 4 s; an error stays until closed.
+const TOAST_MAX = 3, TOAST_MS = 4000;
+const dropToast = (el) => { if (!el.isConnected) return; el.classList.add('leaving'); setTimeout(() => el.remove(), 150); };
+export function toast(msg, kind = 'ok') {
+  const root = $('#toast-root'), el = document.createElement('div'); el.className = 'toast ' + kind; el.dir = 'auto';
+  if (kind === 'err') { el.setAttribute('role', 'alert'); el.innerHTML = `<span></span><button type="button" class="btn sm quiet" data-act="toast-close" aria-label="Close">${icon('x')}</button>`; el.firstChild.textContent = msg; }
+  else { el.textContent = msg; setTimeout(() => dropToast(el), TOAST_MS - 150); } // the fade ends at 4 s
+  root.appendChild(el);
+  const shown = $$('.toast:not(#refresh-note)', root); while (shown.length > TOAST_MAX) shown.shift().remove();
+  return el;
+}
 // keep Tab inside the open dialog (modal first, then the project drawer)
 function trapTab(ev) { const box = $('#modal-root .modal') || $('#drawer-root .drawer'); if (!box) return; const f = $$(FOCUSABLE, box).filter((x) => x.offsetParent !== null); if (!f.length) { ev.preventDefault(); box.focus(); return; }
   const first = f[0], last = f[f.length - 1], a = document.activeElement;
@@ -149,6 +160,7 @@ Object.assign(ACT, {
   'modal-close': () => closeModal(),
   'modal-back': (el, ev) => { if (ev.target === el) closeModal(); },
   'drawer-close': () => go(basePath()),
+  'toast-close': (el) => el.closest('.toast')?.remove(),
 });
 
 // ---------------------------------------------------------------- global event wiring (areas add their own change/input listeners)

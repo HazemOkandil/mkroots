@@ -190,9 +190,10 @@ test('U10 + U15: Arabic toasts, messages and dates on the accounting screens; Ve
 
     // ---- U10, superseded by spec 17.5 (Task 16): the main button carries no decorative arrow at all, in Arabic or English;
     // directional icons come from the sprite and mirror under [dir=rtl] (tests/browser/fonts-icons.check.mjs)
-    const arrow = await page.eval(`(() => { const b = document.querySelector('.ar .btn.primary'); return b ? getComputedStyle(b, '::after').content : null; })()`);
-    assert.notEqual(arrow, null, 'there is a primary button inside .ar');
-    assert.equal(arrow, 'none', 'no arrow after the main button inside .ar');
+    // (since Task 17 the page's one gold button sits in the top bar; the buttons inside .ar are secondary or quiet)
+    const arrows = await page.eval(`[...document.querySelectorAll('.ar .btn')].map((b) => getComputedStyle(b, '::after').content)`);
+    assert.ok(arrows.length > 3, 'there are buttons inside .ar');
+    assert.deepEqual([...new Set(arrows)], ['none'], 'no arrow after any button inside .ar');
     assert.equal(await page.eval(`getComputedStyle(document.querySelector('.topbar .btn.primary, .top-actions .btn.primary'), '::after').content`), 'none', 'nor on the Latin screens');
 
     // ---- U10: dates on the journal are DD/MM/YYYY inside <bdi dir=ltr>

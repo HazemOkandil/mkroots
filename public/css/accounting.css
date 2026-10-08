@@ -4,6 +4,10 @@
 .tbl.lines tr:last-child td { border-bottom: 0; }
 .tbl .lvl-main td { font-weight: var(--fw-strong); background: var(--raised); }
 .tbl .lvl-sub td { font-weight: var(--fw-strong); }
+.tbl .lvl-main .indent { padding-inline-start: var(--sp-12); } /* the account name steps in by its level in the chart */
+.tbl .lvl-sub .indent { padding-inline-start: var(--sp-24); }
+.tbl .lvl-detail .indent { padding-inline-start: var(--sp-32); }
+.select.cc-pick { min-width: 260px; }
 .tbl tfoot .total td { border-top: 2px solid var(--line-strong); font-weight: var(--fw-strong); padding-top: var(--sp-12); }
 .jwrap { overflow-x: auto; margin: 0 -4px; padding: 0 var(--sp-4); }
 .jtable { min-width: 720px; }

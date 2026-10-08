@@ -1,5 +1,5 @@
 // Photographs every screen of every demo role at every size, on a throwaway demo server.
-//   node tests/browser/reference.mjs <outDir> [--who dlead,admin] [--sizes 1440x900,390x844] [--match <regex>] [--parallel <n>] [--root <checkout folder>]
+//   node tests/browser/reference.mjs <outDir> [--who dlead,admin] [--sizes 1440x900,390x844] [--match <regex>] [--parallel <n>] [--root <checkout folder>] [--test-copy off]
 // Writes <outDir>/<who>/<name>-<w>x<h>.png and <outDir>/index.json. The default <outDir> for the 1.1 reference set is
 // tests/browser/out/reference-1.1 (git-ignored). --root points at another checkout (for example a 1.1 worktree).
 import fs from 'node:fs';
@@ -17,7 +17,8 @@ async function main(argv) {
   const who = args.who ? args.who.split(',') : null;
   const match = args.match ? new RegExp(args.match) : null;
   fs.rmSync(outDir, { recursive: true, force: true }); // never mix new pictures with old ones
-  const demo = await startDemo(args.root ? { root: args.root } : {});
+  // --test-copy off: no TEST COPY strip in the pictures (ruling F3), for before/after comparisons of the app's own look
+  const demo = await startDemo({ ...(args.root ? { root: args.root } : {}), ...(args['test-copy'] === 'off' ? { testCopy: false } : {}) });
   let index;
   try { index = await shootAll(demo, outDir, { sizes, who, match, concurrency: Number(args.parallel || 1), log: (l) => console.log(l) }); }
   finally { await demo.stop(); }

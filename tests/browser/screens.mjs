@@ -46,8 +46,8 @@ function deptScreens(key) {
   const id = DEPTS[key];
   return DEPT_TABS[key].flatMap((tab) => {
     const hash = `#/dept/${id}/${tab}`;
-    if (tab === 'accounting') return ACC_SUBS.map((sub) => ({ name: `dept-${key}-accounting-${sub}`, hash, setup: click(`[data-act=acc-sub][data-sub=${sub}]`), ready: `document.querySelector('[data-act=acc-sub][data-sub=${sub}]')?.classList.contains('primary')` }));
-    if (tab === 'marketing') return MKT_SUBS.map((sub) => ({ name: `dept-${key}-marketing-${sub}`, hash, setup: click(`[data-act=mkt-sub][data-sub=${sub}]`), ready: `document.querySelector('[data-act=mkt-sub][data-sub=${sub}]')?.classList.contains('primary')` }));
+    if (tab === 'accounting') return ACC_SUBS.map((sub) => ({ name: `dept-${key}-accounting-${sub}`, hash, setup: click(`[data-act=acc-sub][data-sub=${sub}]`), ready: `document.querySelector('[data-act=acc-sub][data-sub=${sub}]')?.classList.contains('active')` }));
+    if (tab === 'marketing') return MKT_SUBS.map((sub) => ({ name: `dept-${key}-marketing-${sub}`, hash, setup: click(`[data-act=mkt-sub][data-sub=${sub}]`), ready: `document.querySelector('[data-act=mkt-sub][data-sub=${sub}]')?.classList.contains('active')` }));
     return [{ name: `dept-${key}-${tab}`, hash }];
   });
 }

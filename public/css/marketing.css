@@ -2,6 +2,7 @@
 .pcard .bars { display: grid; gap: var(--sp-8); margin-top: var(--sp-12); }
 .barrow { display: flex; align-items: center; gap: var(--sp-8); font-size: var(--fs-12); color: var(--muted); }
 .barrow .progress { flex: 1; height: 4px; }
+.barrow > span { width: 74px; flex: none; }
 .barrow b { color: var(--text); font-weight: var(--fw-strong); min-width: 34px; text-align: right; }
 .badges { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-top: var(--sp-12); }
 .badge2 { font-size: var(--fs-12); padding: 2px var(--sp-8) /* off-scale: a compact label */; border-radius: var(--radius); border: 1px solid var(--line-strong); color: var(--text); white-space: nowrap; }

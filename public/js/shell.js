@@ -1,5 +1,5 @@
-/* DentFlow shell: the rail, the top bar, the tab edge fades, the brand, the TEST COPY strip, and the sign-in and
-   choose-a-password pages (registered as UI.shellHtml, UI.testStripHtml, UI.signinView and UI.passwordView). */
+/* DentFlow shell: the rail, the top bar, the tab edge arrows, the brand, the TEST COPY strip, and the sign-in and
+   choose-a-password pages (registered as UI.shellHtml, UI.testStripHtml, UI.signinView, UI.passwordView and UI.tabArrows). */
 import { S, UI, HOOKS, ACT, FORM, api, $, $$, render, setMe, toast, isOversight, seesOv, modsOf, deptOf, canFinUI } from './core.js';
 import { esc, cssUrl, ROLE, icon } from './format.js';
 import { bellLabel } from './notifications.js';
@@ -17,7 +17,7 @@ export const testStripHtml = () => (S.test ? '<div id="test-strip" role="note">T
 
 export function shellHtml(out, parts) {
   const me = S.me; const nav = (to, label, active, dot, count, alert) =>
-    `<a class="nav ${active ? 'active' : ''}" href="${to}" ${active ? 'aria-current="page"' : ''}>${dot ? `<i class="dot" style="background:${esc(dot)}"></i>` : ''}<span class="grow ellipsis">${label}</span>${count ? `<span class="count ${alert ? 'alert' : ''}">${count}</span>` : ''}</a>`;
+    `<a class="nav ${active ? 'active' : ''}" href="${to}" ${active ? 'aria-current="page"' : ''}>${dot ? `<i class="dot" style="background:${esc(dot)}"></i>` : ''}<span class="grow ellipsis label" dir="auto">${label}</span>${count ? `<span class="count ${alert ? 'alert' : ''}">${count}</span>` : ''}</a>`;
   let links = '';
   if (isOversight()) {
     if (seesOv()) {
@@ -40,13 +40,13 @@ export function shellHtml(out, parts) {
     <aside class="rail ${S.railOpen ? 'open' : ''}">
       ${brandHtml()}
       ${links}
-      <div class="rail-foot"><div class="name">${esc(me.name)}</div><div class="role">${ROLE[me.role]}${me.department_id ? ' · ' + esc(deptOf(me.department_id).name) : ''}</div>
-        <div class="row" style="margin-top:10px"><button class="btn sm ghost" data-act="my-account">My account</button><button class="btn sm ghost" data-act="logout">Sign out</button></div></div>
+      <div class="rail-foot"><div class="name" dir="auto">${esc(me.name)}</div><div class="role">${ROLE[me.role]}${me.department_id ? ' · <bdi>' + esc(deptOf(me.department_id).name) + '</bdi>' : ''}</div>
+        <div class="row"><button class="btn sm quiet" data-act="my-account">My account</button><button class="btn sm quiet" data-act="logout">Sign out</button></div></div>
     </aside>
     <div class="main">
       <header class="topbar${out.topClass ? ' ' + out.topClass : ''}">
-        <button class="btn ghost menu-btn" data-act="rail-open" aria-label="Menu">${icon('menu')}</button>
-        <div class="top-title">${out.eyebrow ? `<div class="eyebrow">${out.eyebrow}</div>` : ''}<h1>${out.title}</h1>${out.sub ? `<div class="sub">${out.sub}</div>` : ''}</div>
+        <button class="btn quiet menu-btn" data-act="rail-open" aria-label="Menu">${icon('menu')}</button>
+        <div class="top-title">${out.eyebrow ? `<div class="eyebrow">${out.eyebrow}</div>` : ''}<h1 dir="auto">${out.title}</h1>${out.sub ? `<div class="sub">${out.sub}</div>` : ''}</div>
         <div class="top-actions">${out.actions || ''}
         <button class="btn bell" data-act="notif-toggle" aria-label="${bellLabel()}" aria-haspopup="true" aria-expanded="false" aria-controls="notif-panel">Notifications${S.unread ? `<span class="badge" aria-hidden="true">${S.unread}</span>` : ''}</button></div>
         <div id="notif-panel" class="panel notif-panel hide"></div>
@@ -72,18 +72,44 @@ export function passwordView() {
     <div class="form-error"></div><button class="btn primary block" type="submit">Save password</button></form>`);
 }
 
-// horizontal tab strips scroll without a bar; tabFades() marks the clipped edges (.fade-l / .fade-r). Since 1.2 the CSS draws no
-// fade for them (tabs are never faded out); visible edge arrows replace this in Task 17.
-export function tabFades() { $$('.tabs, .top-actions > .row').forEach((t) => { const max = t.scrollWidth - t.clientWidth; t.classList.toggle('fade-r', max > 2 && t.scrollLeft < max - 2); t.classList.toggle('fade-l', max > 2 && t.scrollLeft > 2); }); }
-document.addEventListener('scroll', (ev) => { if (ev.target.matches && ev.target.matches('.tabs, .top-actions > .row')) tabFades(); }, true);
-window.addEventListener('resize', () => tabFades());
+// Tab strips (U7): at 961 px and wider they wrap onto a second line; narrower, they scroll sideways between two visible edge
+// arrows. tabArrows(root) puts every .tabs strip under root into a .tabs-bar with a previous and a next arrow (once), marks the bar
+// .overflows when the strip is wider than its box on a narrow screen, enables each arrow while there is more to see on its side,
+// and brings the active tab into view. Strips are never faded out or silently cut off.
+const NARROW = '(max-width: 960px)';
+function syncArrows(bar) {
+  const t = bar.querySelector(':scope > .tabs'); if (!t) return;
+  const over = matchMedia(NARROW).matches && t.scrollWidth - t.clientWidth > 2;
+  bar.classList.toggle('overflows', over);
+  const max = t.scrollWidth - t.clientWidth, pos = Math.abs(t.scrollLeft); // right-to-left strips count scrollLeft down from 0
+  bar.querySelector(':scope > .tabs-arrow.prev').disabled = !over || pos <= 2;
+  bar.querySelector(':scope > .tabs-arrow.next').disabled = !over || pos >= max - 2;
+}
+export function tabArrows(root = document) {
+  $$('.tabs', root).forEach((t) => {
+    let bar = t.parentElement;
+    if (!bar.classList.contains('tabs-bar')) {
+      bar = document.createElement('div'); bar.className = 'tabs-bar' + [...t.classList].filter((c) => c !== 'tabs').map((c) => ' ' + c).join('');
+      t.before(bar); bar.append(t);
+      bar.insertAdjacentHTML('afterbegin', `<button type="button" class="tabs-arrow prev" data-act="tabs-scroll" data-step="-1" tabindex="-1" aria-label="Show earlier tabs">${icon('chevron-left', { dir: true })}</button>`);
+      bar.insertAdjacentHTML('beforeend', `<button type="button" class="tabs-arrow next" data-act="tabs-scroll" data-step="1" tabindex="-1" aria-label="Show more tabs">${icon('chevron-right', { dir: true })}</button>`);
+      t.addEventListener('scroll', () => syncArrows(bar), { passive: true });
+    }
+    syncArrows(bar);
+    const a = t.querySelector('.tab.active');
+    if (a && bar.classList.contains('overflows')) { const ar = a.getBoundingClientRect(), tr = t.getBoundingClientRect(); t.scrollLeft += (ar.left + ar.width / 2) - (tr.left + tr.width / 2); syncArrows(bar); }
+  });
+}
+window.addEventListener('resize', () => $$('.tabs-bar').forEach(syncArrows));
 // same-page links fire no hashchange, so a tap on a rail link closes the phone menu here
 document.addEventListener('click', (ev) => { if (ev.target.closest('.urgency-pick button')) return; if (S.railOpen && ev.target.closest('.rail a')) ACT['rail-close'](); });
 
-Object.assign(UI, { shellHtml, testStripHtml, signinView, passwordView });
-HOOKS.afterRender = tabFades;
+Object.assign(UI, { shellHtml, testStripHtml, signinView, passwordView, tabArrows });
+HOOKS.afterRender = () => tabArrows(document);
 
 Object.assign(ACT, {
+  'tabs-scroll': (el) => { const t = el.parentElement.querySelector(':scope > .tabs'); if (!t) return; const rtl = getComputedStyle(t).direction === 'rtl';
+    t.scrollBy({ left: Math.max(120, t.clientWidth * 0.7) * Number(el.dataset.step) * (rtl ? -1 : 1), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); },
   logout: async () => { await api.post('/api/logout'); S.me = null; location.hash = ''; render(); },
   'rail-open': () => { S.railOpen = true; $('.rail')?.classList.add('open'); $('.rail-back')?.classList.remove('hide'); $('.rail .nav.active, .rail .nav')?.focus(); },
   'rail-close': () => { S.railOpen = false; $('.rail')?.classList.remove('open'); $('.rail-back')?.classList.add('hide'); },

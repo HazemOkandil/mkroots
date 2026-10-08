@@ -83,8 +83,10 @@ test('drawer: A14 escalate list, U4 wording, U5 stepper, U7 tabs, U11 signature 
     assert.ok(card.includes(CARD_LINE), `card says "${CARD_LINE}" (got: ${card})`);
     await openDrawer(lead, smile);
     assert.equal(await text(lead, '.drawer-head .progress-text'), CARD_LINE, 'drawer progress line');
-    assert.equal(await text(lead, '.drawer-head .tab[href$="/tasks"]'), 'Checklist' + CARD_LINE, 'the Checklist tab carries the same words in its badge');
-    assert.equal(await text(lead, '.drawer-head .tab[href$="/tasks"] .count'), CARD_LINE);
+    // Task 17: the badge shows a short count; the same words are its accessible text and its tooltip
+    assert.equal(await text(lead, '.drawer-head .tab[href$="/tasks"] .count .sr-only'), CARD_LINE, 'the Checklist tab carries the same words in its badge');
+    assert.equal(await lead.eval(`document.querySelector('.drawer-head .tab[href$="/tasks"] .count').getAttribute('title')`), CARD_LINE);
+    assert.equal(await text(lead, '.drawer-head .tab[href$="/tasks"] .count [aria-hidden=true]'), '1/4', 'the visible badge is the short count');
     await openDrawer(lead, smile, 'tasks');
     assert.ok((await text(lead, '.drawer-body')).includes(CARD_LINE), 'Checklist tab body uses the same line');
     // Delivered warns, lists the unverified checklist items, and keeps the Marketing note
@@ -118,7 +120,8 @@ test('drawer: A14 escalate list, U4 wording, U5 stepper, U7 tabs, U11 signature 
     assert.ok(!/checklist items/.test(salesCard), 'no checklist wording without checklist items: ' + salesCard);
     await openDrawer(sp, sales.json.id);
     assert.equal(await text(sp, '.drawer-head .progress-text'), '1 verified submission');
-    assert.match(await text(sp, '.drawer-head .tab[href$="/tasks"] .count'), /^\d+ verified submissions?$/);
+    assert.match(await text(sp, '.drawer-head .tab[href$="/tasks"] .count .sr-only'), /^\d+ verified submissions?$/);
+    assert.match(await text(sp, '.drawer-head .tab[href$="/tasks"] .count [aria-hidden=true]'), /^\d+$/);
     await sp.close();
 
     // ---- U5: a member cannot change Delivered or the current step, and the current step sends nothing

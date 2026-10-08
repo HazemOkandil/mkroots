@@ -140,24 +140,103 @@ test('F32: no --serif token, no var(--serif), Playfair or Cormorant anywhere in 
   for (const [f, l] of decls('font-family')) assert.match(l, /^(var\(--sans\)|inherit|"IBM Plex Sans"|"IBM Plex Sans Arabic")$/, f);
 });
 
-test('the gold rule: var(--gold*) only on the main button, the active tab or menu item, focus rings and the logo', () => {
-  // Allowed selectors. The "In progress" status keeps its own token (--st-progress-fg / --st-progress-bg), which this rule never touches.
-  const ALLOW = /\.btn\.primary|\.tab\.active|\.nav\.active|:focus(-visible|-within)?\b|\.brand\b/;
-  let uses = 0;
+// The gold rule, anchored per selector (Task 17): what decides is the element the rule styles (the last compound of the
+// selector), not a class somewhere in front of it. Allowed: the main button (and its hover, pressed and focus states), the
+// active tab, the active menu item, a focus ring (the subject itself carries :focus, :focus-visible or :focus-within) and the
+// MK Roots logo (anything inside .brand). --on-gold is the text on the gold button and nothing else.
+const subjectOf = (sel) => sel.trim().split(/\s*[>+~]\s*|\s+/).filter(Boolean).pop() || '';
+function goldAllowed(sel) {
+  const subj = subjectOf(sel), parts = sel.trim().split(/\s*[>+~]\s*|\s+/).filter(Boolean);
+  if (/^\.btn\.primary(?::(?:hover|active|focus|focus-visible|disabled))*$/.test(subj)) return true;
+  if (/^\.tab\.active$/.test(subj) || /^\.nav\.active$/.test(subj)) return true;
+  if (/:focus(?:-visible|-within)?(?![\w-])/.test(subj)) return true;
+  return parts.some((p) => /^\.brand(?![\w-])/.test(p));
+}
+const onGoldAllowed = (sel) => /^\.btn\.primary(?::(?:hover|active|focus|focus-visible|disabled))*$/.test(subjectOf(sel));
+const GOLDS = ['#C9A46C', '#D3B07A', '#B8935C'].map((h) => rgba(h));
+// a literal colour within 30 (RGB distance; the amber of "waiting" is 36 away and stays allowed) of one of the three golds: #C9A46C, rgb(201,164,108), rgba(203,166,110,.5), #cba66e …
+function nearGold(text) {
+  const hits = [];
+  for (const m of text.matchAll(/#([0-9a-f]{6}|[0-9a-f]{3})\b|rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/gi)) {
+    let c;
+    if (m[1]) { const h = m[1].length === 3 ? m[1].split('').map((x) => x + x).join('') : m[1]; c = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)); } else c = [+m[2], +m[3], +m[4]];
+    if (GOLDS.some((g) => Math.hypot(g[0] - c[0], g[1] - c[1], g[2] - c[2]) <= 30)) hits.push(m[0]);
+  }
+  return hits;
+}
+const rulesOf = (css) => [...css.replace(/\/\*[\s\S]*?\*\//g, ' ').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => ({ sels: m[1].split(',').map((s) => s.trim()).filter((s) => s && !s.startsWith('@')), body: m[2] }));
+
+test('the gold rule: var(--gold*) only on the main button, the active tab or menu item, focus rings and the logo (anchored per selector)', () => {
+  let uses = 0, onGold = 0;
   for (const [f, css] of files) {
     if (f === 'tokens.css') continue; // where the tokens are defined
-    const clean = css.replace(/\/\*[\s\S]*?\*\//g, ' ');
-    for (const m of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-      if (!/var\(--gold/.test(m[2])) continue;
-      for (const sel of m[1].split(',').map((s) => s.trim())) { uses++; assert.match(sel, ALLOW, `${f}: "${sel}" uses gold`); }
+    for (const { sels, body } of rulesOf(css)) {
+      if (/var\(--gold/.test(body)) for (const sel of sels) { uses++; assert.ok(goldAllowed(sel), `${f}: "${sel}" uses gold`); }
+      if (/var\(--on-gold\)/.test(body)) for (const sel of sels) { onGold++; assert.ok(onGoldAllowed(sel), `${f}: "${sel}" uses --on-gold, the text colour of the gold button`); }
     }
-    assert.doesNotMatch(clean, /#(C9A46C|D3B07A|B8935C)\b/i, `${f}: gold written as a literal colour`);
+    assert.deepEqual(nearGold(css.replace(/\/\*[\s\S]*?\*\//g, ' ')), [], `${f}: gold (or a near-gold) written as a literal colour`);
   }
-  assert.ok(uses >= 6, `found ${uses} allowed gold selectors`);
+  assert.ok(uses >= 6, `found ${uses} allowed gold selectors`); assert.ok(onGold >= 1, 'the main button uses --on-gold');
+  // tokens.css: the only literal golds are the three gold tokens and the "In progress" status, which keeps its own token
+  const literal = nearGold(tokens.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/--(gold|gold-hover|gold-press|st-progress-fg|st-progress-bg):[^;]+;/g, ''));
+  assert.deepEqual(literal, [], 'tokens.css: no other gold-like token');
   assert.equal(tokenMap['st-progress-fg'], '#C9A46C', 'In progress keeps its own status token (a literal value, not var(--gold))');
   assert.doesNotMatch(tokenMap['st-progress-fg'] + tokenMap['st-progress-bg'], /var\(/);
-  // the rule itself catches a gold text link, a gold utility and a gold unread bar, and lets a focus ring through
-  assert.doesNotMatch('a', ALLOW); assert.doesNotMatch('.notif.unread', ALLOW); assert.doesNotMatch('.gold', ALLOW); assert.match('.input:focus', ALLOW);
+  // the rule itself: a gold text link, a gold utility, a gold unread bar, something INSIDE the main button or an active tab,
+  // and a near-gold literal are caught; focus rings, the button's states and the logo pass
+  for (const s of ['a', '.notif.unread', '.gold', '.btn.primary .count', '.tab.active .count', '.tabs .tab.active span', '.btn.primary:hover > i', '.nav.active .dot', '.x:focus .y']) assert.equal(goldAllowed(s), false, s);
+  for (const s of ['.btn.primary', '.btn.primary:hover', '.tab.active', '.drawer .tab.active', '.nav.active', '.input:focus', ':focus-visible', '.card:focus-visible', '.brand .mk', '.gate-card .brand .roots']) assert.equal(goldAllowed(s), true, s);
+  assert.equal(onGoldAllowed('.badge'), false); assert.equal(onGoldAllowed('.btn.primary'), true);
+  assert.deepEqual(nearGold('a { color: rgba(201, 164, 108, .3); b: #cba66e; c: #c9a46c; d: #A39A8C; e: rgb(27,26,24) }'), ['rgba(201, 164, 108', '#cba66e', '#c9a46c']);
+});
+
+// Task 17: page code writes no gold and no fixed spacing or type inline. An inline style="" in public/js only carries a value
+// computed from data (a width in %, a department colour, a position), never margin, padding, gap or font. finance.js joins in Task 18.
+const jsFilesChecked = () => fs.readdirSync(path.join(PUB, 'js')).filter((f) => f.endsWith('.js') && !['finance.js', 'format.js'].includes(f));
+function inlineStyles(src) {
+  return [...src.matchAll(/\bstyle=(["'])((?:(?!\1)[^\n])*?)\1/g)].map((m) => m[2]);
+}
+test('inline styles in public/js: data-driven values only; no spacing, type or gold', () => {
+  let n = 0;
+  for (const f of jsFilesChecked()) {
+    const src = fs.readFileSync(path.join(PUB, 'js', f), 'utf8');
+    assert.doesNotMatch(src, /var\(--gold|var\(--on-gold\)/, `${f}: gold written by page code`);
+    assert.deepEqual(nearGold(src), [], `${f}: a gold-like colour literal`);
+    for (const st of inlineStyles(src)) {
+      for (const decl of st.split(';').map((x) => x.trim()).filter(Boolean)) {
+        n++;
+        const prop = decl.split(':')[0].trim();
+        assert.doesNotMatch(prop, /^(margin|padding|gap|font|line-height|letter-spacing|color|max-width|min-width|height|align-self|justify-content|overflow)/, `${f}: style="${st}" sets ${prop} inline (use a class)`);
+        assert.ok(decl.includes('${'), `${f}: style="${st}": "${decl}" is a fixed value (use a class)`);
+      }
+    }
+  }
+  assert.ok(n >= 10, `checked ${n} inline declarations`);
+  assert.deepEqual(inlineStyles('<i style="width:${p}%"></i><b style=\'--c:${c}\'>'), ['width:${p}%', '--c:${c}']);
+});
+
+test('every data table sits in its own sideways-scrolling wrapper (U8, ruling F12); money never breaks', () => {
+  let n = 0;
+  for (const f of fs.readdirSync(path.join(PUB, 'js')).filter((x) => x.endsWith('.js') && x !== 'finance.js')) {
+    const src = fs.readFileSync(path.join(PUB, 'js', f), 'utf8');
+    for (const m of src.matchAll(/<table class="tbl/g)) {
+      n++;
+      const before = src.slice(Math.max(0, m.index - 160), m.index);
+      assert.match(before, /<div class="[^"]*\b(tbl-wrap|jwrap)\b[^"]*">\s*$/, `${f}: a table.tbl not directly inside .tbl-wrap: …${before.slice(-80)}`);
+    }
+  }
+  assert.ok(n >= 9, `found ${n} tables`);
+  const all = files.map(([, c]) => c).join('\n');
+  assert.match(all, /\.tbl-wrap\s*\{[^}]*overflow-x:\s*auto/);
+  assert.match(all, /\.num\s*\{[^}]*white-space:\s*nowrap[^}]*\}/); assert.match(all, /\.num\s*\{[^}]*overflow-wrap:\s*normal/);
+});
+
+test('links are underlined in muted; the active tab keeps the weight of the others (no layout jump)', () => {
+  const comp = files.find(([f]) => f === 'components.css')[1];
+  assert.match(comp, /a:not\(\[class\]\)\s*\{[^}]*text-decoration-color:\s*var\(--muted\)/);
+  for (const [f, css] of files) for (const { sels, body } of rulesOf(css)) {
+    if (sels.some((s) => /\.tab\.active/.test(s))) assert.doesNotMatch(body, /font-weight/, `${f}: ${sels.join(', ')} changes the weight`);
+  }
 });
 
 test('every var(--x) the app CSS uses is defined (no 1.1 names left behind)', () => {
