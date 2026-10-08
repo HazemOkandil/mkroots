@@ -17,6 +17,10 @@ function projectProgress(d) {
 const sigPad = () => `<div class="sigpad"><canvas></canvas><div class="placeholder">Draw your signature here</div><button type="button" class="btn sm quiet clear">Clear</button></div>`;
 // a signature preview: at least 240x80, and a click shows it larger (spec §5)
 const sigPreview = (sig, name) => `<button type="button" class="sig-preview" data-act="sig-view" data-name="${esc(name || '')}" aria-label="${name ? 'Show the signature of ' + esc(name) + ' larger' : 'Show the signature larger'}"><img src="${sigSrc(sig)}" alt="${name ? 'Signature of ' + esc(name) : 'Signature'}"></button>`;
+// the stored signature inside the submit form: the same box as sigPreview, but not clickable (a click would replace the open form with the large view)
+const sigStored = (sig) => `<div class="sig-preview static"><img src="${sigSrc(sig)}" alt="Your signature for this project"></div>`;
+// "Confirmed with stored signature · <name>, <date> <time>" (decision 12); empty for a drawn signature
+const confirmedLine = (s) => (s.signature_source === 'stored' ? `<div class="muted small mt-4">Confirmed with stored signature · <bdi>${esc(s.submitted_by_name)}</bdi>, ${fmtDate(s.submitted_at)} ${new Date(s.submitted_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</div>` : '');
 // the Checklist tab badge: a short count to look at ("3/4"), the full sentence for screen readers and on hover
 function checklistBadge(d, full) {
   const latest = (t) => d.submissions.find((s) => s.template_id === t.id);
@@ -114,7 +118,7 @@ function checkRow(name, s, templateId, o) {
     <div class="name ${st}" dir="auto">${esc(name)}</div><div class="who">${who}</div>
     ${s && s.details ? `<div class="details">${esc(s.details)}</div>` : ''}${st === 'returned' && s.note ? `<div class="note">${esc(s.note)}</div>` : ''}${st === 'verified' && s.note ? `<div class="muted small mt-4">${esc(s.note)}</div>` : ''}
     ${s && s.file_id ? `<div class="small mt-8"><a href="/api/files/${s.file_id}/view" target="_blank" rel="noopener" dir="auto">${esc(s.file_name)}</a> <span class="muted">(${fmtSize(s.file_size)})</span></div>` : ''}
-    ${s && s.signature && st !== 'returned' ? sigPreview(s.signature, s.submitted_by_name) : ''}
+    ${s && s.signature && st !== 'returned' ? confirmedLine(s) + sigPreview(s.signature, s.submitted_by_name) : ''}
     <div class="actions">${canSubmit ? `<button class="btn sm" data-act="submit-task" data-template="${templateId || ''}" data-name="${esc(name)}">${st === 'returned' ? 'Submit again' : 'Submit'}</button>` : ''}
       ${o.canVer && st === 'submitted' ? `<button class="btn sm" data-act="verify" data-id="${s.id}">Verify</button><button class="btn sm" data-act="return" data-id="${s.id}">Return</button>` : ''}
       ${s && (isOversight() || (s.submitted_by === S.me.id && st !== 'verified')) ? `<button class="btn sm quiet danger" data-act="del-submission" data-id="${s.id}">Remove</button>` : ''}</div></div></div>`;
@@ -159,11 +163,22 @@ Object.assign(ACT, {
     try { await save(); } catch (e) { toast(e.message, 'err'); } },
   sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign">${sigPad()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
   unsign: () => confirmModal('Remove your signature?', 'You will no longer be listed as working on this project.', 'Remove', async () => { await api.del(`/api/projects/${S.proj.project.id}/sign`); toast('Signature removed'); reload(); }),
-  'submit-task': (el) => { const name = el.dataset.name, tid = el.dataset.template; modal(`<h2>${name ? 'Submit ' + esc(name) : 'Add a submission'}</h2><p class="lead">${esc(S.proj.project.name)} · ${esc(S.proj.project.doctor)}. Sign to confirm this is your work; a lead will verify it.</p>
-    <form data-form="submission"><input type="hidden" name="template_id" value="${tid || ''}">${name ? '' : `<label class="field"><span>What are you submitting?</span><input class="input" name="name" placeholder="e.g. Revised occlusal scheme" required></label>`}
+  'submit-task': (el) => { const name = el.dataset.name, tid = el.dataset.template;
+    // signed onto this project already: show that signature to confirm with; otherwise (or on request) the pad
+    const mine = (S.proj.members || []).find((m) => m.user_id === S.me.id), stored = mine && sigSrc(mine.signature) ? mine.signature : '';
+    modal(`<h2>${name ? 'Submit ' + esc(name) : 'Add a submission'}</h2><p class="lead">${esc(S.proj.project.name)} · ${esc(S.proj.project.doctor)}. ${stored ? 'Confirm with your signature that this is your work; a lead will verify it.' : 'Sign to confirm this is your work; a lead will verify it.'}</p>
+    <form data-form="submission" data-sig="${stored ? 'stored' : 'draw'}"><input type="hidden" name="template_id" value="${tid || ''}">${name ? '' : `<label class="field"><span>What are you submitting?</span><input class="input" name="name" placeholder="e.g. Revised occlusal scheme" required></label>`}
     <label class="field"><span>Details for this submission</span><textarea class="textarea" name="details" placeholder="Material, shade, version, dimensions, notes"></textarea></label>
-    <div class="field"><span>Attach a file (optional)</span>${dropzone('CAD, scan, PDF or photo')}</div><div class="field"><span>Your signature</span>${sigPad()}</div>
-    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Submit for verification</button></div></form>`, true); },
+    <div class="field"><span>Attach a file (optional)</span>${dropzone('CAD, scan, PDF or photo')}</div>
+    <div class="field"><span>Your signature</span>${stored ? `<div class="sig-stored">${sigStored(stored)}<div class="muted small mt-4">The signature you gave when you signed onto this project.</div></div><div class="sig-slot"></div><div class="mt-8"><button class="btn sm quiet" type="button" data-act="sig-draw" data-alt-label="Use my stored signature instead">Draw a new signature instead</button></div>` : sigPad()}</div>
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">${stored ? 'Confirm with my signature' : 'Submit for verification'}</button></div></form>`, true); },
+  // swap between the stored signature and a fresh pad; the pad is only built when asked for (a hidden canvas has no size to draw on)
+  'sig-draw': (el) => { const f = el.closest('form'), slot = f.querySelector('.sig-slot'), stored = f.querySelector('.sig-stored'), toDraw = f.dataset.sig === 'stored'; const other = el.dataset.altLabel;
+    f.dataset.sig = toDraw ? 'draw' : 'stored'; stored.classList.toggle('hide', toDraw);
+    slot.innerHTML = toDraw ? sigPad() : ''; if (toDraw) UI.initSigPads(slot);
+    el.dataset.altLabel = el.textContent; el.textContent = other;
+    f.querySelector('[type=submit]').textContent = toDraw ? 'Submit for verification' : 'Confirm with my signature';
+    const er = f.querySelector('.form-error'); if (er) er.textContent = ''; },
   verify: (el) => modal(`<h2>Verify this submission</h2><p class="lead">Confirm you have checked the actual work. The box turns green and it counts as done.</p><form data-form="verify"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Note (optional)</span><input class="input" name="note" placeholder="e.g. Checked against the scan"></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Verify</button></div></form>`),
   return: (el) => modal(`<h2>Return for re-work</h2><form data-form="return"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>What needs to change?</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Return</button></div></form>`),
   'del-submission': (el) => confirmModal('Remove this submission?', 'This cannot be undone.', 'Remove', async () => { await api.del(`/api/submissions/${el.dataset.id}`); toast('Submission removed'); reload(); }, true),
@@ -179,9 +194,11 @@ Object.assign(FORM, {
   'edit-project': async (f, d) => { await api.patch(`/api/projects/${S.proj.project.id}`, d); after('Project updated'); },
   sign: async (f) => { const pad = f.querySelector('.sigpad')._pad; if (pad.isEmpty()) throw new Error('Draw your signature first.'); await api.post(`/api/projects/${S.proj.project.id}/sign`, { signature: pad.dataURL() }); after('Signed on'); },
   submission: async (f, d) => {
-    const pad = f.querySelector('.sigpad')._pad; if (pad.isEmpty()) throw new Error('Sign the submission before sending it.');
+    let proof; // the stored project signature (the server copies it) or a signature drawn now
+    if (f.dataset.sig === 'stored') proof = { use_project_signature: true };
+    else { const pad = f.querySelector('.sigpad')._pad; if (pad.isEmpty()) throw new Error('Sign the submission before sending it.'); proof = { signature: pad.dataURL() }; }
     const pid = S.proj.project.id; const up = await withFile(f, { kind: 'submission', project: pid });
-    await api.post(`/api/projects/${pid}/submissions`, { template_id: d.template_id || null, name: d.name, details: d.details, file_id: up ? up.id : null, signature: pad.dataURL() });
+    await api.post(`/api/projects/${pid}/submissions`, { template_id: d.template_id || null, name: d.name, details: d.details, file_id: up ? up.id : null, ...proof });
     after('Submitted for verification');
   },
   verify: async (f, d) => { await api.post(`/api/submissions/${d.id}/verify`, { note: d.note }); after('Verified'); },

@@ -291,6 +291,7 @@ addCol('users', 'phone', 'TEXT'); // 1.2: shown on the Team tab beside the work 
 addCol('sessions', 'created_at', 'TEXT'); addCol('sessions', 'ip', "TEXT NOT NULL DEFAULT ''"); addCol('sessions', 'device', "TEXT NOT NULL DEFAULT ''"); addCol('sessions', 'last_seen', 'TEXT');
 // A13: who accepted a request is kept apart from who finished it (resolved_* now means done or declined only).
 addCol('requests', 'accepted_by', 'INTEGER REFERENCES users(id)'); addCol('requests', 'accepted_at', 'TEXT');
+addCol('submissions', 'signature_source', 'TEXT'); // 1.2: 'stored' = confirmed with the signature given when signing onto the project; NULL = drawn on the submission
 // Backfill on every start (never a once-only step), so rows written by 1.1 during a rollback are filled after the next upgrade. Only empty values are filled.
 db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`);
 for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined') AND accepted_by IS NULL`)) {
@@ -802,14 +803,21 @@ route('POST', '/api/projects/:id/submissions', (ctx) => {
   let name = str(b.name, 200);
   if (tid) { const t = q.get(`SELECT * FROM task_templates WHERE id=? AND department_id=?`, tid, p.department_id) || bad('Unknown task.'); name = t.name; }
   if (!name) bad('Give the submission a name.');
-  const sig = String(b.signature || ''); if (!validSig(sig)) bad('Sign the submission before sending it.');
+  // Sign once per project (decision 12): the signature stored when the person signed onto this project is copied as it is, without validSig
+  // (older and demo signatures may be SVG). A drawn signature is checked as before, leaves signature_source NULL and never replaces the stored one.
+  let sig, sigSource = null;
+  if (b.use_project_signature === true) {
+    const m = q.get(`SELECT signature FROM project_members WHERE project_id=? AND user_id=?`, p.id, ctx.user.id);
+    if (!m || !m.signature) bad('Sign onto this project first, or draw your signature.');
+    sig = m.signature; sigSource = 'stored';
+  } else { sig = String(b.signature || ''); if (!validSig(sig)) bad('Sign the submission before sending it.'); }
   // A7: only the person's own submission file that is not attached anywhere yet, or already attached to this same project (a resubmission)
   const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND (project_id IS NULL OR project_id=?)`, fid, ctx.user.id, p.id)) bad('Attached file not found.');
   if (tid && q.get(`SELECT id FROM submissions WHERE project_id=? AND template_id=? AND status IN ('submitted','verified')`, p.id, tid)) bad('This task is already submitted or verified. Ask a lead to return it if it needs re-work.');
-  const r = q.run(`INSERT INTO submissions (project_id,template_id,name,details,file_id,signature,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?)`,
-    p.id, tid || null, name, str(b.details), fid || null, sig, ctx.user.id, now());
+  const r = q.run(`INSERT INTO submissions (project_id,template_id,name,details,file_id,signature,signature_source,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    p.id, tid || null, name, str(b.details), fid || null, sig, sigSource, ctx.user.id, now());
   if (fid) q.run(`UPDATE files SET project_id=?, department_id=? WHERE id=?`, p.id, p.department_id, fid);
-  log(ctx.user, 'submission_added', { entity_type: 'submission', entity_id: r.lastInsertRowid, department_id: p.department_id, project_id: p.id, detail: `${name} — ${p.name}` });
+  log(ctx.user, 'submission_added', { entity_type: 'submission', entity_id: r.lastInsertRowid, department_id: p.department_id, project_id: p.id, detail: `${name} — ${p.name}${sigSource ? ' (confirmed with stored signature)' : ''}` });
   notify([...oversightIds(), ...leadIds(p.department_id)], 'submission', `${name} submitted on ${p.name}`, `by ${ctx.user.name} · awaiting verification`, `#/project/${p.id}/tasks`, ctx.user.id);
   return { id: r.lastInsertRowid };
 });
