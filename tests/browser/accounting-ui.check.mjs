@@ -8,6 +8,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
 import { as } from '../helpers/client.mjs';
+import { withDb } from '../helpers/db.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn } from './ui.mjs';
 
@@ -330,6 +331,72 @@ test('the open list stays open when its scrollbar or padding is pressed (M1); th
     assert.equal(await page.eval(`document.querySelector('#fin-tab .empty-title').textContent.trim()`), 'تعذّر التحميل');
     await page.block([]);
   } finally { await page.close(); }
+});
+
+// ------------------------------------------------------------------------------------------------ fix round 2
+const COUNT_WRITES = `(() => { window.__writes = []; if (window.__counting) return; window.__counting = true; const f = window.fetch; window.fetch = (u, o) => { if (/\\/api\\/acc\\/entries(\\/\\d+)?$/.test(String(u)) && o && /POST|PATCH/.test(o.method || '')) window.__writes.push(o.method); return f(u, o); }; })()`;
+test('a draft whose saved cost center was switched off shows its name, marked invalid with the server\'s words (N1); an abandoned empty line never blocks Submit (N2); emptying a devices line\'s box picks the sector again (N3)', async () => {
+  const other = A.cost_centers.filter((c) => c.kind === 'project' && !/Smile/.test(c.name)).pop();
+  const id = (n) => A.accounts.find((a) => a.number === n).id, today = new Date().toISOString().slice(0, 10);
+  const made = await ceo.req('POST', '/api/acc/entries', { date: today, memo: 'Task 28 N1 draft', lines: [{ account_id: id('1232'), debit: 30 }, { account_id: id('2113'), credit: 30, cost_center_id: other.id }] });
+  assert.equal(made.status, 200, made.text);
+  withDb(demo.dataDir, (db) => db.prepare('UPDATE acc_cost_centers SET active=0 WHERE id=?').run(other.id)); // switched off after the draft was written
+  const page = await openApp('ceo'); // a fresh page: its list of active centers no longer holds it
+  try {
+    for (const [lang, words, updated] of [['ar', 'مركز التكلفة هذا موقوف. اختر مركز تكلفة آخر', 'تم تحديث القيد'], ['en', 'That cost center is inactive. Choose another one.', 'Entry updated']]) {
+      await openFinance(page, lang, 'journal');
+      await page.eval(COUNT_WRITES);
+      await page.waitFor(`!!document.querySelector('[data-act=entry-edit][data-id="${made.json.id}"]')`);
+      await page.click(`[data-act=entry-edit][data-id="${made.json.id}"]`);
+      await page.waitFor(FORM_READY(`[data-id="${made.json.id}"]`));
+      const n1 = await page.eval(`(() => { const p = ${picker(1)}, i = p.querySelector('[role=combobox]'), h = document.getElementById(i.getAttribute('aria-describedby') || 'none'); return { text: i.value, value: p.querySelector('[name=cc]').value, invalid: i.getAttribute('aria-invalid'), hint: h && h.textContent, shown: !!h && h.getBoundingClientRect().height > 0 }; })()`);
+      assert.deepEqual(n1, { text: other.name, value: '', invalid: 'true', hint: words, shown: true }, `${lang}: ${J(n1)}`);
+      await page.click(`${FORM} [type=submit]`);
+      await page.waitFor(`document.querySelector('${FORM} .form-error')?.textContent.trim() !== ''`);
+      assert.equal(await page.eval(`document.querySelector('${FORM} .form-error').textContent.trim()`), words, `${lang}: Submit says why`);
+      assert.deepEqual(await page.eval('window.__writes'), [], `${lang}: nothing was sent`);
+      if (lang === 'ar') { await page.click('[data-act=modal-close]'); await page.waitFor(`!document.querySelector('#modal-root .modal')`); continue; }
+      // choosing another center clears the mark and the words, and the draft saves with it
+      await typeInPicker(page, 1, 'Med'); await page.press('Enter');
+      assert.deepEqual(await page.eval(`(() => { const p = ${picker(1)}, i = p.querySelector('[role=combobox]'); return [p.querySelector('[name=cc]').value, i.getAttribute('aria-invalid') === 'true', !!p.querySelector('.ccp-hint'), i.hasAttribute('aria-describedby')]; })()`), [String(SECTOR.id), false, false, false]);
+      await page.click(`${FORM} [type=submit]`);
+      await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.trim() === ${J(updated)})`);
+      assert.deepEqual(await page.eval('window.__writes'), ['PATCH']);
+      const e = (await ceo.req('GET', '/api/acc/entries?status=draft')).json.entries.find((x) => x.id === made.json.id);
+      assert.deepEqual(e.lines.map((l) => l.cost_center_id), [null, SECTOR.id]);
+    }
+
+    // N3: a devices account (4111): the box emptied and left with Tab chooses the sector again
+    await page.waitFor(`!document.querySelector('#modal-root .modal')`);
+    await page.click('[data-act=new-entry]');
+    await page.waitFor(FORM_READY());
+    await setLine(page, 0, { account: '4111' });
+    assert.equal((await pickerState(page, 0)).value, String(SECTOR.id));
+    await typeInPicker(page, 0, '');
+    assert.equal(await page.eval(`${picker(0)}.querySelector('[role=combobox]').value`), '', 'the box was emptied');
+    await page.press('Tab');
+    const n3 = await pickerState(page, 0);
+    assert.deepEqual([n3.value, n3.text, await page.eval(`${picker(0)}.querySelector('[role=combobox]').getAttribute('aria-invalid')`)], [String(SECTOR.id), 'Medical Devices', null], 'the only choice is chosen again');
+    await page.click('[data-act=modal-close]');
+    await page.waitFor(`!document.querySelector('#modal-root .modal')`);
+
+    // N2: a third line left with no account and no amounts, with leftover text in its box, does not stop the entry
+    await page.eval(COUNT_WRITES);
+    await page.click('[data-act=new-entry]');
+    await page.waitFor(FORM_READY());
+    await page.type(`${FORM} [name=memo]`, 'Task 28 N2 entry');
+    await setLine(page, 0, { account: '1232', debit: 20 });
+    await setLine(page, 1, { account: '3111', credit: 20 });
+    await page.eval(`document.querySelector('${FORM} [data-act=jl-add]').click()`);
+    await typeInPicker(page, 2, 'Sm'); await page.press('Tab');
+    assert.equal(await page.eval(`${picker(2)}.querySelector('[role=combobox]').getAttribute('aria-invalid')`), 'true', 'the stray text is marked');
+    await page.click(`${FORM} [type=submit]`);
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.trim() === 'Entry submitted for verification')`);
+    assert.deepEqual(await page.eval('window.__writes'), ['POST']);
+    const n2 = (await ceo.req('GET', '/api/acc/entries?status=draft')).json.entries.find((x) => x.memo === 'Task 28 N2 entry');
+    assert.deepEqual(n2.lines.map((l) => [l.number, l.cost_center_id]), [['1232', null], ['3111', null]], 'the empty line is left out');
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); withDb(demo.dataDir, (db) => db.prepare('UPDATE acc_cost_centers SET active=1 WHERE id=?').run(other.id)); }
 });
 
 // ------------------------------------------------------------------------------------------------ P&L dates, banner, jump control, phone menu

@@ -130,15 +130,19 @@ let ccpSeq = 0;
 // ccPicker(name, selected, type) -> html: a searchable cost-center picker (a combobox over a listbox). The visible box shows the name; the
 // hidden input `name` carries the cost-center id the server expects. type is the account's rule: devices → the sector only (chosen by itself),
 // project → projects, any / '' (no account yet) → the sector first, then projects, none → switched off. Typing filters by either language.
-export function ccPicker(name, selected, type) {
+// savedName: the name of the center a saved line carries. When that center has since been switched off (it is no longer among the active
+// centers), its name stays in the box, the box is marked invalid and the server's own words say why (CC_INACTIVE), until another is chosen.
+export function ccPicker(name, selected, type, savedName) {
   const id = 'ccp-' + (++ccpSeq), none = type === 'none', kinds = type ? CC_KINDS[type] || [] : ['sector', 'project'];
-  const list = ccSorted(S.acc && S.acc.cost_centers).filter((c) => kinds.includes(c.kind));
+  const all = ccSorted(S.acc && S.acc.cost_centers), list = all.filter((c) => kinds.includes(c.kind));
   let sel = list.some((c) => String(c.id) === String(selected ?? '')) ? String(selected) : '';
-  if (!sel && type === 'devices' && list.length) sel = String(list[0].id);
+  const gone = !none && !sel && selected && savedName && !all.some((c) => String(c.id) === String(selected));
+  if (!sel && !gone && type === 'devices' && list.length) sel = String(list[0].id);
   const blank = none || type === 'devices' ? null : type === 'project' ? L('— اختر مشروعاً —', '— choose a project —') : AR.noCC;
   const opts = [...(blank ? [{ v: '', t: blank, q: '' }] : []), ...list.map((c) => ({ v: String(c.id), t: ccText(c.name), q: c.name, kind: c.kind }))];
-  const cur = opts.find((o) => o.v && o.v === sel);
-  return `<div class="ccp" data-type="${esc(type || '')}"><input class="input ccp-in" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}" autocomplete="off" spellcheck="false" aria-label="${AR.costCenter}" placeholder="${none ? AR.noCC : blank || ''}" value="${cur ? esc(cur.t) : ''}"${none ? ' disabled' : ''}>`
+  const cur = opts.find((o) => o.v && o.v === sel), shown = gone ? ccText(savedName) : cur ? cur.t : '';
+  return `<div class="ccp" data-type="${esc(type || '')}"${gone ? ` data-inactive="${esc(shown)}"` : ''}><input class="input ccp-in" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}" autocomplete="off" spellcheck="false" aria-label="${AR.costCenter}" placeholder="${none ? AR.noCC : blank || ''}" value="${esc(shown)}"${none ? ' disabled' : ''}${gone ? ` aria-invalid="true" aria-describedby="${id}-hint"` : ''}>`
+    + (gone ? `<span class="ccp-hint" id="${id}-hint">${esc(CC_INACTIVE())}</span>` : '')
     + `<input type="hidden" name="${esc(name)}" value="${sel}"><ul class="ccp-list" id="${id}" role="listbox" aria-label="${AR.costCenter}" hidden>`
     + opts.map((o, i) => `<li role="option" id="${id}-${i}" class="ccp-opt${o.kind === 'project' ? ' latin-ok' : ''}" data-v="${o.v}" data-q="${esc(`${o.t} ${o.q}`.toLowerCase())}" data-full="${esc(o.q)}" aria-selected="${o.v === sel}"${o.kind === 'project' ? ' dir="auto"' : ''}>${esc(o.t)}</li>`).join('')
     + `<li class="ccp-empty" role="presentation" hidden>${L('لا يوجد تطابق', 'No match')}</li></ul><span class="sr-only ccp-status" role="status" aria-live="polite"></span></div>`;
@@ -146,6 +150,8 @@ export function ccPicker(name, selected, type) {
 // The names a typed text may equal exactly (trimmed, any case): the name on screen, the full name, and each language's part of a two-language name.
 const ccpNames = (o) => { const full = o.dataset.full || ''; return [o.textContent, full, pickLang(full, true), pickLang(full, false)].map((s) => s.trim().toLowerCase()).filter(Boolean); };
 const CC_FROM_LIST = () => L('اختر مركز تكلفة من القائمة.', 'Choose a cost center from the list.');
+// the server's message for a switched-off center (server.js validateLines), word for word, shown in the screen's language
+const CC_INACTIVE = () => pickLang('مركز التكلفة هذا موقوف. اختر مركز تكلفة آخر — That cost center is inactive. Choose another one.', !S.accEn);
 const ccpParts = (p) => ({ inp: p.querySelector('.ccp-in'), val: p.querySelector('input[type=hidden]'), list: p.querySelector('.ccp-list') });
 const ccpShown = (p) => [...p.querySelectorAll('.ccp-opt')].filter((o) => !o.hidden);
 // the list floats over the dialog (position: fixed), under the box, or above it when there is no room below; as wide as the box, at least 280 px
@@ -174,33 +180,35 @@ function ccpOpen(p, filter) {
 }
 function ccpClose(p, revert) {
   const { inp, val, list } = ccpParts(p); list.hidden = true; inp.setAttribute('aria-expanded', 'false'); ccpActive(p, null);
-  if (revert) { const o = [...p.querySelectorAll('.ccp-opt')].find((x) => x.dataset.v && x.dataset.v === val.value); inp.value = o ? o.textContent : ''; }
+  if (revert) { const o = [...p.querySelectorAll('.ccp-opt')].find((x) => x.dataset.v && x.dataset.v === val.value); inp.value = o ? o.textContent : p.dataset.inactive || ''; }
 }
 function ccpPick(p, o) {
   const { inp, val } = ccpParts(p); val.value = o.dataset.v; inp.value = o.dataset.v ? o.textContent : ''; inp.removeAttribute('aria-invalid');
+  if (p.dataset.inactive) { delete p.dataset.inactive; inp.removeAttribute('aria-describedby'); p.querySelector('.ccp-hint')?.remove(); } // a new choice replaces the switched-off center
   p.querySelectorAll('.ccp-opt').forEach((x) => x.setAttribute('aria-selected', String(x === o))); ccpClose(p, false);
 }
 // Settles what the box says against what it will send, so the two can never differ (money is booked to the id, not to the words on screen):
 // - the text still names the chosen center: kept;
 // - the text equals exactly one center's name (either language, any case): that center is chosen;
-// - an empty box: "no cost center" (the server still asks for one where the account needs it);
+// - an empty box: "no cost center" (the server still asks for one where the account needs it); where the list holds only one center and no
+//   "no cost center" choice (a devices account: the sector), that one center is chosen again;
 // - anything else: nothing is chosen, the box is marked invalid and Submit is refused ("Choose a cost center from the list").
 // A partial match is never picked by itself: a guess on a money entry is worse than asking.
 function ccpResolve(p) {
   const { inp, val, list } = ccpParts(p); if (inp.disabled) return; if (!list.hidden) ccpClose(p, false);
   const text = inp.value.trim().toLowerCase(), opts = [...p.querySelectorAll('.ccp-opt')], chosen = opts.find((o) => o.dataset.v && o.dataset.v === val.value);
-  if (!text) { const blank = opts.find((o) => !o.dataset.v); if (blank) ccpPick(p, blank); else { val.value = ''; inp.value = ''; opts.forEach((x) => x.setAttribute('aria-selected', 'false')); inp.removeAttribute('aria-invalid'); } return; }
+  if (!text) { const blank = opts.find((o) => !o.dataset.v); if (blank) ccpPick(p, blank); else if (opts.length === 1) ccpPick(p, opts[0]); else { val.value = ''; inp.value = ''; opts.forEach((x) => x.setAttribute('aria-selected', 'false')); inp.removeAttribute('aria-invalid'); } return; }
   if (chosen && ccpNames(chosen).includes(text)) { inp.value = chosen.textContent; inp.removeAttribute('aria-invalid'); return; }
   const exact = opts.filter((o) => o.dataset.v && ccpNames(o).includes(text));
   if (exact.length === 1) return ccpPick(p, exact[0]);
   val.value = ''; opts.forEach((x) => x.setAttribute('aria-selected', 'false')); inp.setAttribute('aria-invalid', 'true');
 }
-function jlCC(row, keep) { const a = row.querySelector('[name=account]'), td = row.querySelector('.jl-cc'); const type = a.value ? a.selectedOptions[0].dataset.cc : '';
-  td.innerHTML = ccPicker('cc', keep ?? td.querySelector('[name=cc]').value, type); }
+function jlCC(row, keep, keepName) { const a = row.querySelector('[name=account]'), td = row.querySelector('.jl-cc'); const type = a.value ? a.selectedOptions[0].dataset.cc : '';
+  td.innerHTML = ccPicker('cc', keep ?? td.querySelector('[name=cc]').value, type, keepName); }
 function jlRefresh() { const f = $('form[data-form=entry]'); if (!f) return; let dr = 0, cr = 0; $$('.jl', f).forEach((r) => { dr += Number(r.querySelector('[name=debit]').value) || 0; cr += Number(r.querySelector('[name=credit]').value) || 0; });
   $('#jl-dr').textContent = fmtMoney(dr); $('#jl-cr').textContent = fmtMoney(cr); const ok = $('#jl-ok'), even = dr && Math.abs(dr - cr) < 0.005;
   ok.textContent = even ? AR.balanced : dr || cr ? AR.offBy(fmtMoney(Math.abs(dr - cr))) : ''; ok.className = 'jl-balance ' + (even ? 'positive' : 'red'); }
-function jlFill(form, e) { $$('.jl', form).forEach((r, i) => { const l = e.lines[i]; if (!l) return; r.querySelector('[name=account]').value = l.account_id; jlCC(r, l.cost_center_id || ''); }); jlRefresh(); }
+function jlFill(form, e) { $$('.jl', form).forEach((r, i) => { const l = e.lines[i]; if (!l) return; r.querySelector('[name=account]').value = l.account_id; jlCC(r, l.cost_center_id || '', l.cost_center_name); }); jlRefresh(); }
 
 Object.assign(ACT, {
   'acc-sub': (el) => { S.accSub = el.dataset.sub; reload(); },
@@ -221,8 +229,10 @@ Object.assign(ACT, {
 Object.assign(FORM, {
   entry: async (f, d) => {
     // a cost-center box whose text is not a center from the list sends nothing: the entry waits until one is chosen
-    $$('.ccp', f).forEach(ccpResolve); const bad = $('.ccp-in[aria-invalid="true"]', f);
-    if (bad) { bad.focus(); throw new Error(CC_FROM_LIST()); }
+    // (a row with no account and no amounts is left out by the server, so whatever its box says does not stop the entry)
+    const used = $$('.jl', f).filter((r) => r.querySelector('[name=account]').value || Number(r.querySelector('[name=debit]').value) || Number(r.querySelector('[name=credit]').value));
+    used.forEach((r) => ccpResolve(r.querySelector('.ccp'))); const bad = used.map((r) => r.querySelector('.ccp-in[aria-invalid="true"]')).find(Boolean);
+    if (bad) { const p = bad.closest('.ccp'); bad.focus(); throw new Error(p.dataset.inactive && !ccpParts(p).val.value && bad.value === p.dataset.inactive ? CC_INACTIVE() : CC_FROM_LIST()); }
     const lines = $$('.jl', f).map((r) => ({ account_id: r.querySelector('[name=account]').value, cost_center_id: r.querySelector('[name=cc]').value, memo: r.querySelector('[name=lmemo]').value.trim(), debit: r.querySelector('[name=debit]').value, credit: r.querySelector('[name=credit]').value }));
     const body = { date: d.date, memo: d.memo, lines }; const id = f.dataset.id;
     if (id) await api.patch(`/api/acc/entries/${id}`, body); else await api.post('/api/acc/entries', body);
@@ -247,7 +257,8 @@ document.addEventListener('keydown', (ev) => {
   const p = inp.closest('.ccp'), { list, val } = ccpParts(p), open = !list.hidden, shown = ccpShown(p), cur = p.querySelector('.ccp-opt.active'), i = shown.indexOf(cur);
   if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); if (!open) return ccpOpen(p, ''); if (shown.length) ccpActive(p, shown[(i + (ev.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length]); }
   else if (ev.key === 'Enter' && open) { ev.preventDefault(); ev.stopPropagation(); if (cur) ccpPick(p, cur); else ccpResolve(p); }
-  else if (ev.key === 'Escape' && open) { ev.preventDefault(); ev.stopPropagation(); ccpClose(p, true); inp.removeAttribute('aria-invalid'); } // back to the chosen center, text and id together
+  else if (ev.key === 'Escape' && open) { ev.preventDefault(); ev.stopPropagation(); ccpClose(p, true); // back to the chosen center, text and id together
+    if (p.dataset.inactive && !val.value) inp.setAttribute('aria-invalid', 'true'); else inp.removeAttribute('aria-invalid'); } // (or to the switched-off one, still to be replaced)
 }, true);
 // a press anywhere on the open list (an option, its scrollbar or its padding) keeps the focus in the box; only an option is picked
 document.addEventListener('mousedown', (ev) => { const l = ev.target.closest && ev.target.closest('.ccp-list'); if (!l) return; ev.preventDefault(); const o = ev.target.closest('.ccp-opt'); if (o) ccpPick(l.closest('.ccp'), o); });
