@@ -9,7 +9,7 @@ const mediaCell = (m) => { regMedia([m]); return m.kind === 'audio'
   ? `<div class="aud"><audio controls preload="none" src="/api/mkt/media/${m.id}/view"></audio><span class="tiny muted">${esc(m.title || m.original_name)}</span></div>`
   : `<button type="button" class="mthumb" data-act="media-open" data-id="${m.id}" title="${esc(m.title || m.original_name)}">${m.has_thumb ? `<img src="/api/mkt/media/${m.id}/thumb" loading="lazy" alt="">` : `<span class="mph">${m.kind === 'video' ? 'VIDEO' : 'PHOTO'}</span>`}${m.kind === 'video' ? '<i class="play">▶</i>' : ''}</button>`; };
 const mediaGrid = (list) => (list && list.length ? `<div class="mgrid">${list.map(mediaCell).join('')}</div>` : '');
-const SHOT_ST = { open: ['Waiting for photo', 'open'], submitted: ['Awaiting review', 'accepted'], approved: ['Approved', 'verified'], reshoot: ['Reshoot needed', 'declined'] };
+const SHOT_ST = { open: ['Waiting for photo', 'open'], submitted: ['Awaiting review', 'submitted'], approved: ['Approved', 'verified'], reshoot: ['Reshoot needed', 'declined'] };
 const PHASE_HINT = { brief: 'Brief', in_progress: 'In progress', review: 'Review', delivered: 'Delivered' };
 const uploadBtn = (s, label) => `<button class="btn sm" data-act="mkt-upload" data-line="turnkey" data-shot="${s.id}" data-accept="${s.kind === 'video' ? 'video/*' : 'image/*'}" data-multi="0">${label || (s.kind === 'video' ? 'Upload video' : 'Upload photo')}</button>`;
 const mktHome = () => { const dp = S.allDepts.find((x) => x.modules.includes('marketing') && (isOversight() || x.id === S.me.department_id)); return dp ? `#/dept/${dp.id}/marketing` : '#/'; };

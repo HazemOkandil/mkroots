@@ -79,7 +79,7 @@ function drawerBody(d, tab, o) {
     const pct = total ? Math.round(done / total * 100) : 0;
     return `${total ? `<div class="progress-line"><div class="progress"><i style="width:${pct}%"></i></div><div class="pct">${pct}%</div></div><p class="muted small mb-16">${esc(projectProgress(d))}. A box only fills once a lead, the coordinator or the CEO has checked the work.</p>` : `<p class="muted small mb-16">${esc(projectProgress(d))}. No checklist items are defined for ${esc(p.department_name)} yet${isOversight() ? ' — add them in Setup' : ''}. You can still add submissions below.</p>`}
       <div class="panel rows">${d.templates.map((t) => checkRow(t.name, latest(t), t.id, o)).join('')}${custom.map((s) => checkRow(s.name, s, null, o)).join('')}</div>
-      ${(o.inDept || isOversight()) && !o.archived ? `<div class="mt-16"><button class="btn" data-act="submit-task" data-name="">Add another submission</button></div>` : ''}`;
+      ${(o.inDept || isOversight()) && !o.archived ? `<div class="mt-16"><button class="btn primary" data-act="submit-task" data-name="">Add another submission</button></div>` : ''}`;
   }
   if (tab === 'levels') {
     const today = new Date(); today.setHours(0, 0, 0, 0);

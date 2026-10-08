@@ -62,16 +62,37 @@ const SCREEN_CHECK = `(() => {
     navGold: nav ? getComputedStyle(nav).borderLeftColor : null, tabGold: tab ? getComputedStyle(tab).borderBottomColor : null,
     fades: document.querySelectorAll('.fade-r, .fade-l').length, pills: document.querySelectorAll('.pills').length }; })()`;
 
+// Screens with a clear main action carry EXACTLY one gold button (controller ruling, fix round 1); pure list or read screens may
+// have none. 'app' counts the page, 'drawer' the project drawer.
+const deptActs = (key, tabs) => Object.fromEntries(tabs.map((t) => [`dept-${key}-${t}`, 'app']));
+const drawerActs = (id, tabs) => Object.fromEntries(tabs.map((t) => [`project-${id}-${t}`, 'drawer']));
+const ACC_ACTS = Object.fromEntries(['journal', 'accounts', 'trial', 'pnl'].map((s) => [`dept-accounting-accounting-${s}`, 'app']));
+const OVERSIGHT_ACTS = { documents: 'app', ...deptActs('design', ['projects', 'requests', 'problems', 'papers']), 'dept-reception-log': 'app', ...ACC_ACTS,
+  'dept-marketing-marketing-trading': 'app', 'dept-marketing-marketing-podcast': 'app', ...drawerActs(1, ['tasks', 'papers', 'problems', 'requests']), ...drawerActs(5, ['levels']), 'mkt-project-1': 'app' };
+const EXACT = {
+  admin: { ...OVERSIGHT_ACTS, ...Object.fromEntries(['people', 'departments', 'email', 'backup', 'access', 'branding'].map((s) => [`setup-${s}`, 'app'])) },
+  ceo: OVERSIGHT_ACTS,
+  dlead: { ...deptActs('design', ['projects', 'requests', 'problems', 'papers']), ...drawerActs(1, ['tasks', 'papers', 'problems', 'requests']) },
+  dmem: { ...deptActs('design', ['requests', 'problems', 'papers']), ...drawerActs(1, ['tasks', 'papers', 'problems', 'requests']) },
+  smem: { ...deptActs('site', ['requests', 'problems', 'papers']), ...drawerActs(5, ['tasks', 'papers', 'problems', 'requests']) },
+  sales: deptActs('sales', ['requests', 'problems', 'papers']),
+  mkt: { ...deptActs('marketing', ['requests', 'problems']), 'dept-marketing-marketing-trading': 'app', 'dept-marketing-marketing-podcast': 'app', 'mkt-project-1': 'app' },
+  acc: { ...ACC_ACTS, ...deptActs('accounting', ['requests', 'problems', 'papers']) },
+  rec: { 'dept-reception-log': 'app', ...deptActs('reception', ['requests', 'papers']) },
+};
+for (const [who, list] of Object.entries(EXACT)) for (const name of Object.keys(list)) if (!ROLE_SCREENS[who].some((s) => s.name === name)) throw new Error(`EXACT names a screen ${who} does not have: ${name}`);
+
 for (const who of Object.keys(ROLE_SCREENS)) {
   test(`${who}: one gold button per screen at 1440, gold only on the main button, the active menu item and the active tab; no tab clipped`, async () => {
     const page = await openApp(demo, who);
     try {
-      let tabsSeen = 0, navSeen = 0;
+      let tabsSeen = 0, navSeen = 0, exact = 0;
       for (const s of ROLE_SCREENS[who]) {
         assert.equal(await openScreen(page, s), true, `${who} ${s.name} opened`);
         const r = await page.eval(SCREEN_CHECK);
         assert.ok(r.app.length <= 1, `${who} ${s.name}: ${r.app.length} gold buttons on the page: ${J(r.app)}`);
         assert.ok(r.drawer.length <= 1, `${who} ${s.name}: ${r.drawer.length} gold buttons in the drawer: ${J(r.drawer)}`);
+        const where = (EXACT[who] || {})[s.name]; if (where) { exact++; assert.equal(r[where].length, 1, `${who} ${s.name}: exactly one gold button (the main action) in the ${where}: ${J(r[where])}`); }
         assert.deepEqual(r.clipped, [], `${who} ${s.name}: tabs outside their strip`);
         assert.equal(r.fades, 0, `${who} ${s.name}: no .fade-l/.fade-r`); assert.equal(r.pills, 0, `${who} ${s.name}: no .pills`);
         if (s.name.startsWith('finance-')) continue; // the Finance board is restyled under the gold rule in Task 18
@@ -80,6 +101,7 @@ for (const who of Object.keys(ROLE_SCREENS)) {
         if (r.tabGold) { tabsSeen++; assert.equal(r.tabGold, GOLD, `${who} ${s.name}: the active tab is underlined in gold`); }
       }
       assert.ok(navSeen > 0 && tabsSeen > 0, `${who}: the menu (${navSeen}) and tab (${tabsSeen}) checks ran`);
+      assert.equal(exact, Object.keys(EXACT[who] || {}).length, `${who}: every listed action screen was checked`);
       assert.deepEqual(page.consoleErrors.filter((e) => !/status of 401/.test(e)), []);
     } finally { await page.close(); }
   });
@@ -111,6 +133,9 @@ test('tabs: wrap at 1440; below 961 px the drawer strip scrolls with visible edg
     assert.equal(s.next, true, 'the next arrow is visible'); assert.equal(s.prev, true, 'the previous arrow exists');
     assert.ok(s.nextLabel, 'the arrow has an accessible name');
     await page.eval(`document.querySelector('.drawer-head .tabs').scrollLeft = 0`); await sleep(100);
+    // at the start of the strip the previous arrow is visibly disabled (dimmed) and the next one is not (review I1)
+    const col = await page.eval(`(() => { const p = document.querySelector('.drawer-head .tabs-arrow.prev'), n = document.querySelector('.drawer-head .tabs-arrow.next'); return { pd: p.disabled, nd: n.disabled, pc: getComputedStyle(p).color, nc: getComputedStyle(n).color }; })()`);
+    assert.deepEqual(col, { pd: true, nd: false, pc: 'rgb(58, 53, 46)', nc: 'rgb(236, 230, 220)' }, 'disabled arrow in --line-strong, enabled in --text');
     await page.click('.drawer-head .tabs-arrow.next');
     await page.waitFor(`document.querySelector('.drawer-head .tabs').scrollLeft > 0`, 3000);
     const after1 = await page.eval(`document.querySelector('.drawer-head .tabs').scrollLeft`);
@@ -159,6 +184,38 @@ test('cards are flat with a hairline and 8 px corners; progress fills are at lea
   } finally { await page.close(); }
 });
 
+// ------------------------------------------------------------------------------------------------ status colours (review I2)
+// §5: Brief and plain "open" blue-grey; In progress / accepted a gold tint; waiting for verification amber; done green; problem red.
+test('status words keep the §5 colours: awaiting verification is amber, open is blue-grey, accepted is the gold tint', async () => {
+  const C = { brief: 'rgb(169, 188, 205)', progress: 'rgb(201, 164, 108)', waiting: 'rgb(232, 169, 90)', done: 'rgb(143, 203, 158)', problem: 'rgb(238, 149, 131)' };
+  const mkt = await as(demo, 'mkt');
+  const page = await openApp(demo, 'acc');
+  try {
+    const dep = (await (await as(demo, 'acc')).req('GET', '/api/me')).json.user.department_id;
+    await goHash(page, `#/dept/${dep}/accounting`, `document.querySelectorAll('.ar .item .status').length > 3`);
+    const journal = await page.eval(`[...document.querySelectorAll('.ar .item .status')].map((s) => [s.textContent, s.className, getComputedStyle(s).color])`);
+    const awaiting = journal.filter(([t]) => t === 'في انتظار المراجعة'), posted = journal.filter(([t]) => t === 'مرحّل');
+    assert.ok(awaiting.length > 0 && posted.length > 0, J(journal.slice(0, 4)));
+    for (const [, cls, col] of awaiting) { assert.match(cls, /\bsubmitted\b/); assert.equal(col, C.waiting, 'a draft awaiting verification is amber'); }
+    for (const [, , col] of posted) assert.equal(col, C.done, 'a posted entry is green');
+    const words = await page.eval(`(() => { const out = {}; for (const s of ['open', 'accepted', 'submitted', 'done', 'verified', 'declined', 'returned']) { const e = document.createElement('span'); e.className = 'status ' + s; e.textContent = s; document.body.appendChild(e); out[s] = getComputedStyle(e).color; e.remove(); } return out; })()`);
+    assert.deepEqual(words, { open: C.brief, accepted: C.progress, submitted: C.waiting, done: C.done, verified: C.done, declined: C.problem, returned: C.problem });
+  } finally { await page.close(); }
+  // a shot "Awaiting review" (uploaded, not yet approved) on the Marketing project page is amber too
+  const shots = (await mkt.req('GET', '/api/mkt/projects/1')).json.shots;
+  let sub = shots.find((s) => s.status === 'submitted');
+  if (!sub) { const open = shots.find((s) => s.status === 'open' && s.kind === 'photo'); assert.ok(open, 'a photo shot to upload to');
+    const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+    const up = await (await as(demo, 'dlead')).upload(`/api/mkt/upload?line=turnkey&shot=${open.id}&project=1`, 'shot.png', PNG, { 'content-type': 'image/png' });
+    assert.equal(up.status, 200, up.text); sub = open; }
+  const mp = await openApp(demo, 'mkt');
+  try {
+    await goHash(mp, '#/mkt/1', `[...document.querySelectorAll('.shot .status')].some((s) => s.textContent === 'Awaiting review')`);
+    const st = await mp.eval(`[...document.querySelectorAll('.shot .status')].filter((s) => s.textContent === 'Awaiting review').map((s) => [s.className, getComputedStyle(s).color])`);
+    for (const [cls, col] of st) { assert.match(cls, /\bsubmitted\b/); assert.equal(col, C.waiting); }
+  } finally { await mp.close(); }
+});
+
 // ------------------------------------------------------------------------------------------------ toasts
 const TOASTS = `[...document.querySelectorAll('#toast-root .toast:not(#refresh-note)')]`;
 test('toasts: bottom-right on a desktop, bottom-centre on a phone, at most 3, never over the title; ok fades after 4 s, errors stay until closed', async () => {
@@ -195,6 +252,18 @@ test('toasts: bottom-right on a desktop, bottom-centre on a phone, at most 3, ne
     await page.eval(`window.__err.querySelector('[data-act=toast-close]').setAttribute('id', 'close-err')`);
     await page.click('#close-err');
     await page.waitFor(`!window.__err.isConnected`, 2000);
+
+    // an unread error is never pushed out by newer successes; the oldest success goes first (review minor a)
+    await page.eval(`(async () => { const { toast } = await import('/js/core.js'); window.__e1 = toast('Upload failed', 'err'); for (let i = 1; i <= 4; i++) toast('Done ' + i); })()`);
+    await sleep(300);
+    assert.deepEqual(await page.eval(`${TOASTS}.map((t) => t.textContent)`), ['Upload failed', 'Done 3', 'Done 4']);
+    // closing an error puts the focus back where it was (review minor b)
+    await page.eval(`document.querySelectorAll('#toast-root .toast').forEach((t) => { if (t !== window.__e1) t.remove(); })`);
+    await page.eval(`(async () => { const s = document.querySelector('[data-filter=projects], .bell'); s.focus(); window.__focusWas = s; const { toast } = await import('/js/core.js'); window.__e2 = toast('Could not save', 'err'); })()`);
+    await page.eval(`window.__e2.querySelector('[data-act=toast-close]').click()`);
+    assert.equal(await page.eval(`!window.__e2.isConnected && document.activeElement === window.__focusWas`), true, 'focus returns to where it was');
+    await page.eval(`window.__e1.querySelector('[data-act=toast-close]').click()`);
+    assert.equal(await page.eval(`!window.__e1.isConnected && !!document.activeElement && document.activeElement !== document.body`), true, 'focus lands on the page, not nowhere');
 
     // a phone: centred at the bottom
     await page.setViewport(390, 844, true);

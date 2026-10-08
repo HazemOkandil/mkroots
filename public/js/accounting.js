@@ -49,7 +49,7 @@ accLang('ar');
 export const canAccPost = () => isOversight() || (S.me.role === 'lead' && modsOf(S.me.department_id).includes('accounting'));
 
 function entryRow(e) {
-  const st = { draft: [AR.awaiting, 'open'], posted: [AR.posted, 'verified'], void: [AR.voidStatus, 'declined'] }[e.status];
+  const st = { draft: [AR.awaiting, 'submitted'], posted: [AR.posted, 'verified'], void: [AR.voidStatus, 'declined'] }[e.status];
   const mine = e.created_by === S.me.id;
   return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span><span class="ttl" dir="auto">${esc(e.memo) || AR.newEntry}</span><span class="status ${st[1]}">${st[0]}</span></div>
     <div class="muted small">${accDate(e.date)} · <span class="num">${fmtMoney(e.total)}</span> · <bdi>${esc(e.created_by_name)}</bdi>${e.posted_by_name ? ` · ${AR.verifiedBy} <bdi>${esc(e.posted_by_name)}</bdi>` : ''}${e.return_note ? ` · <span class="red">${esc(e.return_note)}</span>` : ''}</div>

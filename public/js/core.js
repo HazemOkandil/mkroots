@@ -128,16 +128,18 @@ export function modal(html, wide) {
 }
 export function closeModal() { const was = !!$('#modal-root').firstChild; $('#modal-root').innerHTML = ''; if (was) { focusBack(S.modalOpener); S.modalOpener = null; } }
 export function closeDrawer() { const was = !!$('#drawer-root').firstChild; $('#drawer-root').innerHTML = ''; S.proj = null; if (was) { const o = S.drawerOpener; S.refocusTo = o && o.dataset ? o.dataset.to : null; focusBack(o); S.drawerOpener = null; } }
-// toast(msg, kind) -> the toast element. Bottom-right (bottom-centre on phones), newest on top, at most 3 at once (the oldest goes
-// first; the "New updates" note is not counted and never pushed out, ruling F19). A success fades after 4 s; an error stays until closed.
+// toast(msg, kind) -> the toast element. Bottom-right (bottom-centre on phones), newest on top, at most 3 at once: the oldest success
+// goes first and an error is never pushed out unread; the "New updates" note is not counted and never pushed out (ruling F19).
+// A success fades after 4 s; an error stays until closed, and closing it puts the focus back where it was (or on the page).
 const TOAST_MAX = 3, TOAST_MS = 4000;
 const dropToast = (el) => { if (!el.isConnected) return; el.classList.add('leaving'); setTimeout(() => el.remove(), 150); };
 export function toast(msg, kind = 'ok') {
   const root = $('#toast-root'), el = document.createElement('div'); el.className = 'toast ' + kind; el.dir = 'auto';
-  if (kind === 'err') { el.setAttribute('role', 'alert'); el.innerHTML = `<span></span><button type="button" class="btn sm quiet" data-act="toast-close" aria-label="Close">${icon('x')}</button>`; el.firstChild.textContent = msg; }
+  if (kind === 'err') { el._back = document.activeElement; el.setAttribute('role', 'alert'); el.innerHTML = `<span></span><button type="button" class="btn sm quiet" data-act="toast-close" aria-label="Close">${icon('x')}</button>`; el.firstChild.textContent = msg; }
   else { el.textContent = msg; setTimeout(() => dropToast(el), TOAST_MS - 150); } // the fade ends at 4 s
   root.appendChild(el);
-  const shown = $$('.toast:not(#refresh-note)', root); while (shown.length > TOAST_MAX) shown.shift().remove();
+  const shown = $$('.toast:not(#refresh-note)', root), oks = shown.filter((t) => !t.classList.contains('err'));
+  for (let n = shown.length; n > TOAST_MAX && oks.length; n--) oks.shift().remove();
   return el;
 }
 // keep Tab inside the open dialog (modal first, then the project drawer)
@@ -160,7 +162,8 @@ Object.assign(ACT, {
   'modal-close': () => closeModal(),
   'modal-back': (el, ev) => { if (ev.target === el) closeModal(); },
   'drawer-close': () => go(basePath()),
-  'toast-close': (el) => el.closest('.toast')?.remove(),
+  'toast-close': (el) => { const t = el.closest('.toast'); if (!t) return; const back = t._back; t.remove();
+    const main = $('#app .content') || $('#app'); if (back && back.isConnected && back !== document.body) focusBack(back); else if (main) { if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1'); main.focus(); } },
 });
 
 // ---------------------------------------------------------------- global event wiring (areas add their own change/input listeners)
