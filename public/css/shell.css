@@ -66,7 +66,7 @@
 .notif { display: block; padding: var(--sp-12) var(--sp-16); border-bottom: 1px solid var(--hairline); border-left: 2px solid transparent; color: var(--muted); transition: background var(--dur-fast); }
 .notif:last-child { border-bottom: 0; }
 .notif:hover { background: var(--panel); color: var(--text); }
-.notif.unread { border-left-color: var(--gold); color: var(--text); }
+.notif.unread { border-left-color: var(--text); color: var(--text); }
 .notif .t { display: block; font-weight: var(--fw-strong); }
 .notif .b { display: block; color: var(--muted); font-size: var(--fs-13); }
 .notif .ago { color: var(--muted); font-size: var(--fs-12); }

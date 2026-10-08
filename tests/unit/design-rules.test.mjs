@@ -140,6 +140,26 @@ test('F32: no --serif token, no var(--serif), Playfair or Cormorant anywhere in 
   for (const [f, l] of decls('font-family')) assert.match(l, /^(var\(--sans\)|inherit|"IBM Plex Sans"|"IBM Plex Sans Arabic")$/, f);
 });
 
+test('the gold rule: var(--gold*) only on the main button, the active tab or menu item, focus rings and the logo', () => {
+  // Allowed selectors. The "In progress" status keeps its own token (--st-progress-fg / --st-progress-bg), which this rule never touches.
+  const ALLOW = /\.btn\.primary|\.tab\.active|\.nav\.active|:focus(-visible|-within)?\b|\.brand\b/;
+  let uses = 0;
+  for (const [f, css] of files) {
+    if (f === 'tokens.css') continue; // where the tokens are defined
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, ' ');
+    for (const m of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      if (!/var\(--gold/.test(m[2])) continue;
+      for (const sel of m[1].split(',').map((s) => s.trim())) { uses++; assert.match(sel, ALLOW, `${f}: "${sel}" uses gold`); }
+    }
+    assert.doesNotMatch(clean, /#(C9A46C|D3B07A|B8935C)\b/i, `${f}: gold written as a literal colour`);
+  }
+  assert.ok(uses >= 6, `found ${uses} allowed gold selectors`);
+  assert.equal(tokenMap['st-progress-fg'], '#C9A46C', 'In progress keeps its own status token (a literal value, not var(--gold))');
+  assert.doesNotMatch(tokenMap['st-progress-fg'] + tokenMap['st-progress-bg'], /var\(/);
+  // the rule itself catches a gold text link, a gold utility and a gold unread bar, and lets a focus ring through
+  assert.doesNotMatch('a', ALLOW); assert.doesNotMatch('.notif.unread', ALLOW); assert.doesNotMatch('.gold', ALLOW); assert.match('.input:focus', ALLOW);
+});
+
 test('every var(--x) the app CSS uses is defined (no 1.1 names left behind)', () => {
   const defined = new Set(files.flatMap(([, css]) => [...css.matchAll(/(?:^|[{;\s])--([a-z0-9-]+)\s*:/g)].map((m) => m[1])));
   const RUNTIME = new Set(['c']); // set per element from page code (the department colour)

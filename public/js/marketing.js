@@ -25,10 +25,10 @@ export async function marketingView(dep, sub) {
     <h3>${esc(p.name)}</h3><div class="doctor">${esc(p.doctor)}</div>
     <div class="bars">${p.levels ? `<div class="barrow"><span style="width:74px">Site work</span><div class="progress"><i style="width:${p.progress || 0}%"></i></div><b>${p.progress || 0}%</b></div>` : ''}
       <div class="barrow"><span style="width:74px">Content</span><div class="progress"><i style="width:${p.shots_required ? Math.round(p.shots_done / p.shots_required * 100) : 0}%"></i></div><b>${p.shots_done}/${p.shots_required}</b></div></div>
-    <div class="badges">${p.missed_before ? `<span class="badge2 red">${p.missed_before} before photo${p.missed_before > 1 ? 's' : ''} missed</span>` : ''}${p.to_review ? `<span class="badge2 gold">${p.to_review} to review</span>` : ''}${p.open_shots ? `<span class="badge2">${p.open_shots} waiting</span>` : ''}
-      <span class="badge2 ${p.permission === 'granted' ? 'gold' : p.permission === 'declined' ? 'red' : ''}">${p.permission === 'granted' ? 'Cleared to publish' : p.permission === 'declined' ? 'Not for publishing' : 'Permission pending'}</span></div>
+    <div class="badges">${p.missed_before ? `<span class="badge2 red">${p.missed_before} before photo${p.missed_before > 1 ? 's' : ''} missed</span>` : ''}${p.to_review ? `<span class="badge2 waiting">${p.to_review} to review</span>` : ''}${p.open_shots ? `<span class="badge2">${p.open_shots} waiting</span>` : ''}
+      <span class="badge2 ${p.permission === 'granted' ? 'positive' : p.permission === 'declined' ? 'red' : ''}">${p.permission === 'granted' ? 'Cleared to publish' : p.permission === 'declined' ? 'Not for publishing' : 'Permission pending'}</span></div>
     <div class="meta"><span>Photos <b>${p.photos}</b></span><span>Videos <b>${p.videos}</b></span></div></div>`;
-  return nav + `<div class="stats"><div class="stat"><div class="n">${t.projects}</div><div class="l">Projects tracked</div></div><div class="stat"><div class="n gold">${t.to_review}</div><div class="l">Waiting for your review</div></div>
+  return nav + `<div class="stats"><div class="stat"><div class="n">${t.projects}</div><div class="l">Projects tracked</div></div><div class="stat"><div class="n waiting">${t.to_review}</div><div class="l">Waiting for your review</div></div>
     <div class="stat"><div class="n ${t.missed_before ? 'red' : ''}">${t.missed_before}</div><div class="l">Before photos missed</div></div><div class="stat"><div class="n">${t.permission_pending}</div><div class="l">Publishing permission pending</div></div><div class="stat"><div class="n">${fmtSize(t.media_bytes)}</div><div class="l">Library size on the server</div></div></div>
     ${d.projects.length ? `${projSearch('mkt', d.projects.length)}<div class="grid">${d.projects.map(card).join('')}</div>` : `<div class="panel">${empty('No projects yet', 'Every new project in Design, Site and Installation appears here automatically with its capture plan.')}</div>`}`;
 }
@@ -40,7 +40,7 @@ async function viewMktProject(id) {
   const gen = d.shots.filter((x) => !x.level_id); const blocks = [];
   if (gen.length) blocks.push(`<div class="level-head"><h3>General</h3></div>${gen.map(shotRow).join('')}`);
   d.levels.forEach((l) => { const ss = d.shots.filter((x) => x.level_id === l.id); if (ss.length) blocks.push(`<div class="level-head"><h3>${esc(l.name)}</h3><span class="muted small">${l.progress}%${l.start_date ? ' · ' + fmtDate(l.start_date) : ''}${l.end_date ? ' – ' + fmtDate(l.end_date) : ''}</span></div><div class="progress" style="margin-bottom:2px"><i style="width:${l.progress}%"></i></div>${ss.map(shotRow).join('')}`); });
-  const perm = d.permission; const DELIV = { verified: ['✓', 'gold'], submitted: ['…', ''], returned: ['↺', 'red'] };
+  const perm = d.permission; const DELIV = { verified: ['✓', 'positive'], submitted: ['…', ''], returned: ['↺', 'red'] };
   const html = `<div class="cols"><div>
     <div class="section-title"><h2>Capture plan</h2><button class="btn sm" data-act="shot-add" data-project="${p.id}">Add a shot</button></div>
     <div class="panel" style="padding:2px 18px">${blocks.join('') || empty('No shots planned', 'Add the photos and videos you want from this project.')}</div>
@@ -59,7 +59,7 @@ async function viewMktProject(id) {
 async function tradingView() {
   const { devices } = await api.get('/api/mkt/devices'); devices.forEach((x) => regMedia(x.media));
   const panel = (x) => { const { media, ...rest } = x; return `<div class="panel"><div class="panel-head"><div><h3>${esc(x.name)}</h3><div class="muted small">${[x.brand, x.model, x.category].filter(Boolean).map(esc).join(' · ')}</div></div>
-      <div class="row wrap"><span class="badge2 ${x.in_stock ? 'gold' : ''}">${x.in_stock ? 'In stock' + (x.stock_note ? ' — ' + esc(x.stock_note) : '') : 'Out of stock'}</span>
+      <div class="row wrap"><span class="badge2 ${x.in_stock ? 'positive' : ''}">${x.in_stock ? 'In stock' + (x.stock_note ? ' — ' + esc(x.stock_note) : '') : 'Out of stock'}</span>
       <select class="select" data-mkt-status="dev" data-id="${x.id}" style="width:auto">${['planned', 'shooting', 'live'].map((k) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${{ planned: 'Content planned', shooting: 'Shooting', live: 'Live' }[k]}</option>`).join('')}</select></div></div>
       <div class="panel-body">${x.notes ? `<p class="small" style="color:var(--text)">${esc(x.notes)}</p>` : ''}${mediaGrid(media)}<div class="row wrap" style="margin-top:12px"><button class="btn sm primary" data-act="mkt-upload" data-line="trading" data-device="${x.id}" data-accept="image/*,video/*" data-multi="1">Upload photos or videos</button>
       <button class="btn sm ghost" data-act="dev-edit" data-dev='${esc(JSON.stringify(rest))}'>Edit</button><button class="btn sm ghost danger" data-act="dev-del" data-id="${x.id}" data-name="${esc(x.name)}">Delete</button></div></div></div>`; };

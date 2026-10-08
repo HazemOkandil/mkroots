@@ -5,7 +5,8 @@
 .barrow b { color: var(--text); font-weight: var(--fw-strong); min-width: 34px; text-align: right; }
 .badges { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-top: var(--sp-12); }
 .badge2 { font-size: var(--fs-12); padding: 2px var(--sp-8) /* off-scale: a compact label */; border-radius: var(--radius); border: 1px solid var(--line-strong); color: var(--text); white-space: nowrap; }
-.badge2.gold { border-color: transparent; color: var(--st-progress-fg); background: var(--st-progress-bg); }
+.badge2.waiting { border-color: transparent; color: var(--st-waiting-fg); background: var(--st-waiting-bg); }
+.badge2.positive { border-color: transparent; color: var(--st-done-fg); background: var(--st-done-bg); }
 .badge2.red { border-color: transparent; color: var(--st-problem-fg); background: var(--st-problem-bg); }
 .mgrid { display: flex; flex-wrap: wrap; gap: var(--sp-8); margin-top: var(--sp-8); }
 .mthumb { position: relative; width: 104px; height: 78px; border-radius: var(--radius); overflow: hidden; border: 1px solid var(--line-strong); background: var(--page); padding: 0; cursor: pointer; transition: border-color var(--dur-fast); }

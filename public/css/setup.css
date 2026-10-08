@@ -4,7 +4,7 @@
 .mod { display: flex; gap: var(--sp-8); align-items: flex-start; padding: var(--sp-8) var(--sp-12); border: 1px solid var(--hairline); border-radius: var(--radius); cursor: pointer; transition: border-color var(--dur-fast), background var(--dur-fast); }
 .mod:hover { border-color: var(--line-strong); }
 .mod:has(input:checked) { border-color: var(--line-strong); background: var(--raised); }
-.mod input { accent-color: var(--gold); margin-top: var(--sp-4); }
+.mod input { accent-color: var(--text); margin-top: var(--sp-4); }
 .mod b { display: block; font-weight: var(--fw-strong); font-size: var(--fs-14); }
 .mod small { display: block; color: var(--muted); font-size: var(--fs-12); line-height: 1.4; }
 .logo-preview { height: 64px; padding: var(--sp-8) var(--sp-12); background: var(--page); border: 1px solid var(--hairline); border-radius: var(--radius); }
