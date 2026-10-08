@@ -1859,7 +1859,7 @@ route('GET', '/api/mkt/my-shots', (ctx) => {
     WHERE s.assigned_department_id=? AND p.archived=0 ORDER BY CASE s.status WHEN 'reshoot' THEN 0 WHEN 'open' THEN 1 WHEN 'submitted' THEN 2 ELSE 3 END, s.created_at DESC LIMIT 300`, did), ctx.user) };
 });
 route('POST', '/api/mkt/projects/:id/shots', (ctx) => {
-  requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); const b = ctx.body; const title = str(b.title, 160); if (!title) bad('Name the shot.');
+  requireMkt(ctx.user); const p = assertLive(mktProject(ctx.user, int(ctx.params.id))); const b = ctx.body; const title = str(b.title, 160); if (!title) bad('Name the shot.');
   const did = int(b.assigned_department_id) || null; if (did && !(activeDept(did) && (deptMods(did).includes('shots') || mktDeptIds().includes(did)))) bad('That department does not have the Photo requests tool.'); // A17
   const id = addShot(p.id, { title, stage: STAGES.includes(b.stage) ? b.stage : 'other', kind: b.kind === 'video' ? 'video' : 'photo', assigned: did, required: b.required ? 1 : 0, note: str(b.note, 300), by: ctx.user.id });
   if (!id) bad('A shot with that name already exists on this project.');
@@ -1867,15 +1867,15 @@ route('POST', '/api/mkt/projects/:id/shots', (ctx) => {
   log(ctx.user, 'shot_added', { entity_type: 'shot', entity_id: id, department_id: p.department_id, project_id: p.id, detail: title });
   return { id };
 });
-route('DELETE', '/api/mkt/shots/:id', (ctx) => { requireMkt(ctx.user); const sh = q.get(`SELECT * FROM mkt_shots WHERE id=?`, int(ctx.params.id)) || notFound(); q.run(`UPDATE mkt_media SET shot_id=NULL WHERE shot_id=?`, sh.id); q.run(`DELETE FROM mkt_shots WHERE id=?`, sh.id); return { ok: true }; });
+route('DELETE', '/api/mkt/shots/:id', (ctx) => { requireMkt(ctx.user); const sh = q.get(`SELECT * FROM mkt_shots WHERE id=?`, int(ctx.params.id)) || notFound(); mktProject(ctx.user, sh.project_id); /* the project must be one this person may see (Task 9) */ q.run(`UPDATE mkt_media SET shot_id=NULL WHERE shot_id=?`, sh.id); q.run(`DELETE FROM mkt_shots WHERE id=?`, sh.id); return { ok: true }; });
 route('PATCH', '/api/mkt/projects/:id/permission', (ctx) => {
-  requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); const perm = ['pending', 'granted', 'declined'].includes(ctx.body.permission) ? ctx.body.permission : bad('Choose pending, granted or declined.');
+  requireMkt(ctx.user); const p = assertLive(mktProject(ctx.user, int(ctx.params.id))); const perm = ['pending', 'granted', 'declined'].includes(ctx.body.permission) ? ctx.body.permission : bad('Choose pending, granted or declined.');
   db.prepare(`INSERT INTO mkt_project (project_id,permission,note) VALUES (?,?,?) ON CONFLICT(project_id) DO UPDATE SET permission=excluded.permission, note=excluded.note`).run(p.id, perm, str(ctx.body.note, 300));
   log(ctx.user, 'permission_set', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: publishing permission ${perm}` });
   return { ok: true };
 });
 route('POST', '/api/mkt/shots/:id/review', (ctx) => {
-  requireMkt(ctx.user); const sh = q.get(`SELECT * FROM mkt_shots WHERE id=?`, int(ctx.params.id)) || notFound(); const p = project(sh.project_id);
+  requireMkt(ctx.user); const sh = q.get(`SELECT * FROM mkt_shots WHERE id=?`, int(ctx.params.id)) || notFound(); const p = assertLive(mktProject(ctx.user, sh.project_id));
   if (sh.status !== 'submitted') bad('Nothing to review on this shot.'); const dec = ctx.body.decision; const note = str(ctx.body.note, 300);
   if (!['approve', 'reshoot'].includes(dec)) bad('Choose approve or reshoot.'); if (dec === 'reshoot' && !note) bad('Say what to fix (lighting, angle, missing area…).');
   q.run(`UPDATE mkt_shots SET status=?, review_note=?, reviewed_by=?, reviewed_at=? WHERE id=?`, dec === 'approve' ? 'approved' : 'reshoot', note, ctx.user.id, now(), sh.id);
@@ -1890,10 +1890,12 @@ const IMG_EXT = ['.jpg', '.jpeg', '.png', '.webp', '.gif', '.heic', '.heif'], VI
 const mediaKindOf = (name) => { const e = path.extname(name).toLowerCase(); return IMG_EXT.includes(e) ? 'photo' : VID_EXT.includes(e) ? 'video' : AUD_EXT.includes(e) ? 'audio' : null; };
 const MEDIA_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.heic': 'image/heic', '.heif': 'image/heif', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska',
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac' };
+// Who may open a file: its uploader; oversight; Marketing for its own lines (no project) and for projects of the content pipeline; anyone for their own department's project.
 function mediaAccess(u, m) {
-  if (canMkt(u) || m.uploaded_by === u.id) return true;
-  if (m.project_id) { const p = q.get(`SELECT department_id FROM projects WHERE id=?`, m.project_id); return !!p && canAccessDept(u, p.department_id); }
-  return false;
+  if (m.uploaded_by === u.id || isOversight(u)) return true;
+  if (!m.project_id) return canMkt(u); // trading and podcast files belong to Marketing
+  const p = q.get(`SELECT department_id FROM projects WHERE id=?`, m.project_id); if (!p) return false;
+  return (canMkt(u) && inFeed(p.department_id)) || canAccessDept(u, p.department_id);
 }
 function dropMediaFiles(rows) { for (const m of rows) { fs.rm(path.join(UPLOAD_DIR, m.stored_name), () => {}); if (m.thumb_name) fs.rm(path.join(UPLOAD_DIR, m.thumb_name), () => {}); } }
 route('POST', '/api/mkt/upload', async (ctx) => {
