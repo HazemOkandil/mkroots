@@ -20,7 +20,7 @@ export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="emp
 
 // ---------------------------------------------------------------- state
 // Shared mutable state lives here and only here (modules never reassign an imported binding).
-export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '', photo: '' }, me: null, depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
+export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
 export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
@@ -61,7 +61,7 @@ export const api = {
     const r = await fetch(url, opt);
     let data = null; try { data = await r.json(); } catch { /* not json */ }
     if (r.status === 401 && !url.endsWith('/login')) { S.me = null; render(); throw new Error('Please sign in.'); }
-    if (!r.ok) { const e = new Error(data && data.error ? pickLang(data.error, !S.accEn && onAccountingScreen()) : 'Something went wrong.'); e.status = r.status; throw e; }
+    if (!r.ok) { const e = new Error(data && data.error ? pickLang(data.error, !S.accEn && onAccountingScreen()) : 'Something went wrong.'); e.status = r.status; e.data = data; throw e; } // e.data: the whole reply (e.g. department_id)
     return data;
   },
   get: (u) => api.req('GET', u), post: (u, b) => api.req('POST', u, b ?? {}), patch: (u, b) => api.req('PATCH', u, b), del: (u) => api.req('DELETE', u),
@@ -128,6 +128,7 @@ export async function renderView(parts) {
   } catch (e) { out = { title: 'Could not load', html: empty('Could not load this page.', esc(e.message)) }; }
   const md = await meP; if (!S.me) return;
   if (md) { checkVersion(md); if (S.meSig && meSig(md) !== S.meSig) { setMe(md); toast('Your access was updated by the coordinator'); return render(); } setMe(md); }
+  S.leaveWarn = out.leaveWarn || ''; // a page that saves as a whole names itself here; unsaved changes on it are guarded (see leaveGuard)
   $('#app').innerHTML = out.fullPage ? UI.testStripHtml() + out.html : UI.shellHtml(out, parts);
   if (out.after) out.after();
   HOOKS.afterRender?.();
@@ -139,7 +140,24 @@ try { history.scrollRestoration = 'manual'; } catch { /* older browsers keep the
 // in its state, so only a return to a tagged entry counts as Back/Forward.
 export const tagEntry = () => { try { if (!(history.state && history.state.df)) history.replaceState({ df: ++S.navSeq }, ''); } catch { /* the address bar is not ours to tag */ } };
 window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state.df); });
-window.addEventListener('hashchange', (ev) => { try { S.scrollMap[new URL(ev.oldURL).hash] = window.scrollY; } catch { /* no old address to remember */ }
+// Leaving a page that saves as a whole (it returned leaveWarn, e.g. Setup → Departments & tools) with unsaved changes (S.dirty) asks first
+// (spec 17.16). An in-app move puts the old address back without re-rendering, so everything typed stays, and opens the confirm; Leave
+// then goes on to the address that was asked for. Closing or reloading the tab gets the browser's own prompt.
+const leaveGuarded = () => !!(S.me && S.dirty && S.leaveWarn);
+function leaveGuard(ev) {
+  if (!leaveGuarded()) return false;
+  const to = location.hash;
+  try { history.replaceState(history.state, '', ev.oldURL); } catch { return false; }
+  S.popNav = false;
+  confirmModal('Unsaved changes', `You have unsaved changes in ${esc(S.leaveWarn)}. Leave without saving?`, 'Leave', () => {
+    S.dirty = false; S.baseParts = null; // the confirm's own reload() then has no page to redraw; the move below draws the new one
+    location.hash = to;
+  }, true, { cancel: 'Stay' });
+  return true;
+}
+window.addEventListener('beforeunload', (ev) => { if (leaveGuarded()) { ev.preventDefault(); ev.returnValue = ''; } });
+window.addEventListener('hashchange', (ev) => { if (leaveGuard(ev)) return;
+  try { S.scrollMap[new URL(ev.oldURL).hash] = window.scrollY; } catch { /* no old address to remember */ }
   tagEntry(); S.dirty = false; if (!S.stale) refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); }); // a "new version" note stays: moving about does not fetch the new files
 // "New updates" note shown instead of re-rendering while someone is typing in a form
 export function refreshNote(show) { let el = $('#refresh-note'); if (!show) { if (el) el.remove(); return; } if (el) return; el = document.createElement('div'); el.id = 'refresh-note'; el.className = 'toast action';

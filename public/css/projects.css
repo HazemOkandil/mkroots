@@ -22,6 +22,8 @@
 .dept-chip .ring .val { stroke: var(--st-done-fg); stroke-linecap: round; transition: stroke-dashoffset var(--dur) var(--ease); }
 .dept-chip .name { font-weight: var(--fw-strong); font-size: var(--fs-16); line-height: 1.2; overflow-wrap: anywhere; } /* a long department name wraps; it is never cut off (1280 px) */
 .dept-chip .l { color: var(--muted); font-size: var(--fs-12); margin-top: 2px /* off-scale: tight caption */; }
+.dept-chip .legend-item { font-size: var(--fs-13); color: var(--muted); margin-top: var(--sp-4); line-height: 1.3; } /* the ring's legend: number and label */
+.dept-chip .legend-item .lg-n { color: var(--text); font-weight: var(--fw-strong); }
 
 /* ---------- project cards ---------- */
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: var(--sp-12); }

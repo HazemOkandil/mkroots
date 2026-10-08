@@ -7,9 +7,14 @@
 .mod input { accent-color: var(--text); margin-top: var(--sp-4); }
 .mod b { display: block; font-weight: var(--fw-strong); font-size: var(--fs-14); }
 .mod small { display: block; color: var(--muted); font-size: var(--fs-12); line-height: 1.4; }
+.dept-row.has-error { border-color: var(--st-problem-fg); } /* the department the server refused; nothing on the page was saved */
+.copy-row { display: flex; gap: var(--sp-8); align-items: center; }
+.copy-row .input { flex: 1; min-width: 0; }
+.copy-hint:empty { display: none; }
 .logo-preview { height: 64px; padding: var(--sp-8) var(--sp-12); background: var(--page); border: 1px solid var(--hairline); border-radius: var(--radius); }
 
 /* login activity and the reception log */
 .live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); margin-right: var(--sp-8); vertical-align: middle; }
 .live.on { background: var(--st-done-fg); }
+#login-table td.ev::first-letter { text-transform: capitalize; } /* "wrong current password (My account)" starts with a capital on screen; the text itself stays as written */
 .log-kind { font-size: var(--fs-12); color: var(--st-brief-fg); background: var(--st-brief-bg); border-radius: var(--radius); padding: 2px var(--sp-8) /* off-scale: a compact label */; white-space: nowrap; }

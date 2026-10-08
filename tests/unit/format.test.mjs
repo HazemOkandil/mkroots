@@ -1,7 +1,7 @@
 // The pure helpers in public/js/format.js (no DOM, so they run in Node). Run: node --test tests/unit/format.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accDate, stripBidi, pickLang, progressLine, progressBar, esc, urgencyMeter, phaseLabel, fmtMoney, clockText, fmtTime } from '../../public/js/format.js';
+import { accDate, stripBidi, pickLang, progressLine, progressBar, esc, urgencyMeter, phaseLabel, fmtMoney, clockText, fmtTime, LOGIN_EVENT, WRONG_PASSWORD_EVENTS, ACTION } from '../../public/js/format.js';
 
 test('accDate', () => { assert.equal(accDate('2026-10-06'), '<bdi dir="ltr">06/10/2026</bdi>'); assert.equal(accDate(''), ''); });
 test('stripBidi', () => assert.equal(stripBidi('22\u200F/7\u200E'), '22/7'));
@@ -43,4 +43,15 @@ test('progressBar: a labelled progressbar whose value is clamped to 0-100 and wh
   assert.equal(progressBar(60, 'MEP rough-in progress'), '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="60" aria-label="MEP rough-in progress"><i style="width:60%"></i></div>');
   assert.match(progressBar(140, 'x'), /aria-valuenow="100"[^>]*><i style="width:100%">/); assert.match(progressBar(-5, 'x'), /aria-valuenow="0"/); assert.match(progressBar('abc', 'x'), /aria-valuenow="0"/);
   assert.match(progressBar(10, '"><b>', 'mb-4'), /^<div class="progress mb-4" .*aria-label="&quot;&gt;&lt;b&gt;"/);
+});
+
+test('Login activity labels (Task 29, spec 17.6): a wrong current password in My account is named, and counts as a wrong password', () => {
+  assert.equal(LOGIN_EVENT.pw_change_failed, 'wrong current password (My account)');
+  assert.equal(LOGIN_EVENT.failed, 'Wrong password');
+  assert.deepEqual(WRONG_PASSWORD_EVENTS, ['failed', 'pw_change_failed']);
+});
+test('"Checklist items" everywhere (U4): the activity feed no longer says "submission task"', () => {
+  assert.equal(ACTION.task_defined, 'added checklist item');
+  assert.equal(ACTION.task_removed, 'removed checklist item');
+  for (const v of Object.values(ACTION)) assert.doesNotMatch(v, /submission task/i);
 });

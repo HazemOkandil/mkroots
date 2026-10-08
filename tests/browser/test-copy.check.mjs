@@ -95,9 +95,11 @@ test('test copy: "new password" shows the password on screen instead of emailing
     await p.waitFor(`!!document.querySelector('#confirm-ok')`);
     assert.match(await p.eval(`document.querySelector('.modal h2').textContent`), /^Make a new password for /);
     await p.click('#confirm-ok');
-    await p.waitFor(`!!document.querySelector('.modal strong')`);
-    const shown = await p.eval(`document.querySelector('.modal strong').textContent`);
+    // Task 29: the password sits in a read-only field with a Copy button (it was bold text before)
+    await p.waitFor(`!!document.querySelector('.modal input[data-copy-field]')`);
+    const shown = await p.eval(`document.querySelector('.modal input[data-copy-field]').value`);
     assert.ok(shown.length >= 8, 'a password is shown');
+    assert.equal(await p.eval(`document.querySelector('.modal input[data-copy-field]').readOnly && !!document.querySelector('.modal [data-act=copy-pw]')`), true, 'read-only, with Copy');
     assert.match(await p.eval(`document.querySelector('.modal .lead').textContent`), /test copy/);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }

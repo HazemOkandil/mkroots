@@ -1,6 +1,6 @@
 /* DentFlow oversight pages: the Overview, the Activity feed and Login activity. */
 import { S, VIEWS, ACT, api, $, $$, confirmModal, toast, reload, empty } from './core.js';
-import { esc, ago, ROLE, ACTION } from './format.js';
+import { esc, ago, ROLE, ACTION, LOGIN_EVENT, WRONG_PASSWORD_EVENTS, progressLine } from './format.js';
 import { goAttrs, projectRow, deptOptions } from './dept.js';
 import { reqRow, escRow } from './requests.js';
 
@@ -8,15 +8,28 @@ const actRow = (a) => `<div class="act ${/^document_|^paper_/.test(a.action) ? '
   <div class="who"><bdi>${esc(a.user_name || 'System')}</bdi><small>${a.user_role ? ROLE[a.user_role] : ''}</small></div>
   <div class="what"><b>${ACTION[a.action] || esc(a.action.replace(/_/g, ' '))}</b> <span class="d" dir="auto">${esc(a.detail)}</span>${a.project_name && !(a.detail || '').includes(a.project_name) ? `<a class="ctx" href="#/project/${a.project_id}" dir="auto">${esc(a.project_name)}</a>` : ''}${a.department_name && !a.project_name ? `<span class="ctx" dir="auto">${esc(a.department_name)}</span>` : ''}</div></div>`;
 const stat = (n, l, cls = '') => `<div class="stat"><div class="n ${cls}">${n}</div><div class="l">${l}</div></div>`;
+// One department on the Overview strip (spec 7.6, U4). The ring is the share of its checklist items verified across its active projects
+// (with no checklist items: verified out of verified and waiting submissions). Its legend item gives the number and the label in the U4
+// wording; the other non-zero parts of the line follow underneath, and the whole line is the chip's title and spoken name.
+function deptChip(dp, projects) {
+  const mine = projects.filter((p) => p.department_id === dp.id), sum = (k) => mine.reduce((n, p) => n + (Number(p[k]) || 0), 0);
+  const t = { templates: sum('tpl_total'), verifiedTemplates: sum('tpl_verified'), waiting: sum('added'), extraVerified: sum('extra_verified'), verifiedSubmissions: sum('done') };
+  const line = progressLine(t), rest = line.split(' · ').slice(1);
+  const [n, label] = t.templates > 0 ? [`${t.verifiedTemplates} of ${t.templates}`, 'checklist items verified'] : [String(t.verifiedSubmissions), t.verifiedSubmissions === 1 ? 'verified submission' : 'verified submissions'];
+  const of = t.templates > 0 ? t.templates : t.verifiedSubmissions + t.waiting, pct = of ? (t.templates > 0 ? t.verifiedTemplates : t.verifiedSubmissions) / of : 0;
+  const C = 2 * Math.PI * 18, projectsWord = `${dp.projects} ${dp.projects === 1 ? 'project' : 'projects'}`;
+  return `<div class="dept-chip" ${goAttrs('#/dept/' + dp.id, `${dp.name}: ${projectsWord}, ${line}${dp.open_issues ? `, ${dp.open_issues} open problems` : ''}`)} title="${esc(line)}">
+      <svg class="ring" viewBox="0 0 42 42" aria-hidden="true"><circle class="track" cx="21" cy="21" r="18"></circle><circle class="val" cx="21" cy="21" r="18" style="stroke:${esc(dp.color)};stroke-dasharray:${C.toFixed(1)};stroke-dashoffset:${(C * (1 - pct)).toFixed(1)}"></circle></svg>
+      <div class="grow"><div class="name" dir="auto">${esc(dp.name)}</div><div class="legend-item"><b class="lg-n">${esc(n)}</b> <span class="lg-label">${esc(label)}</span></div>
+      <div class="l">${[projectsWord, ...rest.map(esc)].join(' · ')}${dp.open_issues ? ` · <span class="red">${dp.open_issues} open</span>` : ''}</div></div></div>`;
+}
 
 async function viewOverview() {
   const d = await api.get('/api/overview');
   return {
     eyebrow: `${S.me.role === 'ceo' ? 'CEO' : 'Coordinator'} oversight`, title: 'Overview', sub: 'Every department, every project, at a glance',
     html: `<div class="stats">${stat(d.stats.projects, 'Active projects')}${stat(d.stats.added, 'Awaiting verification', 'waiting')}${stat(d.stats.done, 'Verified submissions')}${stat(d.stats.open_issues, 'Open problems', d.stats.open_issues ? 'red' : '')}${stat(d.stats.open_requests, 'Open requests')}</div>
-    <div class="dept-strip">${S.depts.map((dp) => { const tot = (dp.done || 0) + (dp.added || 0); const pct = tot ? dp.done / tot : 0; const C = 2 * Math.PI * 18; return `<div class="dept-chip" ${goAttrs('#/dept/' + dp.id, `${dp.name}: ${dp.projects} projects, ${dp.done || 0} of ${tot} submissions verified${dp.open_issues ? `, ${dp.open_issues} open problems` : ''}`)} title="${dp.done || 0} verified of ${tot} submissions">
-      <svg class="ring" viewBox="0 0 42 42" aria-hidden="true"><circle class="track" cx="21" cy="21" r="18"></circle><circle class="val" cx="21" cy="21" r="18" style="stroke:${esc(dp.color)};stroke-dasharray:${C.toFixed(1)};stroke-dashoffset:${(C * (1 - pct)).toFixed(1)}"></circle></svg>
-      <div class="grow"><div class="name" dir="auto">${esc(dp.name)}</div><div class="l">${dp.projects} ${dp.projects === 1 ? 'project' : 'projects'}${dp.open_issues ? ` · <span class="red">${dp.open_issues} open</span>` : ''}</div></div></div>`; }).join('')}</div>
+    <div class="dept-strip">${S.depts.map((dp) => deptChip(dp, d.projects)).join('')}</div>
     <div class="cols"><div>
       <div class="section-title"><div><div class="eyebrow">Across all departments</div><h2>Projects</h2></div><span class="muted">${d.projects.length} active</span></div>
       <div class="panel list">${d.projects.length ? d.projects.map(projectRow).join('') : empty('No projects yet', 'Open a department and create the first one.')}</div>
@@ -39,7 +52,7 @@ async function viewActivity() {
 }
 async function viewLogins(tab) {
   const d = await api.get('/api/logins');
-  const EV = { login: ['Signed in', ''], logout: ['Signed out', 'muted'], failed: ['Wrong password', 'red'], pw_change_failed: ['Wrong current password', 'red'], signed_out_by_admin: ['Signed out by coordinator', 'muted'] };
+  const EV_CLASS = { logout: 'muted', signed_out_by_admin: 'muted', failed: 'red', pw_change_failed: 'red' };
   const online = d.sessions.filter((x) => x.last_seen && Date.now() - Date.parse(x.last_seen) < 5 * 60000).length;
   const tabs = [['signins', 'Sign-ins', d.logins.length], ['sessions', 'Signed in now', d.sessions.length]];
   const body = tab === 'sessions'
@@ -47,7 +60,7 @@ async function viewLogins(tab) {
       ${d.sessions.map((x) => { const live = x.last_seen && Date.now() - Date.parse(x.last_seen) < 5 * 60000; return `<tr><td><span class="live ${live ? 'on' : ''}"></span><bdi>${esc(x.user_name)}</bdi><div class="tiny muted">${ROLE[x.user_role]}${x.department_name ? ' · <bdi>' + esc(x.department_name) + '</bdi>' : ''}</div></td><td>${esc(x.device || '—')}</td><td>${esc(x.ip || '—')}</td><td>${x.created_at ? ago(x.created_at) : '—'}</td><td>${live ? '<span class="positive">Online now</span>' : x.last_seen ? ago(x.last_seen) : '—'}</td><td class="right">${x.user_id === S.me.id ? '<span class="tiny muted">You</span>' : `<button class="btn sm quiet danger" data-act="kill-session" data-id="${esc(x.sid)}">Sign out</button>`}</td></tr>`; }).join('') || '<tr><td colspan="6" class="muted">No one is signed in.</td></tr>'}</tbody></table></div>`
     : `<div class="filters"><input class="input" data-filter="login-text" placeholder="Filter by name, device or address" aria-label="Filter by name, device or address"><label class="check"><input type="checkbox" data-filter="login-failed"> Wrong passwords only</label></div>
       <div class="panel tbl-wrap"><table class="tbl" id="login-table"><thead><tr><th>When</th><th>Person</th><th>What</th><th>Device</th><th>Address</th></tr></thead><tbody>
-      ${d.logins.map((l) => `<tr data-ev="${esc(l.event)}"><td title="${l.created_at}">${new Date(l.created_at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}<div class="tiny muted">${ago(l.created_at)}</div></td><td><bdi>${esc(l.user_name || l.email)}</bdi><div class="tiny muted">${l.user_name ? esc(l.email) : 'unknown account'}${l.department_name ? ' · <bdi>' + esc(l.department_name) + '</bdi>' : ''}</div></td><td class="${(EV[l.event] || [])[1] || ''}">${esc((EV[l.event] || [l.event])[0])}</td><td>${esc(l.device || '—')}</td><td>${esc(l.ip || '—')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No sign-ins recorded yet.</td></tr>'}</tbody></table></div>`;
+      ${d.logins.map((l) => `<tr data-ev="${esc(l.event)}"><td title="${l.created_at}">${new Date(l.created_at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}<div class="tiny muted">${ago(l.created_at)}</div></td><td><bdi>${esc(l.user_name || l.email)}</bdi><div class="tiny muted">${l.user_name ? esc(l.email) : 'unknown account'}${l.department_name ? ' · <bdi>' + esc(l.department_name) + '</bdi>' : ''}</div></td><td class="ev ${EV_CLASS[l.event] || ''}">${esc(LOGIN_EVENT[l.event] || l.event)}</td><td>${esc(l.device || '—')}</td><td>${esc(l.ip || '—')}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No sign-ins recorded yet.</td></tr>'}</tbody></table></div>`;
   return { eyebrow: 'Oversight', title: 'Login activity', sub: `Who signed in, from which device and address — ${online} online now.`,
     html: `<div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/logins/${k}">${l}<span class="count">${n}</span></a>`).join('')}</div>${body}` };
 }
@@ -58,15 +71,19 @@ VIEWS.logins = (a) => viewLogins(a || 'signins');
 
 ACT['kill-session'] = (el) => confirmModal('Sign this device out?', 'They will need to sign in again on it.', 'Sign out', async () => { await api.del(`/api/sessions/${el.dataset.id}`); toast('Signed out'); reload(); }, true);
 
-// the filters of Login activity and the Activity feed
+// the filters of Login activity and the Activity feed. "Wrong passwords only" keeps wrong sign-ins and wrong current passwords (My account).
+function filterLogins() {
+  const v = ($('[data-filter=login-text]').value || '').toLowerCase(), f = $('[data-filter=login-failed]').checked;
+  $$('#login-table tbody tr').forEach((r) => r.classList.toggle('hide', (v && !r.textContent.toLowerCase().includes(v)) || (f && !WRONG_PASSWORD_EVENTS.includes(r.dataset.ev))));
+}
 document.addEventListener('change', (ev) => {
   const t = ev.target;
-  if (t.matches('[data-filter=login-failed]')) { const v = ($('[data-filter=login-text]').value || '').toLowerCase(); $$('#login-table tbody tr').forEach((r) => r.classList.toggle('hide', (v && !r.textContent.toLowerCase().includes(v)) || (t.checked && r.dataset.ev !== 'failed'))); }
+  if (t.matches('[data-filter=login-failed]')) filterLogins();
   if (t.matches('[data-filter=department]')) location.hash = `#/activity?department=${t.value}${$('[data-filter=documents]').checked ? '&documents=1' : ''}`;
   if (t.matches('[data-filter=documents]')) location.hash = `#/activity?department=${$('[data-filter=department]').value}${t.checked ? '&documents=1' : ''}`;
 });
 document.addEventListener('input', (ev) => {
   const t = ev.target;
-  if (t.matches('[data-filter=login-text]') || t.matches('[data-filter=login-failed]')) { const v = ($('[data-filter=login-text]').value || '').toLowerCase(), f = $('[data-filter=login-failed]').checked; $$('#login-table tbody tr').forEach((r) => r.classList.toggle('hide', (v && !r.textContent.toLowerCase().includes(v)) || (f && r.dataset.ev !== 'failed'))); }
+  if (t.matches('[data-filter=login-text]') || t.matches('[data-filter=login-failed]')) filterLogins();
   if (t.matches('[data-filter=text]')) { const v = t.value.toLowerCase(); $$('#activity-list .act').forEach((r) => r.classList.toggle('hide', v && !r.textContent.toLowerCase().includes(v))); }
 });

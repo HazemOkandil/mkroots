@@ -200,7 +200,7 @@ const pwInFlight = new Map();    // user id -> number of "current password" chec
 const inFlight = (m, k) => m.get(k) || 0;
 const inFlightAdd = (m, k) => m.set(k, inFlight(m, k) + 1);
 const inFlightDrop = (m, k) => { const n = inFlight(m, k) - 1; if (n > 0) m.set(k, n); else m.delete(k); };
-class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+class HttpError extends Error { constructor(status, message, extra) { super(message); this.status = status; this.extra = extra; } } // extra: more fields for the JSON reply (e.g. department_id)
 const bad = (m) => { throw new HttpError(400, m); };
 const forbid = (m = 'You do not have access to this.') => { throw new HttpError(403, m); };
 const notFound = (m = 'Not found.') => { throw new HttpError(404, m); };
@@ -527,7 +527,9 @@ const BRAND_DIR = path.join(DATA_DIR, 'branding'); fs.mkdirSync(BRAND_DIR, { rec
 const setting = (k, d) => { const r = q.get(`SELECT value FROM settings WHERE key=?`, k); return r ? r.value : d; };
 const brandFile = (k) => { const f = setting(k + '_file', ''); return f && fs.existsSync(path.join(BRAND_DIR, f)) ? f : ''; };
 route('GET', '/api/branding', () => ({ name: setting('company_name', 'MK Roots'), tagline: setting('tagline', 'Medical turnkey projects'),
-  logo: brandFile('logo') ? '/api/branding/logo?v=' + encodeURIComponent(brandFile('logo')) : '', photo: brandFile('photo') ? '/api/branding/photo?v=' + encodeURIComponent(brandFile('photo')) : '', test: TEST_COPY }), { public: true });
+  logo: brandFile('logo') ? '/api/branding/logo?v=' + encodeURIComponent(brandFile('logo')) : '', test: TEST_COPY }), { public: true });
+// 1.2 (decision 11): the sign-in page is fixed artwork, so the sign-in photo is no longer offered, uploaded or removed.
+// A photo saved by 1.1 stays on disk and in settings, untouched, so 1.1 still finds it after a rollback.
 route('GET', '/api/branding/:kind', (ctx) => {
   const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound();
   const f = brandFile(k); if (!f) notFound();
@@ -542,7 +544,7 @@ route('PATCH', '/api/branding', (ctx) => {
   return { ok: true };
 });
 route('POST', '/api/branding/:kind', async (ctx) => {
-  requireAdmin(ctx.user); const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound();
+  requireAdmin(ctx.user); const k = ctx.params.kind; if (k !== 'logo') notFound();
   const original = uploadName(ctx.req, 'image.png');
   const ext = path.extname(original).toLowerCase(); if (!['.png', '.jpg', '.jpeg', '.svg', '.webp'].includes(ext)) bad('Use a PNG, JPG, SVG or WEBP image.');
   const name = k + '-' + Date.now() + ext; const dest = path.join(BRAND_DIR, name);
@@ -552,7 +554,7 @@ route('POST', '/api/branding/:kind', async (ctx) => {
   if (old) fs.rm(path.join(BRAND_DIR, old), () => {});
   return { ok: true };
 }, { raw: true });
-route('DELETE', '/api/branding/:kind', (ctx) => { requireAdmin(ctx.user); const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound(); const old = brandFile(k); q.run(`DELETE FROM settings WHERE key=?`, k + '_file'); if (old) fs.rm(path.join(BRAND_DIR, old), () => {}); return { ok: true }; });
+route('DELETE', '/api/branding/:kind', (ctx) => { requireAdmin(ctx.user); const k = ctx.params.kind; if (k !== 'logo') notFound(); const old = brandFile(k); q.run(`DELETE FROM settings WHERE key=?`, k + '_file'); if (old) fs.rm(path.join(BRAND_DIR, old), () => {}); return { ok: true }; });
 
 // ---------------------------------------------------------------- auth & profile
 // True when the users row read before a password check is still active and still carries the same password hash.
@@ -1228,9 +1230,9 @@ route('PATCH', '/api/users/:id', async (ctx) => {
   return { ok: true };
 });
 route('POST', '/api/templates', (ctx) => {
-  if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can define submission tasks.');
+  if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can define checklist items.');
   const did = int(ctx.body.department_id); if (!dept(did)) bad('Choose a department.');
-  const name = str(ctx.body.name, 120); if (!name) bad('Task name is required.');
+  const name = str(ctx.body.name, 120); if (!name) bad('Name the checklist item.');
   const sort = (q.get(`SELECT COALESCE(MAX(sort),-1) m FROM task_templates WHERE department_id=?`, did).m) + 1;
   const r = q.run(`INSERT INTO task_templates (department_id,name,sort) VALUES (?,?,?)`, did, name, sort);
   log(ctx.user, 'task_defined', { entity_type: 'template', entity_id: r.lastInsertRowid, department_id: did, detail: name });
@@ -1238,19 +1240,44 @@ route('POST', '/api/templates', (ctx) => {
 });
 route('DELETE', '/api/templates/:id', (ctx) => {
   if (!isOversight(ctx.user)) forbid();
-  const t = q.get(`SELECT * FROM task_templates WHERE id=?`, int(ctx.params.id)) || notFound('Task not found.');
+  const t = q.get(`SELECT * FROM task_templates WHERE id=?`, int(ctx.params.id)) || notFound('Checklist item not found.');
   q.run(`DELETE FROM task_templates WHERE id=?`, t.id);
   log(ctx.user, 'task_removed', { entity_type: 'template', entity_id: t.id, department_id: t.department_id, detail: t.name });
   return { ok: true };
 });
+// The checked new values of one department from a request body (name, colour, tools, active). Throws a 400 for a bad entry.
+// Shared by the one-department route and the whole-page batch, so both follow exactly the same rules.
+function deptChanges(d, b) {
+  let mods = d.modules;
+  if (Array.isArray(b.modules)) { const m = b.modules.filter((x) => ALL_MODULES.includes(x)); if (!m.length) bad('Give the department at least one tool.'); mods = ALL_MODULES.filter((x) => m.includes(x)).join(','); }
+  return { name: str(b.name ?? d.name, 80) || d.name, color: /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : d.color, modules: mods, active: b.active === undefined ? d.active : (b.active ? 1 : 0) };
+}
+function saveDept(user, d, c) {
+  q.run(`UPDATE departments SET name=?, color=?, modules=?, active=? WHERE id=?`, c.name, c.color, c.modules, c.active, d.id);
+  log(user, 'department_updated', { entity_type: 'department', entity_id: d.id, department_id: d.id, detail: d.name });
+}
 route('PATCH', '/api/departments/:id', (ctx) => {
   requireAdmin(ctx.user); const d = dept(int(ctx.params.id)) || notFound('Department not found.');
-  let mods = d.modules;
-  if (Array.isArray(ctx.body.modules)) { const m = ctx.body.modules.filter((x) => ALL_MODULES.includes(x)); if (!m.length) bad('Give the department at least one tool.'); mods = ALL_MODULES.filter((x) => m.includes(x)).join(','); }
-  q.run(`UPDATE departments SET name=?, color=?, modules=?, active=? WHERE id=?`, str(ctx.body.name ?? d.name, 80) || d.name,
-    /^#[0-9a-fA-F]{6}$/.test(ctx.body.color || '') ? ctx.body.color : d.color, mods, ctx.body.active === undefined ? d.active : (ctx.body.active ? 1 : 0), d.id);
-  log(ctx.user, 'department_updated', { entity_type: 'department', entity_id: d.id, department_id: d.id, detail: d.name });
+  saveDept(ctx.user, d, deptChanges(d, ctx.body));
   return { ok: true };
+});
+// Setup → Departments & tools saves the whole page at once (spec 17.16): every entry is checked first, then all are written in one
+// transaction, so either every department is saved or none is. The reply names the first department with a problem.
+route('PATCH', '/api/departments', (ctx) => {
+  requireAdmin(ctx.user);
+  const list = ctx.body.departments;
+  if (!Array.isArray(list) || !list.length) bad('Send the departments to save.');
+  const seen = new Set();
+  const checked = list.map((b) => {
+    if (!b || typeof b !== 'object' || int(b.id) == null) bad('Each department needs its id.');
+    const id = int(b.id);
+    const fail = (msg) => { throw new HttpError(400, msg, { department_id: id }); };
+    if (seen.has(id)) fail(`Department ${id} is in the list twice.`); seen.add(id);
+    const d = dept(id); if (!d) fail(`Department ${id}: Department not found.`);
+    try { return [d, deptChanges(d, b)]; } catch (e) { if (e instanceof HttpError) fail(`${d.name}: ${e.message}`); throw e; }
+  });
+  tx(() => { for (const [d, c] of checked) saveDept(ctx.user, d, c); });
+  return { ok: true, saved: checked.length };
 });
 route('DELETE', '/api/departments/:id', (ctx) => {
   requireAdmin(ctx.user); const d = dept(int(ctx.params.id)) || notFound('Department not found.');
@@ -2142,7 +2169,7 @@ const server = http.createServer(async (req, res) => {
     if (out !== null) send(res, 200, out);
   } catch (e) {
     if (res.headersSent) { if (!(e instanceof HttpError)) console.error(e); return res.destroy(); }
-    if (e instanceof HttpError) return send(res, e.status, { error: e.message });
+    if (e instanceof HttpError) return send(res, e.status, { ...e.extra, error: e.message });
     console.error(e);
     send(res, 500, { error: 'Something went wrong on the server.' });
   }

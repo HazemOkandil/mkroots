@@ -168,7 +168,7 @@ test('drawer: A14 escalate list, U4 wording, U5 stepper, U7 tabs, U11 signature 
     assert.deepEqual(tabs.outside, [], 'no tab is pushed past the right edge');
     assert.equal(tabs.overflow, false, 'the strip does not scroll sideways at 1440');
     await adm.eval(`location.hash = '#/setup/tasks'`);
-    await adm.waitFor(`/standard submissions/i.test(document.body.innerText)`);
+    await adm.waitFor(`!!document.querySelector('.shell .tabs .tab.active[href="#/setup/tasks"]') && /checklist items are what each department/i.test(document.body.innerText)`); // Task 29 reworded the help line
     const body = await adm.eval('document.body.innerText');
     assert.ok(body.includes('Mood Board') && !body.includes('Moat Board'), 'U13 wording');
     assert.deepEqual(d.errors(), []);

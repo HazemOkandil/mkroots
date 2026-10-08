@@ -1,12 +1,12 @@
 /* DentFlow Setup (people, checklist items, departments and tools, email, backup, access, branding) and My account. */
-import { S, VIEWS, ACT, FORM, api, modal, confirmModal, closeModal, toast, reload, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
+import { S, VIEWS, ACT, FORM, api, modal, confirmModal, toast, reload, renderView, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
 import { esc, ago, ROLE, icon } from './format.js';
 import { deptOptions } from './dept.js';
 import { dropzone } from './upload.js';
 
 async function viewSetup(section) {
   const admin = S.me.role === 'admin';
-  const tabs = [...(admin ? [['people', 'People']] : []), ['tasks', 'Submission tasks'], ...(admin ? [['departments', 'Departments & tools'], ['email', 'Email'], ['backup', 'Backup'], ['access', 'Access'], ['branding', 'Branding']] : [])];
+  const tabs = [...(admin ? [['people', 'People']] : []), ['tasks', 'Checklist items'], ...(admin ? [['departments', 'Departments & tools'], ['email', 'Email'], ['backup', 'Backup'], ['access', 'Access'], ['branding', 'Branding']] : [])];
   let body = '';
   const st = admin && ['departments', 'email', 'backup', 'access'].includes(section) ? await api.get('/api/settings') : null;
   if (section === 'people' && admin) {
@@ -15,17 +15,19 @@ async function viewSetup(section) {
       <div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Department</th><th></th></tr></thead><tbody>
       ${users.map((x) => `<tr class="${x.active ? '' : 'inactive'}"><td><bdi>${esc(x.name)}</bdi>${x.active ? '' : ' <span class="tiny">(deactivated)</span>'}</td><td>${esc(x.email)}</td><td>${ROLE[x.role]}</td><td>${x.department_id ? `<bdi>${esc(deptOf(x.department_id).name)}</bdi>` : '—'}</td><td class="right"><button class="btn sm quiet" data-act="email-login" data-id="${x.id}" data-name="${esc(x.name)}" data-email="${esc(x.email)}">Email login</button> <button class="btn sm" data-act="edit-user" data-id="${x.id}" data-user='${esc(JSON.stringify(x))}'>Edit</button></td></tr>`).join('')}</tbody></table></div>`;
   } else if (section === 'tasks') {
-    body = `<p class="muted small mb-16">These are the standard submissions each department must complete on every project — for example Design: 2D Layout, 3D Model, Mood Board, MEP Submission. Ask each department what their steps are and add them here.</p>
+    body = `<p class="muted small mb-16">Checklist items are what each department must submit and have verified on every project — for example Design: 2D Layout, 3D Model, Mood Board, MEP Submission. Ask each department what their steps are and add them here. They become the checklist inside every project of that department.</p>
       <div class="grid">${S.allDepts.map((dp) => `<div class="panel"><div class="panel-head"><div class="row"><i class="dot" style="background:${esc(dp.color)}"></i><h3 dir="auto">${esc(dp.name)}</h3></div></div>
-        <div class="list">${S.templates.filter((t) => t.department_id === dp.id).map((t) => `<div class="item row"><span class="grow" dir="auto">${esc(t.name)}</span><button class="btn sm quiet danger" data-act="del-template" data-id="${t.id}" aria-label="Remove">${icon('x')}</button></div>`).join('') || '<div class="empty small">No standard tasks yet.</div>'}</div>
-        <form class="row panel-foot" data-form="add-template"><input type="hidden" name="department_id" value="${dp.id}"><input class="input grow" name="name" placeholder="New task, e.g. Site survey" required><button class="btn sm" type="submit">Add</button></form></div>`).join('')}</div>`;
+        <div class="list">${S.templates.filter((t) => t.department_id === dp.id).map((t) => `<div class="item row"><span class="grow" dir="auto">${esc(t.name)}</span><button class="btn sm quiet danger" data-act="del-template" data-id="${t.id}" aria-label="Remove ${esc(t.name)}">${icon('x')}</button></div>`).join('') || '<div class="empty small">No checklist items yet.</div>'}</div>
+        <form class="row panel-foot" data-form="add-template"><input type="hidden" name="department_id" value="${dp.id}"><input class="input grow" name="name" placeholder="New checklist item, e.g. Site survey" aria-label="New checklist item for ${esc(dp.name)}" required><button class="btn sm" type="submit">Add</button></form></div>`).join('')}</div>`;
   } else if (section === 'departments' && admin) {
-    body = `<p class="muted small mb-16">Each department only sees the tools switched on here. Change them any time — people see the change on their next click.</p>
-      <div class="stack">${S.allDepts.map((dp) => `<form class="panel" data-form="edit-department"><input type="hidden" name="id" value="${dp.id}">
-        <div class="panel-head"><div class="row grow"><input type="color" name="color" value="${esc(dp.color)}" class="swatch" aria-label="Colour"><input class="input narrow" name="name" value="${esc(dp.name)}" required aria-label="Department name" dir="auto"></div>
-        <div class="row"><button class="btn sm quiet danger" type="button" data-act="del-department" data-id="${dp.id}" data-name="${esc(dp.name)}">Remove</button><button class="btn sm" type="submit">Save</button></div></div>
-        <div class="panel-body mods">${Object.entries(MODULE_INFO).map(([k, [l, h]]) => `<label class="mod"><input type="checkbox" name="mod_${k}" ${dp.modules.includes(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div></form>`).join('')}</div>
-      <form class="row mt-16" data-form="add-department"><input class="input narrow" name="name" placeholder="New department name" required aria-label="New department name"><button class="btn primary" type="submit">Add department</button></form>
+    // one form and one Save for the whole page (spec 7.6, 17.16): every department is saved together or not at all
+    body = `<p class="muted small mb-16">Each department only sees the tools switched on here. Change any of them, then press Save once — every department is saved together. People see the change on their next click.</p>
+      <form data-form="save-departments"><div class="stack">${S.allDepts.map((dp) => `<section class="panel dept-row" data-dept-id="${dp.id}">
+        <div class="panel-head"><div class="row grow"><input type="color" name="color" value="${esc(dp.color)}" class="swatch" aria-label="Colour of ${esc(dp.name)}"><input class="input narrow" name="name" value="${esc(dp.name)}" required aria-label="Department name" dir="auto"></div>
+        <div class="row"><button class="btn sm quiet danger" type="button" data-act="del-department" data-id="${dp.id}" data-name="${esc(dp.name)}">Remove</button></div></div>
+        <div class="panel-body mods">${Object.entries(MODULE_INFO).map(([k, [l, h]]) => `<label class="mod"><input type="checkbox" data-mod="${k}" ${dp.modules.includes(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div></section>`).join('')}</div>
+        <div class="form-error"></div><div class="form-actions"><button class="btn primary" type="submit">Save</button></div></form>
+      <form class="row mt-16" data-form="add-department"><input class="input narrow" name="name" placeholder="New department name" required aria-label="New department name"><button class="btn" type="submit">Add department</button></form>
       ${st.hidden_departments.length ? `<div class="panel mt-24"><div class="panel-head"><h3>Removed departments</h3><span class="muted small">Hidden because they still hold people or history</span></div><div class="list">${st.hidden_departments.map((h) => `<div class="item row"><span class="grow" dir="auto">${esc(h.name)}</span><button class="btn sm" data-act="restore-department" data-id="${h.id}">Restore</button></div>`).join('')}</div></div>` : ''}`;
   } else if (section === 'email' && admin) {
     const types = st.email_types.split(',');
@@ -77,7 +79,7 @@ async function viewSetup(section) {
         ${dropzone('Drop your logo here or click to choose', true)}<div class="form-error"></div><div class="form-actions"><button class="btn" type="submit">Upload logo</button></div></form></div></div>`;
     // (1.2: the sign-in page is the MK artwork, so the sign-in photo option is gone; a photo uploaded in 1.1 stays on disk, unused)
   }
-  return { eyebrow: 'Administration', title: 'Setup', sub: 'People, departments and their tools, email, backups and branding.', html: `<div class="tabs">${tabs.map(([k, l]) => `<a class="tab ${section === k ? 'active' : ''}" href="#/setup/${k}">${l}</a>`).join('')}</div>${body}` };
+  return { eyebrow: 'Administration', title: 'Setup', sub: 'People, departments and their tools, email, backups and branding.', leaveWarn: section === 'departments' && admin ? 'Departments & tools' : '', html: `<div class="tabs">${tabs.map(([k, l]) => `<a class="tab ${section === k ? 'active' : ''}" href="#/setup/${k}">${l}</a>`).join('')}</div>${body}` };
 }
 function userForm(u) {
   const isNew = !u; u = u || { role: 'member', department_id: S.allDepts[0]?.id, active: 1 }; const self = !isNew && u.id === S.me.id;
@@ -97,14 +99,38 @@ function userForm(u) {
 
 VIEWS.setup = (a) => viewSetup(a || (isAdmin() ? 'people' : 'tasks'));
 
+// My account: the new password is asked for twice (spec 7.6); a mismatch is caught here and nothing is sent.
+const PW_FIELDS = `<label class="field"><span>Current password</span><input class="input" name="current" type="password" autocomplete="current-password" required></label>
+  <label class="field"><span>New password (8+ characters)</span><input class="input" name="next" type="password" minlength="8" autocomplete="new-password" required></label>
+  <label class="field"><span>New password again</span><input class="input" name="next2" type="password" minlength="8" autocomplete="new-password" required></label>`;
+
+// Copies a temporary password (spec 17.16 "Copy button"): the Clipboard API where the page is a secure context; otherwise the selected
+// read-only field and execCommand('copy') (an office PC opening DentFlow over plain http); otherwise the text is left selected for the person
+// to copy, with a hint next to the field. Returns the way that worked. The password is never logged, put in an address or shown in a toast.
+export async function copyText(text, field) {
+  if (window.isSecureContext && navigator.clipboard && navigator.clipboard.writeText) {
+    try { await navigator.clipboard.writeText(text); return 'clipboard'; } catch { /* refused (no permission or no focus): try the next way */ }
+  }
+  const select = () => { if (field) { field.focus(); field.select(); field.setSelectionRange(0, field.value.length); } };
+  select();
+  try { if (field && document.execCommand('copy')) return 'execCommand'; } catch { /* not supported */ }
+  select();
+  const hint = field && field.closest('.copy-box')?.querySelector('.copy-hint');
+  if (hint) hint.textContent = 'Select and copy the password';
+  return 'manual';
+}
+// The read-only temporary password with its Copy button. It stays until the dialog is closed.
+const copyBox = (pw) => `<div class="field copy-box"><span id="temp-pw-label">Temporary password</span><div class="copy-row"><input class="input" readonly value="${esc(pw)}" data-copy-field aria-labelledby="temp-pw-label" autocomplete="off" spellcheck="false" data-lpignore="true"><button class="btn" type="button" data-act="copy-pw">Copy</button></div><p class="hint copy-hint" aria-live="polite"></p></div>`;
+const tempPwModal = (title, lead, pw) => `<h2>${title}</h2><p class="lead">${lead}</p>${copyBox(pw)}<div class="form-actions"><button class="btn primary" type="button" data-act="modal-close">Done</button></div>`;
+
 Object.assign(ACT, {
-  'change-password': () => modal(`<h2>Change password</h2><form data-form="change-password"><label class="field"><span>Current password</span><input class="input" name="current" type="password" required></label><label class="field"><span>New password (8+ characters)</span><input class="input" name="next" type="password" minlength="8" required></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save password</button></div></form>`),
+  'change-password': () => modal(`<h2>Change password</h2><form data-form="change-password">${PW_FIELDS}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save password</button></div></form>`),
   'logo-remove': () => confirmModal('Remove the logo?', 'The MK monogram will be shown instead until you upload another.', 'Remove', async () => { await api.del('/api/branding/logo'); await loadBranding(); toast('Logo removed'); reload(); }, true),
   'new-user': () => modal(userForm(null)),
   'my-account': () => modal(`<h2>My account</h2><p class="lead">${esc(S.me.name)} · ${esc(S.me.email)}</p>
     <form data-form="my-prefs" class="mb-16"><label class="check"><input type="checkbox" name="email_notify" ${S.me.email_notify ? 'checked' : ''}> Email me my notifications</label></form>
     <form data-form="my-phone" class="mb-16"><label class="field"><span>Phone (shown to your team)</span><input class="input" name="phone" type="tel" maxlength="40" value="${esc(S.me.phone || '')}" placeholder="+20 …" autocomplete="tel"></label><div class="form-error"></div><div class="form-actions"><button class="btn sm" type="submit">Save phone</button></div></form>
-    <form data-form="change-password"><h3 class="mb-12">Change password</h3><label class="field"><span>Current password</span><input class="input" name="current" type="password" required></label><label class="field"><span>New password (8+ characters)</span><input class="input" name="next" type="password" minlength="8" required></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button><button class="btn primary" type="submit">Save password</button></div></form>`),
+    <form data-form="change-password"><h3 class="mb-12">Change password</h3>${PW_FIELDS}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button><button class="btn primary" type="submit">Save password</button></div></form>`),
   'del-department': (el) => confirmModal(`Remove ${esc(el.dataset.name)}?`, 'If it has no people or history it is deleted. Otherwise it is hidden from everyone and its history is kept — you can restore it later.', 'Remove', async () => { const r = await api.del(`/api/departments/${el.dataset.id}`); await refreshMe(); toast(r.hidden ? 'Department hidden' : 'Department removed'); reload(); }, true),
   'restore-department': async (el) => { try { await api.patch(`/api/departments/${el.dataset.id}`, { active: 1 }); await refreshMe(); toast('Department restored'); reload(); } catch (e) { toast(e.message, 'err'); } },
   'test-email': async (el) => { el.disabled = true; try { const r = await api.post('/api/settings/test-email', {}); toast('Test email sent to ' + r.to); } catch (e) { toast(e.message, 'err'); } finally { el.disabled = false; } }, // no reload: it would wipe SMTP fields typed but not saved yet
@@ -112,13 +138,19 @@ Object.assign(ACT, {
   'email-login': (el) => confirmModal(S.test ? `Make a new password for ${esc(el.dataset.name)}?` : `Email a new password to ${esc(el.dataset.name)}?`,
     S.test ? 'This is a test copy, so no email is sent. A new temporary password is made and shown on screen. Their old password stops working and they will choose a new one at sign-in.' : `A new temporary password is generated and sent to ${esc(el.dataset.email)}. Their old password stops working and they will choose a new one at sign-in.`,
     S.test ? 'Make password' : 'Send', async () => { const r = await api.post(`/api/users/${el.dataset.id}/send-login`, {});
-      if (r.emailed === false && r.password) setTimeout(() => modal(`<h2>New password for ${esc(el.dataset.name)}</h2><p class="lead">No email was sent because this is a test copy. Give them this temporary password yourself:</p><p class="lead"><strong>${esc(r.password)}</strong></p><div class="form-actions"><button class="btn primary" data-act="modal-close">Done</button></div>`), 0); // opens after confirmModal has closed itself
+      if (r.emailed === false && r.password) setTimeout(() => modal(tempPwModal(`New password for ${esc(el.dataset.name)}`, 'No email was sent because this is a test copy. Give them this temporary password yourself. It stays here until you close this window.', r.password)), 0); // opens after confirmModal has closed itself
       else toast('Sent to ' + r.sent_to); }), // a button, so it belongs in ACT (it sat in FORM and never ran)
   'edit-user': (el) => modal(userForm(JSON.parse(el.dataset.user))),
-  'del-template': (el) => confirmModal('Remove this task?', 'Existing submissions keep their record; the task no longer appears on new checklists.', 'Remove', async () => { await api.del(`/api/templates/${el.dataset.id}`); await refreshMe(); toast('Task removed'); reload(); }, true),
+  'del-template': (el) => confirmModal('Remove this checklist item?', 'Existing submissions keep their record; the item no longer appears on new checklists.', 'Remove', async () => { await api.del(`/api/templates/${el.dataset.id}`); await refreshMe(); toast('Checklist item removed'); reload(); }, true),
+  'copy-pw': async (el) => {
+    const box = el.closest('.copy-box'), field = box.querySelector('[data-copy-field]');
+    const how = await copyText(field.value, field);
+    el.dataset.result = how;
+    if (how !== 'manual') { box.querySelector('.copy-hint').textContent = ''; toast('Password copied'); }
+  },
 });
 Object.assign(FORM, {
-  'change-password': async (f, d) => { await api.post('/api/me/password', d); after('Password changed', () => {}); },
+  'change-password': async (f, d) => { if (d.next !== d.next2) throw new Error('The two passwords are not the same.'); await api.post('/api/me/password', { current: d.current, next: d.next }); after('Password changed', () => {}); },
   'my-phone': async (f, d) => { const v = String(d.phone || '').trim().slice(0, 40); await api.patch('/api/me', { phone: v }); S.me.phone = v; toast(v ? 'Phone saved' : 'Phone removed'); },
   'my-prefs': async (f) => { const v = f.querySelector('[name=email_notify]').checked; await api.patch('/api/me', { email_notify: v ? 1 : 0 }); S.me.email_notify = v ? 1 : 0; toast(v ? 'Emails on' : 'Emails off'); },
   'settings-email': async (f, d) => { d.smtp_strict = f.querySelector('[name=smtp_strict]').checked ? '0' : '1'; if (!d.smtp_pass) delete d.smtp_pass; await api.patch('/api/settings', d); toast('Saved'); reload(); },
@@ -127,15 +159,27 @@ Object.assign(FORM, {
   'settings-access': async (f) => { await api.patch('/api/settings', { ceo_overview: f.querySelector('[name=ceo_overview]').checked ? '1' : '0' }); toast('Saved'); },
   branding: async (f, d) => { await api.patch('/api/branding', d); await loadBranding(); toast('Saved'); reload(); },
   'branding-logo': async (f) => { const file = f.querySelector('input[type=file]').files[0]; if (!file) throw new Error('Choose an image first.'); await api.upload(file, null, '/api/branding/logo'); await loadBranding(); toast('Logo updated'); reload(); },
+  // The new person's temporary password stays on screen, read-only with a Copy button, until the dialog is closed (spec 7.6); the People list
+  // behind it is redrawn at once. The password never goes into a toast.
   'add-user': async (f, d) => { d.password = d.temp_pw || ''; delete d.temp_pw; d.send_email = f.querySelector('[name=send_email]').checked ? 1 : 0; const r = await api.post('/api/users', d);
-    closeModal(); await refreshMe();
-    if (d.send_email && r.emailed) toast(`Person added — login emailed to ${d.email}`);
-    else if (d.send_email && r.emailError) toast(`Person added, but the email failed: ${r.emailError}`, 'err');
-    else toast(`Person added — temporary password: ${r.password}`);
-    reload(); },
+    const sent = d.send_email && r.emailed ? `Their sign-in was emailed to ${esc(d.email)}. ` : '';
+    modal(tempPwModal(`${esc(d.name)} was added`, `${sent}They sign in with ${esc(d.email)} and this temporary password, then choose their own. It stays here until you close this window.`, r.password));
+    if (d.send_email && r.emailError) toast(`Person added, but the email failed: ${r.emailError}`, 'err');
+    await refreshMe(); if (S.baseParts) renderView(S.baseParts); },
   'edit-user': async (f, d) => { d.password = d.temp_pw || ''; delete d.temp_pw; d.active = f.querySelector('[name=active]').checked ? 1 : 0; d.email_notify = f.querySelector('[name=email_notify]').checked ? 1 : 0; await api.patch(`/api/users/${d.id}`, d); await refreshMe(); after('Saved'); },
-  'add-template': async (f, d) => { await api.post('/api/templates', d); await refreshMe(); toast('Task added'); reload(); },
-  'edit-department': async (f, d) => { d.modules = Object.keys(MODULE_INFO).filter((k) => f.querySelector(`[name=mod_${k}]`).checked); await api.patch(`/api/departments/${d.id}`, d); await refreshMe(); toast('Department saved'); reload(); },
+  'add-template': async (f, d) => { await api.post('/api/templates', d); await refreshMe(); toast('Checklist item added'); reload(); },
+  // Departments & tools: the departments that changed go in one PATCH; the server saves all of them or none and names the one with a problem
+  'save-departments': async (f) => {
+    f.querySelectorAll('.dept-row.has-error').forEach((r) => r.classList.remove('has-error'));
+    const changed = [...f.querySelectorAll('.dept-row')].map((row) => {
+      const id = Number(row.dataset.deptId), was = S.allDepts.find((x) => x.id === id) || {};
+      const e = { id, name: row.querySelector('[name=name]').value.trim(), color: row.querySelector('[name=color]').value, modules: [...row.querySelectorAll('[data-mod]')].filter((c) => c.checked).map((c) => c.dataset.mod) };
+      return e.name !== was.name || e.color.toLowerCase() !== String(was.color || '').toLowerCase() || e.modules.join(',') !== Object.keys(MODULE_INFO).filter((k) => (was.modules || []).includes(k)).join(',') ? e : null;
+    }).filter(Boolean);
+    if (!changed.length) { toast('Nothing to save'); return; }
+    try { await api.patch('/api/departments', { departments: changed }); }
+    catch (e) { const row = e.data && e.data.department_id && f.querySelector(`.dept-row[data-dept-id="${Number(e.data.department_id)}"]`); if (row) row.classList.add('has-error'); throw e; } // the message (with the department's name) shows next to Save
+    S.dirty = false; await refreshMe(); toast('Departments saved'); reload(); },
   'add-department': async (f, d) => { await api.post('/api/departments', d); await refreshMe(); toast('Department added'); reload(); },
 });
 document.addEventListener('change', (ev) => {
