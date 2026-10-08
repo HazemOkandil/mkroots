@@ -81,7 +81,7 @@ export async function shotsTabView(dep) {
   regMedia(shots.flatMap((s) => s.media || []));
   // the photos already sent for a shot: a small thumbnail each (it opens the larger picture); a file with no preview, such as a video, is only counted
   const sent = (s) => { const ms = s.media || []; if (!ms.length) return '';
-    const th = ms.filter((m) => m.has_thumb).map((m) => `<button type="button" class="thumb-btn" data-act="media-open" data-id="${m.id}" aria-label="Open the ${m.kind} sent for ${esc(s.title)}"><img class="thumb" src="/api/mkt/media/${m.id}/thumb" loading="lazy" alt="${m.kind === 'video' ? 'Video' : 'Photo'} sent:${esc(s.title)}"></button>`).join('');
+    const th = ms.filter((m) => m.has_thumb).map((m) => `<button type="button" class="thumb-btn" data-act="media-open" data-id="${m.id}" aria-label="Open the ${m.kind} sent for ${esc(s.title)}"><img class="thumb" src="/api/mkt/media/${m.id}/thumb" loading="lazy" alt="${m.kind === 'video' ? 'Video' : 'Photo'} sent: ${esc(s.title)}"></button>`).join('');
     const bare = ms.filter((m) => !m.has_thumb).length;
     return `<div class="thumbs mt-8">${th}${bare ? `<span class="muted small">${bare} file${bare > 1 ? 's' : ''} sent</span>` : ''}</div>`; };
   const row = (s) => `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="stage-chip ${s.stage}">${s.stage}</span><span class="ttl" dir="auto">${esc(s.title)}</span><span class="status ${SHOT_ST[s.status][1]}">${SHOT_ST[s.status][0]}</span></div>

@@ -198,8 +198,18 @@ Object.assign(ACT, {
   // The Levels Save bar (17.15). Only Save sends a PATCH (one PATCH, so one set of notifications); runAct ignores a second click while it is in flight.
   'level-save': async () => {
     const input = saveBarInput(); if (!input) { hideSaveBar(); return; }
-    await api.patch(`/api/levels/${input.dataset.level}`, { progress: Number(input.value) }); // a refusal throws: runAct shows it and the bar stays for another try
-    hideSaveBar(); S.dirty = false; toast('Progress saved'); reload();
+    const id = input.dataset.level;
+    if (pending) pending.saving = true; // while the PATCH is in flight, leaving the tab is not "dropping" the change: no "Not saved" toast
+    try { await api.patch(`/api/levels/${id}`, { progress: Number(input.value) }); } // a refusal throws: runAct shows it and the bar stays for another try
+    catch (e) { if (pending) pending.saving = false; throw e; }
+    hideSaveBar(); S.dirty = false; toast('Progress saved');
+    reload(); // the drawer is redrawn a moment later: the cursor then goes back to the same slider, so a keyboard user is not dropped on the page
+    for (let i = 0; i < 40; i++) {
+      await new Promise((r) => setTimeout(r, 50));
+      const fresh = $(`input[data-level="${id}"]`); if (!fresh || fresh === input) continue; // not redrawn yet (or the tab was left)
+      const a = document.activeElement; if (!a || a === document.body) fresh.focus(); // only when nothing else has the cursor
+      break;
+    }
   },
   'level-undo': () => { const input = saveBarInput(); if (input) restoreLevel(input); hideSaveBar(); S.dirty = false; input?.focus(); }, // the Undo button disappears: the cursor goes back to the slider
 });
@@ -243,7 +253,7 @@ const notSaved = (p) => { if (S.me) toast(`Not saved: ${p.name} is back to ${p.s
 function dropPending() {
   const p = pending; if (!p) return;
   if (p.input.isConnected) restoreLevel(p.input);
-  hideSaveBar(); S.dirty = false; notSaved(p);
+  hideSaveBar(); S.dirty = false; if (!p.saving) notSaved(p);
 }
 export function showSaveBar(input, saved) {
   let bar = $('#level-save');

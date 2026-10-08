@@ -361,6 +361,33 @@ test('keyboard: an arrow key asks "Save N%?", Tab reaches Undo and Save inside t
     await page.settle();
     assert.equal(levelPatches(page).length, 1, 'Enter on Save sends exactly one PATCH');
     assert.equal((await admin.req('GET', `/api/projects/${nile}`)).json.levels.find((l) => l.name === MEP).progress, 65);
+    // N1: the drawer is redrawn after the save, and the cursor is back on the same slider (not dropped on the page)
+    await page.waitFor(`document.activeElement && document.activeElement.matches('input[data-level="${info.id}"]') && document.activeElement.dataset.saved === '65'`, 5000);
+    assert.deepEqual(clean(page), []);
+  } finally { await d.stop(); }
+});
+
+test('leaving the tab while Save is in flight shows no "Not saved" toast; the save still lands', async () => {
+  const d = await startDemo();
+  try {
+    const admin = await as(d, 'admin');
+    const nile = await projectId(admin, NILE);
+    const page = await openApp(d, 'smem');
+    await openDrawer(page, nile, 'levels');
+    const info = await sliderInfo(page);
+    await dragSlider(page, info, 60, 75);
+    await page.waitFor(`!!document.querySelector('#level-save')`);
+    const want = await page.eval(`Number(document.querySelector('input[data-level="${info.id}"]').value)`);
+    await page.eval(`window.__seen = []; new MutationObserver((rs) => rs.forEach((r) => r.addedNodes.forEach((n) => window.__seen.push((n.textContent || '').trim())))).observe(document.querySelector('#toast-root'), { childList: true });`);
+    await slowFetch(page, '/\\/api\\/levels\\//', 800); // the PATCH answers 800 ms late
+    await page.eval(`document.querySelector('#level-save [data-act=level-save]').click()`);
+    await page.waitFor(`window.__calls.length === 1`);
+    await page.eval(`location.hash = '#/project/${nile}/papers'`); // leave the Levels tab while the PATCH is in flight
+    await page.waitFor(`window.__seen.some((t) => t === 'Progress saved')`, 8000);
+    await sleep(400);
+    assert.deepEqual(await page.eval('window.__seen'), ['Progress saved'], 'no "Not saved" toast');
+    assert.equal(levelPatches(page).length, 1);
+    assert.equal((await admin.req('GET', `/api/projects/${nile}`)).json.levels.find((l) => l.name === MEP).progress, want, 'the save landed');
     assert.deepEqual(clean(page), []);
   } finally { await d.stop(); }
 });
