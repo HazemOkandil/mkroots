@@ -38,11 +38,17 @@ test('a phone typed without spaces matches a phone stored with them, and the oth
   assert.ok(ids(await search(rec, '100 000')).includes(plain), 'spaced query finds the unspaced number');
   assert.ok(ids(await search(rec, '555 1212')).includes(dashed), 'dashes in the stored number are ignored too');
   assert.ok(!ids(await search(rec, '100 000')).includes(dashed), 'unrelated digits do not match');
-  // the digit rule is for phone-like queries of 3+ digits only: two digits with a space stay a plain substring search
+  // the digit rule is for phone-like queries of 6+ digits only; shorter runs stay a plain substring search
   const spaced = await add(rec, { subject: 'Spaced digits', phone: '4 7 8' });
   assert.ok(!ids(await search(rec, '47')).includes(spaced), 'a short digit run is not squeezed against the phone');
-  assert.ok(ids(await search(rec, '4 7 8')).includes(spaced));
-  assert.ok(ids(await search(rec, '478')).includes(spaced), 'three or more digits are');
+  assert.ok(!ids(await search(rec, '478')).includes(spaced), 'three digits are not squeezed either');
+  assert.ok(ids(await search(rec, '4 7 8')).includes(spaced), 'the text as stored still matches');
+  const date = await add(rec, { subject: 'Date-like phone', phone: '2026 10 07' });
+  assert.ok(!ids(await search(rec, '(100)')).includes(date), '(100) does not match digits joined across the groups of 2026 10 07');
+  assert.ok(!ids(await search(rec, '0 1 0')).includes(date), 'nor 0 1 0');
+  assert.ok(ids(await search(rec, '2026 10')).includes(date), 'plain text still matches');
+  assert.ok(!ids(await search(rec, '(202) 61')).includes(date), 'five digits are not squeezed');
+  assert.ok(ids(await search(rec, '202610 07')).includes(date), 'six or more digits are');
 });
 
 test('% and _ and \\ are searched literally', async () => {
@@ -71,6 +77,16 @@ test('full history is searched, not only the newest 300', async () => {
   const w = await rec.req('GET', `/api/logs?department=${REC}&q=Filler`);
   assert.equal(w.json.logs.length, 300, 'at most 300');
   assert.ok(w.json.logs.every((l) => typeof l.created_by_name === 'string'));
+});
+
+test('the kind is checked against the real list, not object keys', async () => {
+  const id = await add(rec, { subject: 'Kind check' });
+  for (const k of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) assert.equal((await rec.req('PATCH', `/api/logs/${id}`, { kind: k })).status, 400, k);
+  const made = await add(rec, { subject: 'Proto kind', kind: '__proto__' });
+  const row = (await search(rec, 'Proto kind')).json.logs.find((l) => l.id === made);
+  assert.equal(row.kind, 'other', 'an unknown kind on a new entry falls back to other');
+  const row2 = (await search(rec, 'Kind check')).json.logs.find((l) => l.id === id);
+  assert.equal(row2.kind, 'call_in', 'a refused edit changed nothing');
 });
 
 test('who can search', async () => {
@@ -124,4 +140,20 @@ test('edit validation: fields go through str(); subject and kind are checked', a
 test('the workspace log list carries the edited mark too', async () => {
   const ws = (await rec.req('GET', `/api/departments/${REC}/workspace`)).json;
   assert.ok(ws.logs.every((l) => 'edited_at' in l && 'edited_by_name' in l));
+});
+
+test('editing and deleting need the Calls & visits tool to be on for the department (oversight excepted)', async () => {
+  const id = await add(rec, { subject: 'Tool switch' });
+  const mods = (await rec.req('GET', `/api/departments/${REC}/workspace`)).json.department.modules;
+  assert.ok(mods.includes('log'));
+  const set = (m) => admin.req('PATCH', `/api/departments/${REC}`, { modules: m });
+  assert.equal((await set(mods.filter((m) => m !== 'log'))).status, 200);
+  try {
+    assert.equal((await rec.req('PATCH', `/api/logs/${id}`, { subject: 'Nope' })).status, 403, 'author');
+    assert.equal((await recLead.req('PATCH', `/api/logs/${id}`, { subject: 'Nope' })).status, 403, 'lead');
+    assert.equal((await rec.req('DELETE', `/api/logs/${id}`)).status, 403, 'author delete');
+    assert.equal((await admin.req('PATCH', `/api/logs/${id}`, { subject: 'Admin still can' })).status, 200, 'oversight');
+  } finally { assert.equal((await set(mods)).status, 200); }
+  assert.equal((await rec.req('PATCH', `/api/logs/${id}`, { subject: 'Back on' })).status, 200);
+  assert.equal((await rec.req('DELETE', `/api/logs/${id}`)).status, 200);
 });

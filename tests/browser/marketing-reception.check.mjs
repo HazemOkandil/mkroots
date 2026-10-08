@@ -33,7 +33,7 @@ async function goHash(page, hash, ready) {
 }
 const header = (page) => page.eval(`(() => { const h = document.querySelector('.topbar'); const r = h.getBoundingClientRect(); return { position: getComputedStyle(h).position, height: Math.round(r.height), top: Math.round(r.top) }; })()`);
 
-test('marketing on a phone: compact header that does not stick, one summary line, new storage label', async () => {
+test('marketing on a phone: compact header that does not stick, a compact summary block, new storage label', async () => {
   const mkt = await as(d, 'mkt');
   const pid = (await mkt.req('GET', '/api/mkt/pipeline')).json.projects[0].id;
   const page = await openApp('mkt', { width: 390, height: 844, mobile: true });
@@ -43,6 +43,10 @@ test('marketing on a phone: compact header that does not stick, one summary line
     let h = await header(page);
     assert.ok(!['sticky', 'fixed'].includes(h.position), `header position is ${h.position}`);
     assert.ok(h.height <= 120, `header is ${h.height}px high`);
+    const strip = await page.eval(`parseFloat(getComputedStyle(document.body).paddingTop)`);
+    assert.equal(h.top, strip, `the header starts right under the TEST COPY strip (${strip}px), not below a gap`);
+    const bell = await page.eval(`(() => { const r = document.querySelector('.bell').getBoundingClientRect(); return innerWidth - r.right; })()`);
+    assert.ok(Math.abs(bell - 16) <= 1, `the bell sits at the right edge (${bell}px)`);
     await page.eval(`scrollTo(0, 500)`); await sleep(100);
     const scrolled = await page.eval(`scrollY`);
     assert.ok(scrolled > 150, `the page scrolled (${scrolled})`);
@@ -51,13 +55,17 @@ test('marketing on a phone: compact header that does not stick, one summary line
     // the pipeline
     await goHash(page, `#/dept/${MKT}/marketing`, `!!document.querySelector('.mkt-summary')`);
     h = await header(page);
-    assert.ok(!['sticky', 'fixed'].includes(h.position), `pipeline header is ${h.position}`); // it carries the department's own buttons too, so only the project header has the 120 px limit
-    const sum = await page.eval(`(() => { const s = document.querySelector('.mkt-summary'); const r = s.getBoundingClientRect(); const kids = [...s.querySelectorAll(':scope > .stat')];
-      return { n: kids.length, height: Math.round(r.height), tallest: Math.max(...kids.map((k) => Math.round(k.getBoundingClientRect().height))), display: getComputedStyle(s).display }; })()`);
+    assert.ok(!['sticky', 'fixed'].includes(h.position), `pipeline header is ${h.position}`);
+    assert.equal(h.top, strip, 'the pipeline header starts right under the strip too');
+    assert.ok(Math.abs((await page.eval(`(() => { const r = document.querySelector('.bell').getBoundingClientRect(); return innerWidth - r.right; })()`)) - 16) <= 1, 'the bell is at the right edge on the pipeline too'); // it carries the department's own buttons too, so only the project header has the 120 px limit
+    // ruling M3: one compact block (it may wrap to a few short lines), once on the page, all 5 values, at most 72 px tall
+    const sum = await page.eval(`(() => { const all = document.querySelectorAll('.mkt-summary'); const s = all[0]; const r = s.getBoundingClientRect(); const kids = [...s.querySelectorAll(':scope > .stat')];
+      return { blocks: all.length, n: kids.length, values: kids.map((k) => k.querySelector('.n').textContent.trim()), labels: kids.map((k) => k.querySelector('.l').textContent.trim()), height: Math.round(r.height) }; })()`);
+    assert.equal(sum.blocks, 1, 'one summary block');
     assert.equal(sum.n, 5, 'five figures');
-    assert.equal(sum.display, 'flex');
-    assert.ok(sum.tallest <= 24, `each figure is one line (${sum.tallest}px)`);
-    assert.ok(sum.height <= 96, `the summary is ${sum.height}px high, not a block of tiles`);
+    assert.ok(sum.values.every((v) => v !== ''), `every figure has a value: ${sum.values}`);
+    assert.ok(sum.labels.every((v) => v !== ''));
+    assert.ok(sum.height <= 72, `the summary is ${sum.height}px high, not a block of tiles`);
     const body = await page.eval(`document.body.innerText`);
     assert.ok(body.includes('Storage used by photos & videos'), 'new label');
     assert.ok(!body.includes('Library size on the server'), 'old label gone');
@@ -132,6 +140,24 @@ test('Calls & visits: search through the server, ignore stale answers, edit once
     assert.equal((await rows()).length, 1);
     // the title says who and when
     assert.match(await page.eval(`document.querySelector('[data-log-list] .log-edited').title`), /^Edited by .+, .+\d{4} \d\d:\d\d [AP]M$/);
+    assert.ok(await noHorizontalScroll(page));
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('marketing on a phone: a long project name wraps to two lines, stays in 120 px, and is in the title', async () => {
+  const admin = await as(d, 'admin');
+  const name = 'Smile Dental Clinic Heliopolis second branch fit-out phase two';
+  const made = await admin.req('POST', '/api/projects', { name, doctor: 'Dr. Long Name', department_id: 1, job_type: 'clinic' });
+  assert.equal(made.status, 200, made.text);
+  const page = await openApp('mkt', { width: 390, height: 844, mobile: true });
+  try {
+    await goHash(page, `#/mkt/${made.json.id}`, `!!document.querySelector('.shot')`);
+    const h = await header(page);
+    assert.ok(h.height <= 120, `header is ${h.height}px high`);
+    const t = await page.eval(`(() => { const e = document.querySelector('.topbar h1'); const lh = parseFloat(getComputedStyle(e).lineHeight); return { lines: Math.round(e.getBoundingClientRect().height / lh), title: e.title, text: e.textContent }; })()`);
+    assert.equal(t.lines, 2, 'two lines, not cut to one');
+    assert.equal(t.title, name); assert.equal(t.text, name);
     assert.ok(await noHorizontalScroll(page));
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }

@@ -39,7 +39,7 @@ export function shellHtml(out, parts) {
     <div class="main">
       <header class="topbar${out.topClass ? ' ' + out.topClass : ''}">
         <button class="btn quiet menu-btn" data-act="rail-open" aria-label="Menu">${icon('menu')}</button>
-        <div class="top-title">${out.eyebrow ? `<div class="eyebrow">${out.eyebrow}</div>` : ''}<h1 dir="auto">${out.title}</h1>${out.sub ? `<div class="sub">${out.sub}</div>` : ''}</div>
+        <div class="top-title">${out.eyebrow ? `<div class="eyebrow">${out.eyebrow}</div>` : ''}<h1 dir="auto"${out.titleText ? ` title="${esc(out.titleText)}"` : ''}>${out.title}</h1>${out.sub ? `<div class="sub">${out.sub}</div>` : ''}</div>
         <div class="top-actions">${out.actions || ''}
         <button class="btn bell" data-act="notif-toggle" aria-label="${bellLabel()}" aria-haspopup="true" aria-expanded="false" aria-controls="notif-panel">${icon('bell')}${S.unread ? `<span class="badge" aria-hidden="true">${S.unread}</span>` : ''}</button></div>
         <div id="notif-panel" class="panel notif-panel hide"></div>

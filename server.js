@@ -1308,7 +1308,7 @@ route('POST', '/api/logs', (ctx) => {
   const b = ctx.body; const did = isOversight(ctx.user) ? int(b.department_id) : ctx.user.department_id;
   if (!did || !dept(did)) bad('Choose a department.'); assertDept(ctx.user, did); requireModule(ctx.user, did, 'log');
   const subject = str(b.subject, 200); if (!subject) bad('Write what it was about.');
-  const kind = LOG_KINDS[b.kind] ? b.kind : 'other';
+  const kind = Object.hasOwn(LOG_KINDS, b.kind) ? b.kind : 'other'; // own keys only: "__proto__" and "constructor" are not kinds
   const r = q.run(`INSERT INTO logs (department_id,kind,contact,phone,subject,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`, did, kind, str(b.contact, 120), str(b.phone, 40), subject, str(b.notes), ctx.user.id, now());
   log(ctx.user, 'log_added', { entity_type: 'log', entity_id: r.lastInsertRowid, department_id: did, detail: `${LOG_KINDS[kind]}: ${subject}${b.contact ? ' — ' + str(b.contact, 120) : ''}` });
   return { id: r.lastInsertRowid };
@@ -1323,19 +1323,19 @@ route('GET', '/api/logs', (ctx) => {
   if (text) {
     const conds = LOG_FIELDS.map((f) => `l.${f} LIKE ? ESCAPE '\\'`); const pat = '%' + likeEsc(text) + '%'; ps.push(...LOG_FIELDS.map(() => pat));
     // A number typed with spaces, dashes or brackets also finds the same number written another way ("100 000" finds 0100000…, "555 1212" finds 0100-555-1212).
-    // Only a phone-like query of 3+ digits, compared with the phone column alone, so words never match digits and "4 7" does not match "4 7 8"'s digits.
+    // Only a phone-like query of 6+ digits, compared with the phone column alone: words never match digits, and a short run such as "(100)" is not joined across the groups of another number.
     const digits = text.replace(/\D/g, '');
-    if (/^[\d\s+()-]+$/.test(text) && digits.length >= 3) { conds.push(`REPLACE(REPLACE(REPLACE(REPLACE(l.phone,' ',''),'-',''),'(',''),')','') LIKE ? ESCAPE '\\'`); ps.push('%' + likeEsc(text.replace(/[\s()-]/g, '')) + '%'); }
+    if (/^[\d\s+()-]+$/.test(text) && digits.length >= 6) { conds.push(`REPLACE(REPLACE(REPLACE(REPLACE(l.phone,' ',''),'-',''),'(',''),')','') LIKE ? ESCAPE '\\'`); ps.push('%' + likeEsc(text.replace(/[\s()-]/g, '')) + '%'); }
     where.push('(' + conds.join(' OR ') + ')');
   }
   return { logs: q.all(`SELECT l.*, u.name AS created_by_name, e.name AS edited_by_name FROM logs l JOIN users u ON u.id=l.created_by LEFT JOIN users e ON e.id=l.edited_by
     WHERE ${where.join(' AND ')} ORDER BY l.created_at DESC, l.id DESC LIMIT 300`, ...ps) };
 });
 route('PATCH', '/api/logs/:id', (ctx) => {
-  const l = q.get(`SELECT * FROM logs WHERE id=?`, int(ctx.params.id)) || notFound();
+  const l = q.get(`SELECT * FROM logs WHERE id=?`, int(ctx.params.id)) || notFound(); requireModule(ctx.user, l.department_id, 'log');
   if (!(isOversight(ctx.user) || l.created_by === ctx.user.id || (ctx.user.role === 'lead' && ctx.user.department_id === l.department_id))) forbid();
   const b = ctx.body; const has = (k) => b[k] !== undefined;
-  if (has('kind') && !LOG_KINDS[b.kind]) bad('Choose a type.');
+  if (has('kind') && !Object.hasOwn(LOG_KINDS, b.kind)) bad('Choose a type.');
   const subject = has('subject') ? str(b.subject, 200) : l.subject; if (!subject) bad('Subject is required.');
   const next = { kind: has('kind') ? b.kind : l.kind, contact: has('contact') ? str(b.contact, 120) : l.contact, phone: has('phone') ? str(b.phone, 40) : l.phone, subject, notes: has('notes') ? str(b.notes) : l.notes };
   q.run(`UPDATE logs SET kind=?, contact=?, phone=?, subject=?, notes=?, edited_at=?, edited_by=? WHERE id=?`, next.kind, next.contact, next.phone, next.subject, next.notes, now(), ctx.user.id, l.id);
@@ -1343,7 +1343,7 @@ route('PATCH', '/api/logs/:id', (ctx) => {
   return { ok: true };
 });
 route('DELETE', '/api/logs/:id', (ctx) => {
-  const l = q.get(`SELECT * FROM logs WHERE id=?`, int(ctx.params.id)) || notFound();
+  const l = q.get(`SELECT * FROM logs WHERE id=?`, int(ctx.params.id)) || notFound(); requireModule(ctx.user, l.department_id, 'log');
   if (!(isOversight(ctx.user) || l.created_by === ctx.user.id)) forbid();
   q.run(`DELETE FROM logs WHERE id=?`, l.id); return { ok: true };
 });
