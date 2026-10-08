@@ -112,5 +112,6 @@ test('My account: deactivated while the change is checked: nothing is written', 
   assert.equal((await admin.req('PATCH', `/api/users/${v.id}`, { active: 0 })).status, 200);
   const r = await pending; await Promise.all(clog);
   assert.equal(r.status, 409, r.text);
+  assert.equal(r.json.error, 'This account has been switched off. Ask the coordinator.', 'a deactivation is named as such (fix round 2)');
   assert.deepEqual(pwOf(v.id), before);
 });

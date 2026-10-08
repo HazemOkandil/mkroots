@@ -120,37 +120,66 @@ const typed = (page) => page.eval(`document.querySelector('.dept-row input[name=
 const armed = (page) => page.eval(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`);
 async function stay(page) { await page.click('#modal-root [data-act=modal-close]'); await page.waitFor(`!document.querySelector('#modal-root .modal')`); await sleep(300); }
 
-test('Departments & tools: a link and the browser Back both ask, and no history entry is overwritten (Stay and Leave)', { timeout: 60000 }, async () => {
+test('Departments & tools: a link and the browser Back both ask; a link adds no history entry and Back keeps the page behind (Stay and Leave)', { timeout: 60000 }, async () => {
   const page = await openApp();
   try {
     await goHash(page, '#/overview', `!!document.querySelector('.shell .stats .stat')`);
     await goHash(page, '#/setup/departments', `!!document.querySelector('.dept-row')`);
     await edit(page, 'Edited, not saved');
-    // a link: asks; its new entry is stepped back from, so it stays only as a Forward entry (which asks again if used)
-    await page.eval(`location.hash = '#/setup/people'`);
+    const len = await page.eval('history.length');
+    // a link (the People tab): asked before anything moves, so no history entry is made
+    await page.click('.shell .tabs a.tab[href="#/setup/people"]');
     await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
     assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
     await stay(page);
-    const len = await page.eval('history.length');
-    assert.deepEqual([await page.eval('location.hash'), await typed(page)], ['#/setup/departments', 'Edited, not saved'], 'link + Stay: same page, same typing');
-    // the browser Back: asks, and Stay keeps the Overview entry behind this page
+    assert.deepEqual([await page.eval('location.hash'), await typed(page), await page.eval('history.length')], ['#/setup/departments', 'Edited, not saved', len], 'link + Stay: same page, same typing, no entry');
+    // the browser Back: asks, the address stays, and Stay keeps the typing
     await page.eval('history.back()');
     await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
     assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
     await sleep(300);
-    assert.equal(await page.eval('location.hash'), '#/setup/departments', 'Back is undone while asking');
+    assert.equal(await page.eval('location.hash'), '#/setup/departments', 'the address stays while asking');
     await stay(page);
-    assert.deepEqual([await page.eval('location.hash'), await typed(page), await page.eval('history.length')], ['#/setup/departments', 'Edited, not saved', len], 'Back + Stay');
-    // Back again, then Leave: the Overview entry is still there, and Forward still leads to Departments & tools
+    assert.deepEqual([await page.eval('location.hash'), await typed(page)], ['#/setup/departments', 'Edited, not saved'], 'Back + Stay');
+    // Back again, then Leave: it goes to the page behind (the Overview); Back from there returns to Departments & tools, asking nothing
     await page.eval('history.back()');
     await page.waitFor(`!!document.querySelector('#confirm-ok')`, 5000);
     await page.click('#confirm-ok');
     await page.waitFor(`location.hash === '#/overview' && !!document.querySelector('.shell .stats .stat')`, 10000);
-    assert.equal(await page.eval('history.length'), len, 'no entry added');
-    await page.eval('history.forward()');
+    await page.eval('history.back()');
     await page.waitFor(`location.hash === '#/setup/departments' && !!document.querySelector('.dept-row')`, 10000);
+    await sleep(300);
     assert.equal(await page.eval(`!!document.querySelector('#modal-root .modal')`), false, 'nothing unsaved any more, so nothing is asked');
     assert.notEqual(deptRow(1).name, 'Edited, not saved');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('Departments & tools: after a page reload, Back with unsaved changes asks in the app and stays put; Leave goes to the previous page', { timeout: 60000 }, async () => {
+  const page = await openApp();
+  try {
+    await goHash(page, '#/overview', `!!document.querySelector('.shell .stats .stat')`);
+    await goHash(page, '#/setup/people', `!!document.querySelector('.shell table.tbl')`);
+    await page.eval('setTimeout(() => location.reload(), 50), 1');
+    await sleep(1500);
+    await page.waitFor(`location.hash === '#/setup/people' && !!document.querySelector('.shell table.tbl')`, 15000);
+    await page.settle();
+    await goHash(page, '#/setup/departments', `!!document.querySelector('.dept-row')`);
+    await edit(page, 'Edited after reload');
+    await page.eval('history.back()');
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE, 'the in-app question, not the browser prompt');
+    await sleep(400);
+    assert.equal(await page.eval('location.hash'), '#/setup/departments', 'the address stays');
+    assert.equal(await typed(page), 'Edited after reload');
+    await stay(page);
+    assert.deepEqual([await page.eval('location.hash'), await typed(page)], ['#/setup/departments', 'Edited after reload']);
+    // Back once more and Leave: the previous page (People) opens
+    await page.eval('history.back()');
+    await page.waitFor(`!!document.querySelector('#confirm-ok')`, 5000);
+    await page.click('#confirm-ok');
+    await page.waitFor(`location.hash === '#/setup/people' && !!document.querySelector('.shell table.tbl')`, 10000);
+    assert.equal(await page.eval('location.origin'), demo.base, 'still in DentFlow');
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
 });

@@ -20,7 +20,7 @@ export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="emp
 
 // ---------------------------------------------------------------- state
 // Shared mutable state lives here and only here (modules never reassign an imported binding).
-export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), leaveUndo: '', curDf: 0, popDf: 0, depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
+export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
 export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
@@ -49,7 +49,7 @@ export const homeParts = () => {
 export const parseHash = () => (location.hash || '').split('?')[0].replace(/^#\/?/, '').split('/').filter(Boolean);
 export const hashQuery = () => (location.hash || '').split('?')[1] || '';
 export const basePath = () => '#/' + (S.baseParts || []).join('/') + (S.baseQ ? '?' + S.baseQ : '');
-export const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
+export const go = (hash) => { if (location.hash === hash) render(); else if (leaveGuarded()) askLeave(hash); else location.hash = hash; }; // unsaved changes: ask first (see leaveGuard)
 // True when the screen in front of the person is an Arabic accounting screen (journal, accounts, reports, the Finance page in Arabic, the project Finance tab, or an accounting dialog).
 export const onAccountingScreen = () => parseHash()[0] === 'finance' || !!document.querySelector('.ar, .fin[dir="rtl"]');
 
@@ -138,30 +138,37 @@ export async function reload() { if (S.me && !$('#modal-root').firstChild) { dis
 try { history.scrollRestoration = 'manual'; } catch { /* older browsers keep their own restoring */ }
 // Browsers fire popstate for Back/Forward and also for a followed link or a typed #address. Every history entry we have shown carries a tag
 // in its state, so only a return to a tagged entry counts as Back/Forward.
-// The tags count up along the history list, so the tag of the entry being left (S.curDf) and of the one arrived at (S.popDf) tell Back from Forward.
-export const tagEntry = () => { try { if (!(history.state && history.state.df)) history.replaceState({ df: ++S.navSeq }, ''); S.curDf = history.state.df; } catch { /* the address bar is not ours to tag */ } };
-window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state.df); S.popDf = S.popNav ? ev.state.df : 0; });
+export const tagEntry = () => { try { if (!(history.state && history.state.df)) history.replaceState({ df: ++S.navSeq }, ''); } catch { /* the address bar is not ours to tag */ } };
+window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state.df); });
 // Leaving a page that saves as a whole (it returned leaveWarn, e.g. Setup → Departments & tools) with unsaved changes (S.dirty) asks first
-// (spec 17.16). An in-app move steps back through history to the page with the edits, without re-rendering, so everything typed stays
-// and no history entry is overwritten: a link (a new entry) is undone with Back, the browser's Back with Forward and Forward with Back.
-// Then the confirm opens; Leave goes on to where the person was heading. Closing or reloading the tab gets the browser's own prompt.
+// (spec 17.16). Nothing ever moves history by itself:
+//  - an in-app link or go() is held back before it happens (no history entry is made) and the question opens;
+//  - the browser's Back or Forward (or a typed #address) has already moved: the guarded address is pushed back once, without redrawing,
+//    so everything typed stays and the page behind keeps its entry; then the question opens.
+// Leave goes to the address the person was heading to. Closing or reloading the tab gets the browser's own prompt.
 export const leaveGuarded = () => !!(S.me && S.dirty && S.leaveWarn);
 // The one wording of the question, also asked by on-page actions that would redraw the page (Remove, Restore, Add department).
 export const confirmLeave = (onOk, okLabel = 'Leave') => confirmModal('Unsaved changes', `You have unsaved changes in ${esc(S.leaveWarn || 'this page')}. Leave without saving?`, okLabel, onOk, true, { cancel: 'Stay' });
 export const discardEdits = () => { S.dirty = false; S.dirtyForms.clear(); };
+const askLeave = (to) => confirmLeave(() => {
+  discardEdits(); S.baseParts = null; // the confirm's own reload() then has no page to redraw; the move below draws the new one
+  location.hash = to;
+});
 function leaveGuard(ev) {
-  if (S.leaveUndo) { const back = S.leaveUndo; S.leaveUndo = ''; S.popNav = false; if (location.hash === back) return true; } // our own step back: nothing to draw
   if (!leaveGuarded()) return false;
-  const to = location.hash, step = S.popNav && S.popDf && S.curDf && S.popDf !== S.curDf ? (S.popDf < S.curDf ? -1 : 1) : 0; // -1 Back, +1 Forward, 0 a new entry
+  const to = location.hash;
   S.popNav = false;
-  try { S.leaveUndo = new URL(ev.oldURL).hash; } catch { return false; }
-  history.go(step ? -step : -1);
-  confirmLeave(() => {
-    discardEdits(); S.baseParts = null; // the confirm's own reload() then has no page to redraw; the move below draws the new one
-    if (step) history.go(step); else location.hash = to;
-  });
+  try { history.pushState({ df: ++S.navSeq }, '', ev.oldURL); } catch { /* the address could not be put back: still ask, and stay on this page */ }
+  askLeave(to);
   return true;
 }
+// in-app links: asked about before the browser moves, so no history entry is made for a move that does not happen
+document.addEventListener('click', (ev) => {
+  if (!leaveGuarded() || ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+  const a = ev.target.closest && ev.target.closest('a[href^="#"]'); if (!a || a.target) return;
+  const to = a.getAttribute('href'); if (to === location.hash) return;
+  ev.preventDefault(); askLeave(to); // only the move is held back; other handlers (closing the phone menu, say) still run
+}, true);
 window.addEventListener('beforeunload', (ev) => { if (leaveGuarded()) { ev.preventDefault(); ev.returnValue = ''; } });
 window.addEventListener('hashchange', (ev) => { if (leaveGuard(ev)) return;
   try { S.scrollMap[new URL(ev.oldURL).hash] = window.scrollY; } catch { /* no old address to remember */ }
