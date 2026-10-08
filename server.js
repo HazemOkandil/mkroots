@@ -420,6 +420,27 @@ if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
   console.log('  ceo@, design.lead@, designer@, site.lead@, site.engineer@, installation@, marketing@, sales@, accounting@, reception@ (all @dentflow.local)\n');
 }
 
+// ---------------------------------------------------------------- one-time notification clean-up (decision 15, spec 17.9)
+// The only deliberate once-only step of 1.2. It removes staff's OLD READ notifications, keeps every unread one, and runs only when
+// the flag is absent AND the owner has put DATA_DIR/verified-backup-before-1.2.txt there after checking a backup. The flag is stored in
+// settings, so it never runs twice on the same data. Rows written after it (read or not) are never touched.
+const CLEANUP_FLAG = 'cleanup_read_notifications_v12';
+function cleanupReadNotifications() {
+  if (q.get(`SELECT value FROM settings WHERE key=?`, CLEANUP_FLAG)) return { ran: false };
+  if (!fs.existsSync(path.join(DATA_DIR, 'verified-backup-before-1.2.txt'))) { console.log('  One-time clean-up waiting for the go-live backup'); return { ran: false }; }
+  let n;
+  db.exec('BEGIN'); // the removal, the flag and the activity row land together or not at all
+  try {
+    n = Number(q.run(`DELETE FROM notifications WHERE read=1`).changes);
+    putSet(CLEANUP_FLAG, `${now()} · ${n} removed`);
+    log(null, 'settings_changed', { entity_type: 'settings', detail: `one-time clean-up: ${n} read notifications removed` });
+    db.exec('COMMIT');
+  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  console.log(`  One-time clean-up: ${n} read notifications removed (unread kept)`);
+  return { ran: true, n };
+}
+cleanupReadNotifications();
+
 // ---------------------------------------------------------------- http plumbing
 // One literal object on purpose: tools/check-assets.js reads it from this source text. Every extension in public/ needs an entry here.
 const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -1017,10 +1038,25 @@ route('PATCH', '/api/escalations/:id', (ctx) => {
 });
 
 // ---------------------------------------------------------------- notifications & activity
-route('GET', '/api/notifications', (ctx) => ({
-  notifications: q.all(`SELECT * FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 60`, ctx.user.id),
-  unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, ctx.user.id).n,
-}));
+// Can this person open the page a notification points to? Links to a project (#/project/<id>, #/mkt/<id>) that they cannot see are
+// answered with false, so the app can say so instead of leading to a dead end (spec 7.1). Other links, and a project that no longer
+// exists, are left to the app (its own "not found" page). Task 23 uses this too.
+function canOpenLink(u, link) {
+  const m = /^#\/(project|mkt)\/(\d+)(?:[/?]|$)/.exec(String(link || ''));
+  if (!m) return true;
+  const p = q.get(`SELECT department_id FROM projects WHERE id=?`, Number(m[2]));
+  if (!p) return true;
+  if (m[1] === 'project') return canAccessDept(u, p.department_id);
+  return canMkt(u) && (isOversight(u) || inFeed(p.department_id)); // the same test as mktProject()
+}
+route('GET', '/api/notifications', (ctx) => {
+  const unreadOnly = new URL(ctx.req.url, 'http://x').searchParams.get('unread') === '1'; // asked of the database, so old unread rows are never hidden behind newer read ones
+  const rows = q.all(`SELECT * FROM notifications WHERE user_id=? ${unreadOnly ? 'AND read=0' : ''} ORDER BY created_at DESC, id DESC LIMIT 60`, ctx.user.id);
+  return {
+    notifications: rows.map((n) => ({ ...n, can_open: canOpenLink(ctx.user, n.link) })),
+    unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, ctx.user.id).n,
+  };
+});
 route('POST', '/api/notifications/read', (ctx) => {
   if (ctx.body.all) q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, ctx.user.id);
   else if (Array.isArray(ctx.body.ids)) for (const id of ctx.body.ids) q.run(`UPDATE notifications SET read=1 WHERE user_id=? AND id=?`, ctx.user.id, int(id));

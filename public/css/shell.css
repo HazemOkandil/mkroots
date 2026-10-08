@@ -36,11 +36,15 @@
 .content { padding: var(--sp-24) var(--sp-32) var(--sp-32); max-width: 1400px; }
 .bell { position: relative; }
 .bell .badge { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 var(--sp-4); border-radius: 10px; background: var(--text); color: var(--page); font-size: var(--fs-12); font-weight: var(--fw-strong); display: grid; place-items: center; }
+.bell .i { width: 20px; height: 20px; }
 .menu-btn { display: none; }
 .menu-btn .i { width: 20px; height: 20px; }
 
 /* ---------- notifications panel ---------- */
 .notif-panel { position: absolute; right: 32px; top: calc(100% - 6px); width: 390px; max-height: 70vh; overflow-y: auto; z-index: 15; background: var(--raised); animation: pop var(--dur-fast) both; }
+.notif-panel .panel-head .row { gap: var(--sp-8); }
+.notif-panel .notif-filter { margin: 0; padding: 0 var(--sp-16); }
+.notif-panel .notif-filter .tab { font-size: var(--fs-13); }
 .notif { display: block; padding: var(--sp-12) var(--sp-16); border-bottom: 1px solid var(--hairline); border-left: 2px solid transparent; color: var(--muted); transition: background var(--dur-fast); }
 .notif:last-child { border-bottom: 0; }
 .notif:hover { background: var(--panel); color: var(--text); }
