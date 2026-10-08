@@ -32,7 +32,7 @@ test('test copy: the strip and the title show on the sign-in page, the shell, a 
     await p.goto(d.base + '/');
     await p.waitFor(`!!document.querySelector('form[data-form=login]') && document.title.startsWith('TEST')`);
     await assertStrip(p, 'sign-in');
-    assert.ok((await p.eval(rectTop('.gate-card h1'))) >= 24, 'sign-in: the heading starts below the strip');
+    assert.ok((await p.eval(rectTop('.signin-page h1'))) >= 24, 'sign-in: the heading starts below the strip');
     assert.equal(await noHorizontalScroll(p), true, 'sign-in: no sideways scroll');
 
     await signIn(p, d, 'admin');

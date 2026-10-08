@@ -1,4 +1,4 @@
-// A small PNG reader and a pixel comparer, so browser tests can compare screenshots without any package.
+// A small PNG reader and writer and a pixel comparer, so browser tests can compare screenshots without any package.
 import zlib from 'node:zlib';
 
 const SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
@@ -48,6 +48,19 @@ export function decodePng(buf) {
     data[i * 4 + 3] = channels === 4 ? px[i * 4 + 3] : 255;
   }
   return { width, height, data };
+}
+
+// Encode { width, height, data: RGBA } as an 8-bit RGBA PNG (no filters), for test fixtures and side-by-side review images.
+export function encodePng({ width, height, data }) {
+  const chunk = (type, body) => {
+    const len = Buffer.alloc(4); len.writeUInt32BE(body.length);
+    const tb = Buffer.concat([Buffer.from(type, 'latin1'), body]), crc = Buffer.alloc(4); crc.writeUInt32BE(zlib.crc32(tb) >>> 0);
+    return Buffer.concat([len, tb, crc]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(width, 0); ihdr.writeUInt32BE(height, 4); ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
+  const raw = Buffer.alloc(height * (width * 4 + 1));
+  for (let y = 0; y < height; y++) { raw[y * (width * 4 + 1)] = 0; Buffer.from(data.buffer, data.byteOffset + y * width * 4, width * 4).copy(raw, y * (width * 4 + 1) + 1); }
+  return Buffer.concat([Buffer.from(SIGNATURE), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
 }
 
 // The share of pixels (0 to 1, of ALL pixels) where any channel differs by MORE than tol.

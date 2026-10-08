@@ -12,6 +12,7 @@
 //    without a file extension (the server answers those with index.html);
 //  * every file in public/ has a MIME type in the server's list (read from the MIME object in server.js, never copied);
 //  * index.html has no inline <script>, <style> or on…= handler;
+//  * the sign-in template region in public/js/shell.js has no style= attribute and no on…= handler;
 //  * no text file in public/ mentions Google Fonts or the 1.1 fonts (Manrope, Tajawal, Playfair, Cormorant);
 //  * every icon('name') / #i-name used in public/js and public/css is a symbol in public/icons.svg;
 //  * APP_VERSION is the same in public/js/core.js and server.js.
@@ -99,6 +100,20 @@ else {
   }
   if (/<style\b/i.test(html)) problem('public/index.html', 'has an inline <style> (styles must be files)');
   for (const m of html.matchAll(/<[a-z][^>]*?\s(on[a-z]+)\s*=/gi)) problem('public/index.html', `has an inline ${m[1]}= handler`);
+}
+
+// The sign-in templates (public/js/shell.js, between /* SIGNIN-TEMPLATE-START */ and /* SIGNIN-TEMPLATE-END */): no style=""
+// and no on…= handler in their markup, so Stage 2's strict Content-Security-Policy works there unchanged (spec 17.3).
+const shellFile = path.join(PUB, 'js', 'shell.js');
+if (fs.existsSync(shellFile)) {
+  const src = fs.readFileSync(shellFile, 'utf8');
+  const a = src.indexOf('/* SIGNIN-TEMPLATE-START */'), b = src.indexOf('/* SIGNIN-TEMPLATE-END */');
+  if (a < 0 || b < a) problem('public/js/shell.js', 'the sign-in template markers /* SIGNIN-TEMPLATE-START */ … /* SIGNIN-TEMPLATE-END */ are missing');
+  else {
+    const region = src.slice(a, b);
+    if (/<[a-z][^>]*?\sstyle\s*=/i.test(region)) problem('public/js/shell.js', 'the sign-in template has a style= attribute (use a class in signin.css)');
+    for (const m of region.matchAll(/<[a-z][^>]*?\s(on[a-z]+)\s*=/gi)) problem('public/js/shell.js', `the sign-in template has an ${m[1]}= handler`);
+  }
 }
 
 // Fonts: everything comes from DentFlow itself (IBM Plex, spec 17.5). No Google Fonts and none of the 1.1 font names, in any text file.

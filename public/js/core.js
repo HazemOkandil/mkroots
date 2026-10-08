@@ -10,7 +10,7 @@ export const VIEWS = {}; // VIEWS[name] = async (a, b) => ({ title, html, action
 export const ACT = {}; // ACT[name] = (el, ev) => …   for [data-act=name]
 export const FORM = {}; // FORM[name] = async (form, data) => …   for form[data-form=name]
 export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), passwordView(), tabArrows(root) (shell.js); openProject(id, tab, silent), initSigPads(root) (projects.js)
-export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js)
+export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js), signinUnmount() (signin.js: stops the sign-in page's clock, streak and listeners)
 
 // ---------------------------------------------------------------- utilities
 export const $ = (s, r = document) => r.querySelector(s);
@@ -66,8 +66,21 @@ export async function refreshMe() { try { setMe(await api.get('/api/me')); } cat
 export async function render() {
   const app = $('#app');
   const popped = S.popNav; S.popNav = false; // Back/Forward restores the scroll position saved for that page; a link or a typed address starts at the top
-  if (!S.me) { closeDrawer(); closeModal(); app.innerHTML = UI.signinView(); $('#app input')?.focus(); return; }
-  if (S.me.must_change_password) { app.innerHTML = UI.passwordView(); return; }
+  // Signed out (or the first sign-in's choose-a-password page). When that page is already showing, nothing happens: boot renders
+  // twice, sign-out renders and then fires a hashchange, a late 401 renders again, and none of them may wipe what was typed.
+  if (!S.me || S.me.must_change_password) {
+    const view = S.me ? 'password' : 'login';
+    if ($(`#app .signin-page[data-view="${view}"]`)) return;
+    closeDrawer(); closeModal();
+    app.innerHTML = S.me ? UI.passwordView() : UI.signinView();
+    const page = $('#app .signin-page');
+    // with a mouse the first field has the cursor; on a touch phone it does not, so the keyboard stays down (spec 6.2)
+    if (matchMedia('(hover: hover) and (pointer: fine)').matches) page.querySelector('input')?.focus({ preventScroll: true });
+    // the clock, the light sweep and the streak are decoration: a missing or broken signin.js never stops anyone signing in
+    import('./signin.js').then((m) => m.mount(page, { skipIntro: view === 'password' })).catch(() => {});
+    return;
+  }
+  HOOKS.signinUnmount?.(); // signed in: the sign-in page's clock, streak and listeners stop
   const parts = parseHash();
   const home = homeParts();
   if (parts[0] === 'project') {
@@ -175,10 +188,24 @@ document.addEventListener('click', (ev) => {
   if (el.tagName !== 'A') ev.preventDefault();
   fn(el, ev);
 });
+// The one submit handler (the sign-in page has no other, so a sign-in is never posted twice). The button is off while the form
+// is sent (an impatient second Enter or click sends nothing), the form is aria-busy, and the sign-in button says "Signing in…".
+// On an error the empty required fields are marked aria-invalid, so screen readers hear which one is missing.
 document.addEventListener('submit', async (ev) => {
   const f = ev.target; const name = f.dataset.form; if (!name || !FORM[name]) return; ev.preventDefault();
-  const btn = f.querySelector('[type=submit]'), err = f.querySelector('.form-error'); if (err) err.textContent = '';
-  try { if (btn) btn.disabled = true; await FORM[name](f, fd(f)); S.dirty = false; } catch (e) { if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else toast(e.message, 'err'); } finally { if (btn) btn.disabled = false; }
+  const btn = f.querySelector('[type=submit]'), err = f.querySelector('.form-error');
+  if (btn && btn.disabled) return; // still sending the first one
+  if (err) err.textContent = '';
+  const label = btn ? btn.textContent : '';
+  try {
+    if (btn) { btn.disabled = true; if (name === 'login') btn.textContent = 'Signing in…'; }
+    f.setAttribute('aria-busy', 'true');
+    await FORM[name](f, fd(f)); S.dirty = false;
+  } catch (e) {
+    for (const i of f.querySelectorAll('input[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
+    f.querySelector('input[aria-invalid="true"]')?.focus(); // the cursor goes to the first empty field
+    if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else toast(e.message, 'err');
+  } finally { if (btn) { btn.disabled = false; if (name === 'login') btn.textContent = label; } f.removeAttribute('aria-busy'); }
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Tab') return trapTab(ev);

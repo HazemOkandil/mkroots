@@ -1,28 +1,5 @@
-/* DentFlow shell: the sign-in page (until its 1.2 artwork lands), the brand, the side menu, the top bar, the notification
-   panel, the loading logo, and the offsets under the TEST COPY strip. */
-
-/* ---------- sign-in ---------- */
-.gate { min-height: 100vh; display: grid; grid-template-columns: 1.15fr 1fr; }
-.gate-art { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; padding: var(--sp-32); background: var(--panel); background-size: cover; background-position: center; border-right: 1px solid var(--hairline); }
-.gate-art .roots { position: absolute; inset: 0; width: 100%; height: 100%; opacity: .35; }
-.gate-art .roots path { fill: none; stroke: var(--line-strong); stroke-width: 1.2; stroke-linecap: round; }
-.gate-art::before { content: ""; position: absolute; inset: 0; background: rgba(20, 19, 18, .55); }
-.gate-art .tag { position: relative; }
-.gate-art .tag .eyebrow { margin-bottom: var(--sp-12); }
-.gate-art .tag h2 { font-size: var(--fs-28); font-weight: var(--fw-strong); line-height: 1.2; max-width: 560px; color: var(--text); }
-.gate-art .tag h2 em { font-style: normal; color: var(--text); }
-.gate-art .tag p { color: var(--muted); margin-top: var(--sp-16); max-width: 440px; font-size: var(--fs-14); }
-.gate-form { display: grid; place-items: center; padding: var(--sp-32); background: var(--page); }
-.gate-card { width: 100%; max-width: 380px; animation: fade var(--dur) both; }
-.gate-card .brand { margin-bottom: var(--sp-32); }
-.gate-card .brand img { height: 120px; max-width: 220px; }
-.gate-card .brand .mk { font-size: var(--fs-28); } .gate-card .brand .roots { font-size: var(--fs-16); }
-.gate-card h1 { font-size: var(--fs-28); margin-bottom: var(--sp-4); }
-.gate-card .lead { color: var(--muted); margin-bottom: var(--sp-24); }
-.gate-art.logo-hero { justify-content: space-between; }
-.hero-logo { position: relative; flex: 1; display: grid; place-items: center; }
-.hero-logo img { position: relative; width: min(340px, 60%); }
-.gate-art.logo-hero .tag h2 { font-size: var(--fs-28); }
+/* DentFlow shell: the brand, the side menu, the top bar, the notification panel, the loading logo, and the offsets under
+   the TEST COPY strip. The sign-in and choose-a-password pages have their own stylesheet, signin.css. */
 
 /* ---------- brand ---------- */
 .brand { display: inline-flex; align-items: center; gap: var(--sp-12); color: var(--text); }
@@ -78,7 +55,7 @@
 
 /* ---------- under the TEST COPY strip: everything that sticks to the top starts below it ---------- */
 body.has-test-strip { padding-top: 24px; /* off-scale: the strip's height */ }
-body.has-test-strip .gate, body.has-test-strip .shell, body.has-test-strip .fin { min-height: calc(100vh - 24px); }
+body.has-test-strip .shell, body.has-test-strip .fin { min-height: calc(100vh - 24px); } /* the sign-in page: in signin.css */
 body.has-test-strip .rail, body.has-test-strip .fin-side { top: 24px; height: calc(100vh - 24px); }
 body.has-test-strip .topbar { top: 24px; }
 body.has-test-strip .rail-back, body.has-test-strip .drawer-back, body.has-test-strip .modal-back { top: 24px; }
@@ -104,7 +81,4 @@ body.has-test-strip .drawer { top: 24px; }
   .top-actions > .row:empty { display: none; }
   .top-actions > .row .btn { flex: none; }
   .notif-panel { right: 16px; left: 16px; width: auto; }
-  .gate { grid-template-columns: 1fr; }
-  .gate-art { min-height: 40vh; padding: var(--sp-24); border-right: 0; border-bottom: 1px solid var(--hairline); }
-  .gate-art .tag h2 { font-size: var(--fs-20); }
 }

@@ -5,6 +5,12 @@ export const safeHref = (u) => (/^(#|\/(?!\/))/.test(String(u || '')) ? esc(u) :
 export const cssUrl = (u) => esc(String(u || '').replace(/["'()\\\s<>]/g, encodeURIComponent)); // safe inside style="…url('…')"
 export const sigSrc = (s) => (/^data:image\/(png|jpeg|webp|svg\+xml)[;,]/.test(String(s || '')) ? esc(s) : ''); // signatures are image data URLs (drawn PNGs; SVG in demo data); anything else is dropped
 export const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// clockText(d) -> { date: 'Tuesday, 6 October 2026', time: '09:05:07 PM' } in the device's local time: the sign-in footer clock (spec 6.2).
+// Built by hand (not toLocale…) so every browser shows exactly the same text: 12-hour, two digits each, AM/PM.
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+export const clockText = (d) => { const two = (n) => String(n).padStart(2, '0'), h = d.getHours();
+  return { date: `${WEEKDAYS[d.getDay()]}, ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`, time: `${two(((h + 11) % 12) + 1)}:${two(d.getMinutes())}:${two(d.getSeconds())} ${h < 12 ? 'AM' : 'PM'}` }; };
 export const fmtDate = (iso) => (iso ? new Date(iso.length === 10 ? iso + 'T00:00:00' : iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 // Accounting dates: DD/MM/YYYY with Western digits, isolated so the slashes keep their order inside Arabic text (U10). accDate(iso) -> html string; ''/null/not a date -> ''.
 export const accDate = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? '')); return m ? `<bdi dir="ltr">${m[3]}/${m[2]}/${m[1]}</bdi>` : ''; };

@@ -68,7 +68,7 @@ test('the CSS is split into the area files; the old stylesheets are gone', () =>
   for (const f of ['app.css', 'finance.css']) assert.ok(!fs.existsSync(path.join(PUB, f)), `public/${f} is deleted`);
   const html = fs.readFileSync(path.join(PUB, 'index.html'), 'utf8');
   const links = [...html.matchAll(/<link rel="stylesheet" href="([^"]+)">/g)].map((m) => m[1]);
-  assert.deepEqual(links, SPLIT.map((f) => `/css/${f}`), 'index.html loads the stylesheets in this order');
+  assert.deepEqual(links, [...SPLIT, 'signin.css'].map((f) => `/css/${f}`), 'index.html loads the stylesheets in this order (the sign-in artwork last)');
   assert.ok(html.includes('<link rel="preload" href="/fonts/ibm-plex-sans-var-latin-v1.woff2" as="font" type="font/woff2" crossorigin>'), 'the Latin font is preloaded');
   assert.equal((html.match(/rel="preload"[^>]*as="font"/g) || []).length, 1, 'only the Latin font is preloaded');
   assert.doesNotMatch(html, /fonts\.googleapis|fonts\.gstatic|rel="preconnect"/);
@@ -216,7 +216,10 @@ test('the gold rule has no back door: var(--st-progress-fg) only on the In progr
 
 // Task 17: page code writes no gold and no fixed spacing or type inline. An inline style="" in public/js only carries a value
 // computed from data (a width in %, a department colour, a position), never margin, padding, gap or font. finance.js is checked too (Task 18).
+// The sign-in artwork's markup (shell.js, between the SIGNIN-TEMPLATE markers) is exempt like signin.css: its brass gradient stops are
+// near-gold by design. check-assets keeps that region free of style= and on…= instead.
 const jsFilesChecked = () => fs.readdirSync(path.join(PUB, 'js')).filter((f) => f.endsWith('.js') && f !== 'format.js');
+const withoutSigninArt = (src) => src.replace(/\/\* SIGNIN-TEMPLATE-START \*\/[\s\S]*?\/\* SIGNIN-TEMPLATE-END \*\//, '');
 function inlineStyles(src) {
   return [...src.matchAll(/\bstyle=(["'])((?:(?!\1)[^\n])*?)\1/g)].map((m) => m[2]);
 }
@@ -225,7 +228,7 @@ test('inline styles in public/js: data-driven values only; no spacing, type or g
   for (const f of jsFilesChecked()) {
     const src = fs.readFileSync(path.join(PUB, 'js', f), 'utf8');
     assert.doesNotMatch(src, /var\(--gold|var\(--on-gold\)/, `${f}: gold written by page code`);
-    assert.deepEqual(nearGold(src), [], `${f}: a gold-like colour literal`);
+    assert.deepEqual(nearGold(withoutSigninArt(src)), [], `${f}: a gold-like colour literal`);
     for (const st of inlineStyles(src)) {
       for (const decl of st.split(';').map((x) => x.trim()).filter(Boolean)) {
         n++;

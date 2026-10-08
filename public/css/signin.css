@@ -1,0 +1,537 @@
+/* DentFlow sign-in, "Inside the monogram": the owner's locked artwork (docs/design/signin/signin-prototype.html), rebuilt
+   inside the app (spec §6, §17.3). It is fixed artwork, so the app's design rules do not apply here.
+   The page is an architect's drawing sheet: corner marks, a faint clinic floor plan at each side, a soft vignette and a
+   title-block line at the foot. On it, the MK monogram is the only logo: a dark M with a thin gold outline, and a brass K
+   that catches one slow band of light. On wide screens the sign-in column sits in the open mouth of the K; under 900px the
+   monogram sits above it. Monogram geometry is in logo units (the vector logo's own coordinates); --si-u is px per unit.
+
+   Scoped: every rule sits under .signin-page and every class starts with si- (the reveal order is .r0 … .r5), so nothing
+   here reaches the app, and the app's element rules (h1, .form-error, :focus-visible …) are overridden here.
+   The tokens live on .signin-page, not :root: a custom property that uses var() resolves where it is declared, so
+   signin.js writes --si-fh and --si-sw on the page element and --si-d, --si-u … follow. Nothing is written to <html>.
+   Task 21's signin.js runs the "katchow" streak (Web Animations on .si-flash-band) and toggles .si-katchow on .si-wall. */
+
+.signin-page {
+  --si-bg: #141312;
+  --si-panel: #1B1A18;
+  --si-line: #2C2925;
+  --si-line-strong: #3A352E;
+  --si-ink: #ECE6DC;
+  --si-muted: #A39A8C;
+  --si-gold: #C9A46C;
+  --si-gold-hover: #D3B07A;
+  --si-gold-press: #B8935C;
+  --si-field-edge: color-mix(in srgb, var(--si-muted) 60%, var(--si-bg));
+  --si-field-edge-hover: color-mix(in srgb, var(--si-muted) 80%, var(--si-bg));
+  --si-plan: #4A4237;        /* floor-plan walls */
+  --si-plan-fine: #3C362E;   /* furniture, doors, windows */
+
+  --si-gut: 24px;                                      /* outer gutter on small screens */
+  --si-edge: max(40px, 3.2vw);                         /* sheet margin: the M's left edge and the column's right edge */
+  --si-W: min(360px, calc(100vw - 2 * var(--si-gut))); /* column width */
+  --si-fh: 384px;                                      /* column height (kept exact by signin.js) */
+  --si-m: 40px;                                        /* clearance between the K's arms and the column */
+  --si-reach: -64px;                                   /* the arms may stop this far short of the column, so the whole M fits */
+
+  /* distance from the K's fold (the apex of its open mouth) to the column's left edge */
+  --si-d: calc((var(--si-fh) / 2 + var(--si-m)) / 1.0055);
+  /* smallest monogram allowed */
+  --si-arm: calc((var(--si-d) + var(--si-reach)) * 2.085);
+  /* largest monogram that keeps the whole M on the sheet */
+  --si-fit: calc((100vw - 2 * var(--si-edge) - var(--si-W) - var(--si-d)) * .8948);
+  --si-mh: min(1120px, max(var(--si-arm), min(74vh, var(--si-fit))));
+  --si-u: calc(var(--si-mh) / 148.45);
+  /* column position: centred as a group on very wide screens, otherwise held to the right */
+  --si-col-left: min(calc(50% + (168.1 * var(--si-u) + var(--si-d) - var(--si-W)) / 2),
+                     calc(100% - var(--si-edge) - var(--si-W)));
+
+  --si-ease-draw: cubic-bezier(.6, .04, .28, 1);
+  --si-ease-out: cubic-bezier(.2, .7, .2, 1);
+  --si-reveal-at: 1s;
+  --si-vh: 100svh;                                     /* the window's height (less the TEST COPY strip on a test copy) */
+
+  position: relative;
+  min-height: var(--si-vh);
+  background: var(--si-bg);
+  color: var(--si-ink);
+  font-family: "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, -apple-system, "Segoe UI", sans-serif;
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+  font-variant-numeric: normal;
+  overflow-wrap: normal;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  overflow-x: clip;
+}
+body.has-test-strip .signin-page { --si-vh: calc(100svh - 24px); }
+
+.signin-page, .signin-page *, .signin-page *::before, .signin-page *::after { box-sizing: border-box; }
+.signin-page ::selection { background: rgba(201, 164, 108, .34); color: var(--si-ink); }
+
+/* ---------- stage and column ---------- */
+
+.signin-page .si-stage {
+  position: relative;
+  min-height: var(--si-vh);
+  display: flex;
+  align-items: center;
+  padding: 56px 0;
+  overflow: hidden;
+  overflow: clip;
+}
+
+.signin-page .si-signin {
+  position: relative;
+  flex: none;
+  width: var(--si-W);
+  margin-left: var(--si-col-left);
+  /* the monogram is centred on the screen; the column centres on the K's fold, a hair above */
+  top: calc(-2.6 * var(--si-u));
+}
+
+.signin-page .si-signin > :not(.si-wall) { position: relative; z-index: 1; }
+
+/* ---------- the drawing sheet: plans, corner marks, vignette ---------- */
+
+.signin-page .si-sheet {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.signin-page .si-plan {
+  position: absolute;
+  top: 56px;
+  height: calc(100% - 120px);
+  width: auto;
+  aspect-ratio: 520 / 860;
+  stroke: var(--si-plan);
+  stroke-width: 1.1;
+  fill: none;
+}
+.signin-page .si-plan-l {
+  left: 0;
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 30%, #000 82%, transparent);
+          mask-image: linear-gradient(90deg, transparent, #000 30%, #000 82%, transparent);
+}
+.signin-page .si-plan-r {
+  right: 0;
+  -webkit-mask-image: linear-gradient(270deg, transparent, #000 30%, #000 82%, transparent);
+          mask-image: linear-gradient(270deg, transparent, #000 30%, #000 82%, transparent);
+}
+.signin-page .si-plan .si-fx, .signin-page .si-plan .si-dr { stroke: var(--si-plan-fine); stroke-width: 1; }
+.signin-page .si-plan .si-overhead { stroke-dasharray: 3 4; }
+
+/* behind the form the plan is softened, not removed: it stays visible as a faint drawing,
+   while the solid fields and the text keep full contrast */
+.signin-page .si-clearing {
+  position: absolute;
+  left: calc(var(--si-col-left) - 40px);
+  width: calc(var(--si-W) + 80px);
+  top: calc(50% - 2.6 * var(--si-u) - var(--si-fh) / 2 - 40px);
+  height: calc(var(--si-fh) + 80px);
+  background: rgba(20, 19, 18, .55);
+  box-shadow: 0 0 40px 32px rgba(20, 19, 18, .55);
+}
+
+.signin-page .si-sheet::after {   /* soft vignette: the edges of the sheet fall into shadow */
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 80% 75% at 50% 46%, rgba(10, 9, 8, 0) 50%, rgba(10, 9, 8, .6) 100%);
+}
+
+.signin-page .si-mark {
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border: 0 solid var(--si-line-strong);
+}
+.signin-page .si-mark.si-tl { top: 20px;    left: 20px;  border-top-width: 1px;    border-left-width: 1px; }
+.signin-page .si-mark.si-tr { top: 20px;    right: 20px; border-top-width: 1px;    border-right-width: 1px; }
+.signin-page .si-mark.si-bl { bottom: 20px; left: 20px;  border-bottom-width: 1px; border-left-width: 1px; }
+.signin-page .si-mark.si-br { bottom: 20px; right: 20px; border-bottom-width: 1px; border-right-width: 1px; }
+
+/* title-block line, on the axis of the bottom corner marks: under the M on the left,
+   under the column on the right */
+.signin-page .si-foot {
+  position: absolute;
+  bottom: 12px;
+  left: max(var(--si-edge), calc(var(--si-col-left) - var(--si-d) - 165.9 * var(--si-u)));
+  right: calc(100% - var(--si-col-left) - var(--si-W));
+  z-index: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 24px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--si-muted);
+  font-variant-numeric: tabular-nums;
+}
+.signin-page .si-foot b { color: var(--si-ink); font-weight: 500; }
+.signin-page .si-stamp { display: inline-flex; align-items: center; gap: 10px; }
+/* the separator carries a "|" for copy and paste; only the hairline shows */
+.signin-page .si-sep { width: 1px; height: 12px; overflow: hidden; background: var(--si-line-strong); color: transparent; font-size: 0; line-height: 0; }
+.signin-page .si-clock { display: inline-flex; align-items: center; gap: 6px; color: var(--si-ink); font-variant-numeric: tabular-nums; min-width: 10.5ch; }
+.signin-page .si-clock svg { width: 12px; height: 12px; stroke: var(--si-gold); fill: none; stroke-width: 1.2; stroke-linecap: round; }
+
+/* ---------- the engraved monogram ---------- */
+
+.signin-page .si-wall {
+  position: absolute;
+  z-index: 0;
+  /* viewBox starts at (-2,-2); the K's fold sits at (168.1, 71.6) */
+  left: calc(-1 * var(--si-d) - 170.1 * var(--si-u));
+  top: calc(50% - 73.6 * var(--si-u));
+  width: calc(249 * var(--si-u));
+  height: calc(152.45 * var(--si-u));
+  pointer-events: none;
+  user-select: none;
+}
+
+/* each layer is its own graphics layer from the start, so the streak and the drift repaint only the monogram */
+.signin-page .si-wall-layer { position: absolute; inset: 0; will-change: transform; }
+.signin-page .si-wall svg { display: block; width: 100%; height: 100%; overflow: visible; }
+
+.signin-page .si-wall .si-ln {
+  fill: none;
+  stroke-width: var(--si-sw, .24);
+  stroke-linejoin: miter;
+  stroke-miterlimit: 4;
+  stroke-linecap: butt;
+}
+/* the engraved lines stay about 1.25px wide at any size: worked out here where the browser can divide lengths (signin.js's
+   measured --si-sw still wins); elsewhere .24 logo units until signin.js measures */
+@supports (stroke-width: calc(1px / 1px)) {
+  .signin-page .si-wall .si-ln { stroke-width: var(--si-sw, calc(1.25px / var(--si-u))); }
+  @media (max-width: 899px) {
+    .signin-page .si-wall .si-ln { stroke-width: var(--si-sw, calc(1.25px * 249 / (1.0336 * var(--si-W) * var(--si-mk)))); }
+  }
+}
+.signin-page .si-m-edge { stroke-opacity: .5; }
+.signin-page .si-m-fold { stroke-opacity: .26; }
+.signin-page .si-k-edge { stroke-opacity: .9; }
+
+/* line drawing: every drawn path has pathLength="1" */
+.signin-page .si-draw {
+  stroke-dasharray: 1 1;
+  stroke-dashoffset: 1;
+  animation: si-draw var(--si-dur, 1.2s) var(--si-ease-draw) var(--si-delay, 0s) forwards;
+}
+.signin-page .si-m-edge { --si-dur: 1.35s; --si-delay: .1s; }
+.signin-page .si-m-fold { --si-dur: .7s;  --si-delay: .9s; }
+.signin-page .si-k-edge { --si-dur: 1s;   --si-delay: .5s; }
+
+.signin-page .si-k-fill {
+  opacity: 0;
+  animation: si-fade .9s ease-out .95s forwards;
+}
+/* the M settles into the sheet as its outline is drawn, so the intro starts from a clean page */
+.signin-page .si-m-fill {
+  opacity: 0;
+  animation: si-fade 1.1s ease-out .15s forwards;
+}
+
+/* the light sweep across the K at load: a soft band moving through a mask */
+.signin-page .si-band { transform: translateX(96px); }
+.signin-page .si-band-intro { animation: si-sweep 1.6s cubic-bezier(.45, .05, .35, 1) 1.15s forwards; }
+
+/* "katchow": a fast streak from the M through to the K, every few seconds. It picks up along the M and settles
+   gradually as it glides across the K; signin.js moves the band and shows the streak while it runs. */
+.signin-page .si-flash-band { transform: translateX(-200px); }
+.signin-page .si-flash { opacity: 0; }
+.signin-page .si-katchow .si-flash { opacity: 1; }
+
+@keyframes si-draw  { to { stroke-dashoffset: 0; } }
+@keyframes si-fade  { to { opacity: 1; } }
+@keyframes si-sweep { from { transform: translateX(96px); } to { transform: translateX(316px); } }
+
+/* ---------- column content ---------- */
+
+.signin-page .si-reveal {
+  animation: si-reveal .65s var(--si-ease-out) both;
+  animation-delay: calc(var(--si-reveal-at) + var(--si-i, 0) * 60ms);
+}
+.signin-page .r0 { --si-i: 0; }
+.signin-page .r1 { --si-i: 1; }
+.signin-page .r2 { --si-i: 2; }
+.signin-page .r3 { --si-i: 3; }
+.signin-page .r4 { --si-i: 4; }
+.signin-page .r5 { --si-i: 5; }
+@keyframes si-reveal {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: none; }
+}
+/* someone already typing or clicking: show everything at once */
+.signin-page.is-ready .si-reveal { animation: none; opacity: 1; transform: none; }
+
+.signin-page .si-title {
+  margin: 0;
+  font-family: inherit;
+  font-size: 28px;
+  line-height: 34px;
+  font-weight: 600;
+  letter-spacing: -.012em;
+}
+
+.signin-page .si-helper {
+  margin: 8px 0 0;
+  color: var(--si-muted);
+}
+
+.signin-page .si-form { margin: 32px 0 0; }
+
+.signin-page .si-field + .si-field { margin-top: 16px; }
+
+.signin-page .si-label {
+  display: block;
+  margin: 0 0 8px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  color: var(--si-ink);
+}
+
+.signin-page .si-input {
+  display: block;
+  width: 100%;
+  height: 46px;
+  margin: 0;
+  padding: 0 14px;
+  background: var(--si-panel);
+  color: var(--si-ink);
+  border: 1px solid var(--si-field-edge);
+  border-radius: 6px;
+  box-shadow: none;
+  font: inherit;
+  font-size: 16px;
+  line-height: 22px;
+  caret-color: var(--si-gold);
+  transition: border-color .15s ease;
+}
+.signin-page .si-input:hover { border-color: var(--si-field-edge-hover); }
+.signin-page .si-input:focus {
+  outline: 2px solid var(--si-gold);
+  outline-offset: 2px;
+  border-color: var(--si-field-edge-hover);
+}
+.signin-page .si-input[aria-invalid="true"] { border-color: var(--si-muted); }
+.signin-page .si-input:-webkit-autofill,
+.signin-page .si-input:-webkit-autofill:hover,
+.signin-page .si-input:-webkit-autofill:focus {
+  -webkit-text-fill-color: var(--si-ink);
+  -webkit-box-shadow: inset 0 0 0 100px var(--si-panel);
+  transition: background-color 9999s;
+}
+
+.signin-page .si-pw { position: relative; }
+.signin-page .si-pw .si-input { padding-right: 76px; }
+.signin-page .si-toggle {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  height: 34px;
+  min-width: 58px;
+  margin: 0;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--si-muted);
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.signin-page .si-toggle:hover { color: var(--si-ink); background: var(--si-line); }
+.signin-page .si-toggle:focus-visible { outline: 2px solid var(--si-gold); outline-offset: 0; color: var(--si-ink); }
+
+.signin-page .si-primary {
+  display: block;
+  width: 100%;
+  height: 48px;
+  margin: 24px 0 0;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 6px;
+  background: var(--si-gold);
+  color: var(--si-bg);
+  font: inherit;
+  font-size: 16px;
+  line-height: 22px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color .15s ease;
+}
+.signin-page .si-primary:hover { background: var(--si-gold-hover); }
+.signin-page .si-primary:active { background: var(--si-gold-press); }
+.signin-page .si-primary:focus-visible { outline: 2px solid var(--si-gold); outline-offset: 3px; }
+/* waiting for the server: the shared submit handler disables the button and says "Signing in…" */
+.signin-page .si-primary:disabled, .signin-page .si-primary[aria-disabled="true"] { cursor: progress; }
+
+/* the error line: the icon shows only when there is a message (the shared handler writes the text into .form-error) */
+.signin-page .si-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 20px;
+  margin: 12px 0 0;
+  color: var(--si-ink);
+}
+.signin-page .si-error .form-error,
+.signin-page .si-error .form-error:not(:empty) {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  animation: none;
+}
+.signin-page .si-error-icon {
+  order: -1;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  fill: none;
+  stroke: currentColor;
+}
+.signin-page .si-error .form-error:empty + .si-error-icon { display: none; }
+
+.signin-page .si-forgot {
+  margin: 12px 0 0;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--si-muted);
+}
+.signin-page .si-forgot span { color: var(--si-ink); }
+
+/* ---------- an uploaded company logo (spec 6.3): no monogram, sweep or streak; the logo centred above a centred form ---------- */
+
+.signin-page.si-has-logo { --si-col-left: calc(50% - var(--si-W) / 2); --si-fh: 512px; }
+.signin-page.si-has-logo .si-signin { top: 0; }
+.signin-page.si-has-logo .si-clearing { top: calc(50% - var(--si-fh) / 2 - 40px); }
+.signin-page .si-brand { display: flex; justify-content: center; margin: 0 0 32px; }
+.signin-page .si-brand-logo { display: block; width: auto; height: auto; max-width: 160px; max-height: 96px; object-fit: contain; }
+
+/* ---------- smaller screens ---------- */
+
+/* short laptop screens: a tighter column, the plan a little higher */
+@media (max-height: 780px) and (min-width: 900px) {
+  .signin-page { --si-m: 34px; }
+  .signin-page .si-form { margin-top: 28px; }
+  .signin-page .si-field + .si-field { margin-top: 14px; }
+  .signin-page .si-primary { margin-top: 20px; }
+  .signin-page .si-error { margin-top: 10px; }
+  .signin-page .si-forgot { margin-top: 10px; }
+  .signin-page .si-plan { top: 44px; height: calc(100% - 96px); }
+}
+
+/* small laptops and landscape tablets: a slightly narrower column, so more of the M fits */
+@media (min-width: 900px) and (max-width: 1100px) {
+  .signin-page { --si-W: 340px; }
+}
+
+/* under 900px there is no room beside the K: the monogram sits above the form, at its width */
+@media (max-width: 899px) {
+  .signin-page {
+    --si-W: min(400px, calc(100vw - 2 * var(--si-gut)));
+    --si-mk: 1;                                     /* monogram width, as a share of the column */
+    --si-reveal-at: .95s;
+  }
+  .signin-page .si-plan, .signin-page .si-clearing { display: none; }
+  .signin-page .si-mark.si-tl, .signin-page .si-mark.si-tr { top: 12px; }
+  .signin-page .si-mark.si-bl, .signin-page .si-mark.si-br { bottom: 12px; }
+  .signin-page .si-mark.si-tl, .signin-page .si-mark.si-bl { left: 12px; }
+  .signin-page .si-mark.si-tr, .signin-page .si-mark.si-br { right: 12px; }
+  .signin-page .si-stage {
+    min-height: calc(var(--si-vh) - 76px);
+    align-items: stretch;
+    padding: max(32px, env(safe-area-inset-top)) 0 16px;
+  }
+  .signin-page .si-signin {
+    top: 0;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .signin-page .si-wall {
+    position: relative;
+    left: auto;
+    top: auto;
+    flex: none;
+    /* the M's outer edge lines up with the text, the K's tip with the column's right edge */
+    width: calc(var(--si-W) * var(--si-mk) * 1.0336);
+    height: auto;
+    aspect-ratio: 249 / 152.45;
+    margin: 0 0 40px calc(var(--si-W) * var(--si-mk) * -.01743);
+  }
+  .signin-page .si-m-edge { stroke-opacity: .62; }
+  .signin-page .si-m-fold { stroke-opacity: .32; }
+  .signin-page .si-k-edge { stroke-opacity: .7; }
+  .signin-page .si-foot {
+    position: relative;
+    left: auto;
+    right: auto;
+    bottom: auto;
+    width: var(--si-W);
+    margin: 0 auto;
+    padding: 16px 0 max(24px, env(safe-area-inset-bottom));
+  }
+}
+
+/* short phones: a smaller monogram so the form still fits */
+@media (max-width: 899px) and (max-height: 720px) {
+  .signin-page { --si-mk: .62; }
+  .signin-page .si-stage { padding-top: max(28px, env(safe-area-inset-top)); padding-bottom: 8px; }
+  .signin-page .si-wall { margin-bottom: 28px; }
+  .signin-page .si-brand { margin-bottom: 24px; }
+  .signin-page .si-form { margin-top: 24px; }
+  .signin-page .si-field + .si-field { margin-top: 14px; }
+  .signin-page .si-primary { margin-top: 20px; }
+  .signin-page .si-error { margin-top: 10px; }
+  .signin-page .si-forgot { margin-top: 10px; }
+  /* a test copy's 24px TEST COPY strip: a little less monogram and top margin, so the form still fits without scrolling */
+  body.has-test-strip .signin-page { --si-mk: .54; }
+  body.has-test-strip .signin-page .si-stage { padding-top: max(16px, env(safe-area-inset-top)); }
+}
+
+/* ---------- motion for the sheet (only when motion is welcome) ---------- */
+@media (prefers-reduced-motion: no-preference) {
+  .signin-page .si-mark { animation: si-appear .6s ease .05s both; }
+  .signin-page .si-plan .si-w, .signin-page .si-plan .si-dr { stroke-dasharray: 1 2; }
+  .signin-page .si-plan .si-w1 { animation: si-wdraw .9s cubic-bezier(.4, 0, .2, 1) .35s both; }
+  .signin-page .si-plan .si-w3 { animation: si-wdraw 1.3s cubic-bezier(.4, 0, .2, 1) .5s both; }
+  .signin-page .si-plan .si-w2 { animation: si-wdraw .8s cubic-bezier(.4, 0, .2, 1) .75s both; }
+  .signin-page .si-plan .si-dr { animation: si-wdraw .6s cubic-bezier(.4, 0, .2, 1) 1.25s both; }
+  .signin-page .si-plan .si-fx { animation: si-appear .9s ease 1.5s both; }
+  .signin-page .si-foot { animation: si-appear .6s ease 2.1s both; }
+  .signin-page.is-ready .si-foot { animation: none; }
+  @keyframes si-wdraw  { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+  @keyframes si-appear { from { opacity: 0; } to { opacity: 1; } }
+}
+
+/* ---------- the same frame without the intro (the choose-a-password page): the final state at once ---------- */
+.signin-page.si-no-intro .si-draw { animation: none; stroke-dashoffset: 0; }
+.signin-page.si-no-intro .si-k-fill, .signin-page.si-no-intro .si-m-fill { animation: none; opacity: 1; }
+.signin-page.si-no-intro .si-band-intro,
+.signin-page.si-no-intro .si-mark,
+.signin-page.si-no-intro .si-plan *,
+.signin-page.si-no-intro .si-foot { animation: none; }
+
+/* ---------- reduced motion: final state, no movement ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .signin-page .si-draw { animation: none; stroke-dashoffset: 0; }
+  .signin-page .si-k-fill, .signin-page .si-m-fill { animation: none; opacity: 1; }
+  .signin-page .si-band { animation: none; display: none; }
+  .signin-page .si-flash { display: none; }
+  .signin-page .si-reveal { animation: none; opacity: 1; transform: none; }
+  .signin-page .si-input, .signin-page .si-primary { transition: none; }
+  .signin-page .si-wall-layer { will-change: auto; }
+}

@@ -1,7 +1,7 @@
 // The pure helpers in public/js/format.js (no DOM, so they run in Node). Run: node --test tests/unit/format.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accDate, stripBidi, pickLang, progressLine, esc, urgencyMeter, phaseLabel, fmtMoney } from '../../public/js/format.js';
+import { accDate, stripBidi, pickLang, progressLine, esc, urgencyMeter, phaseLabel, fmtMoney, clockText } from '../../public/js/format.js';
 
 test('accDate', () => { assert.equal(accDate('2026-10-06'), '<bdi dir="ltr">06/10/2026</bdi>'); assert.equal(accDate(''), ''); });
 test('stripBidi', () => assert.equal(stripBidi('22\u200F/7\u200E'), '22/7'));
@@ -11,6 +11,12 @@ test('progressLine', () => {
   assert.equal(progressLine({ templates: 4, verifiedTemplates: 3, waiting: 0, extraVerified: 0 }), '3 of 4 checklist items verified');
   assert.equal(progressLine({ templates: 0, verifiedSubmissions: 5, waiting: 0 }), '5 verified submissions');
   assert.equal(progressLine({ templates: 0, verifiedSubmissions: 1, waiting: 2 }), '1 verified submission · 2 waiting for verification');
+});
+
+test('clockText', () => {
+  assert.deepEqual(clockText(new Date(2026, 9, 6, 21, 5, 7)), { date: 'Tuesday, 6 October 2026', time: '09:05:07 PM' });
+  assert.equal(clockText(new Date(2026, 9, 7, 0, 0, 0)).time, '12:00:00 AM'); assert.equal(clockText(new Date(2026, 9, 7, 12, 0, 0)).time, '12:00:00 PM');
+  assert.equal(clockText(new Date(2026, 9, 7, 9, 0, 3)).time, '09:00:03 AM');
 });
 
 // the other helpers that moved with them keep their 1.1 output

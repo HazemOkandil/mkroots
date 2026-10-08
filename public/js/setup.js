@@ -74,10 +74,8 @@ async function viewSetup(section) {
         <div class="form-error"></div><div class="form-actions"><button class="btn primary" type="submit">Save</button></div></form></div>
       <div class="panel"><div class="panel-head"><h3>Logo</h3><span class="muted small">PNG with transparent background works best</span></div><form class="panel-body" data-form="branding-logo">
         <div class="row mb-16"><img class="logo-preview" src="${esc(S.branding.logo || '/mk-roots-logo.svg')}" alt="Current logo">${S.branding.logo ? `<button class="btn sm quiet danger" type="button" data-act="logo-remove">Remove</button>` : `<span class="muted small">No logo uploaded — the MK Roots logo is shown.</span>`}</div>
-        ${dropzone('Drop your logo here or click to choose', true)}<div class="form-error"></div><div class="form-actions"><button class="btn" type="submit">Upload logo</button></div></form></div>
-      <div class="panel"><div class="panel-head"><h3>Sign-in photo</h3><span class="muted small">A wide photo of one of your projects</span></div><form class="panel-body" data-form="branding-photo">
-        <div class="row mb-16">${S.branding.photo ? `<img class="logo-preview photo" src="${esc(S.branding.photo)}" alt="Current sign-in photo">` : ''}${S.branding.photo ? `<button class="btn sm quiet danger" type="button" data-act="photo-remove">Remove photo</button>` : `<span class="muted small">No photo — the sign-in page shows the gold line art.</span>`}</div>
-        ${dropzone('Drop a JPG or PNG here or click to choose', true)}<div class="form-error"></div><div class="form-actions"><button class="btn" type="submit">Upload photo</button></div></form></div></div>`;
+        ${dropzone('Drop your logo here or click to choose', true)}<div class="form-error"></div><div class="form-actions"><button class="btn" type="submit">Upload logo</button></div></form></div></div>`;
+    // (1.2: the sign-in page is the MK artwork, so the sign-in photo option is gone; a photo uploaded in 1.1 stays on disk, unused)
   }
   return { eyebrow: 'Administration', title: 'Setup', sub: 'People, departments and their tools, email, backups and branding.', html: `<div class="tabs">${tabs.map(([k, l]) => `<a class="tab ${section === k ? 'active' : ''}" href="#/setup/${k}">${l}</a>`).join('')}</div>${body}` };
 }
@@ -100,7 +98,6 @@ VIEWS.setup = (a) => viewSetup(a || (isAdmin() ? 'people' : 'tasks'));
 
 Object.assign(ACT, {
   'change-password': () => modal(`<h2>Change password</h2><form data-form="change-password"><label class="field"><span>Current password</span><input class="input" name="current" type="password" required></label><label class="field"><span>New password (8+ characters)</span><input class="input" name="next" type="password" minlength="8" required></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save password</button></div></form>`),
-  'photo-remove': () => confirmModal('Use the default photo?', 'Your uploaded sign-in photo will be removed.', 'Use default', async () => { await api.del('/api/branding/photo'); await loadBranding(); toast('Photo removed'); reload(); }, true),
   'logo-remove': () => confirmModal('Remove the logo?', 'The company initials will be shown instead until you upload another.', 'Remove', async () => { await api.del('/api/branding/logo'); await loadBranding(); toast('Logo removed'); reload(); }, true),
   'new-user': () => modal(userForm(null)),
   'my-account': () => modal(`<h2>My account</h2><p class="lead">${esc(S.me.name)} · ${esc(S.me.email)}</p>
@@ -126,7 +123,6 @@ Object.assign(FORM, {
   'settings-backup': async (f, d) => { await api.patch('/api/settings', d); toast('Saved'); reload(); },
   'settings-access': async (f) => { await api.patch('/api/settings', { ceo_overview: f.querySelector('[name=ceo_overview]').checked ? '1' : '0' }); toast('Saved'); },
   branding: async (f, d) => { await api.patch('/api/branding', d); await loadBranding(); toast('Saved'); reload(); },
-  'branding-photo': async (f) => { const file = f.querySelector('input[type=file]').files[0]; if (!file) throw new Error('Choose an image first.'); await api.upload(file, null, '/api/branding/photo'); await loadBranding(); toast('Photo updated'); reload(); },
   'branding-logo': async (f) => { const file = f.querySelector('input[type=file]').files[0]; if (!file) throw new Error('Choose an image first.'); await api.upload(file, null, '/api/branding/logo'); await loadBranding(); toast('Logo updated'); reload(); },
   'add-user': async (f, d) => { d.password = d.temp_pw || ''; delete d.temp_pw; d.send_email = f.querySelector('[name=send_email]').checked ? 1 : 0; const r = await api.post('/api/users', d);
     closeModal(); await refreshMe();
