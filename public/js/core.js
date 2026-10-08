@@ -75,9 +75,10 @@ export async function render() {
     app.innerHTML = S.me ? UI.passwordView() : UI.signinView();
     const page = $('#app .signin-page');
     // with a mouse the first field has the cursor; on a touch phone it does not, so the keyboard stays down (spec 6.2)
-    if (matchMedia('(hover: hover) and (pointer: fine)').matches) page.querySelector('input')?.focus({ preventScroll: true });
-    // the clock, the light sweep and the streak are decoration: a missing or broken signin.js never stops anyone signing in
-    import('./signin.js').then((m) => m.mount(page, { skipIntro: view === 'password' })).catch(() => {});
+    if (matchMedia('(hover: hover) and (pointer: fine)').matches) page.querySelector('input:not([type=hidden]):not([hidden])')?.focus({ preventScroll: true });
+    // the clock, the light sweep and the streak are decoration: a missing or broken signin.js never stops anyone signing in.
+    // mount() stops any earlier copy first; a signed-in render stops it through HOOKS.signinUnmount.
+    import('./signin.js').then((m) => { HOOKS.signinUnmount = m.unmount; m.mount(page, { skipIntro: view === 'password' }); }).catch(() => {});
     return;
   }
   HOOKS.signinUnmount?.(); // signed in: the sign-in page's clock, streak and listeners stop
@@ -190,7 +191,8 @@ document.addEventListener('click', (ev) => {
 });
 // The one submit handler (the sign-in page has no other, so a sign-in is never posted twice). The button is off while the form
 // is sent (an impatient second Enter or click sends nothing), the form is aria-busy, and the sign-in button says "Signing in…".
-// On an error the empty required fields are marked aria-invalid, so screen readers hear which one is missing.
+// On a sign-in page error the empty required fields are marked aria-invalid, so screen readers hear which one is missing, and
+// the cursor goes to the first of them (or back to the password after a refused password, even when the button was clicked).
 document.addEventListener('submit', async (ev) => {
   const f = ev.target; const name = f.dataset.form; if (!name || !FORM[name]) return; ev.preventDefault();
   const btn = f.querySelector('[type=submit]'), err = f.querySelector('.form-error');
@@ -202,8 +204,10 @@ document.addEventListener('submit', async (ev) => {
     f.setAttribute('aria-busy', 'true');
     await FORM[name](f, fd(f)); S.dirty = false;
   } catch (e) {
-    for (const i of f.querySelectorAll('input[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
-    f.querySelector('input[aria-invalid="true"]')?.focus(); // the cursor goes to the first empty field
+    if (f.closest('.signin-page')) {
+      for (const i of f.querySelectorAll('input[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
+      (f.querySelector('input[aria-invalid="true"]') || f.querySelector('[name=password], [name=next]'))?.focus();
+    }
     if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else toast(e.message, 'err');
   } finally { if (btn) { btn.disabled = false; if (name === 'login') btn.textContent = label; } f.removeAttribute('aria-busy'); }
 });
@@ -216,6 +220,8 @@ document.addEventListener('keydown', (ev) => {
 // edits not yet saved: auto-refresh waits (see startPolling) instead of wiping them
 const markDirty = (ev) => { const t = ev.target; if (t.closest && (t.closest('#app form, #drawer-root form') || t.matches('input[data-level]'))) S.dirty = true; };
 document.addEventListener('input', markDirty); document.addEventListener('change', markDirty);
+// a sign-in field marked as missing is no longer missing once something is typed into it
+document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches && t.matches('.signin-page input[aria-invalid="true"]')) t.setAttribute('aria-invalid', 'false'); });
 
 // ---------------------------------------------------------------- boot
 // On a test copy the server says so (test: true). The page then carries a fixed TEST COPY strip and "TEST · " before the title.

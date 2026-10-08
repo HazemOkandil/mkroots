@@ -98,7 +98,7 @@ VIEWS.setup = (a) => viewSetup(a || (isAdmin() ? 'people' : 'tasks'));
 
 Object.assign(ACT, {
   'change-password': () => modal(`<h2>Change password</h2><form data-form="change-password"><label class="field"><span>Current password</span><input class="input" name="current" type="password" required></label><label class="field"><span>New password (8+ characters)</span><input class="input" name="next" type="password" minlength="8" required></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save password</button></div></form>`),
-  'logo-remove': () => confirmModal('Remove the logo?', 'The company initials will be shown instead until you upload another.', 'Remove', async () => { await api.del('/api/branding/logo'); await loadBranding(); toast('Logo removed'); reload(); }, true),
+  'logo-remove': () => confirmModal('Remove the logo?', 'The MK monogram will be shown instead until you upload another.', 'Remove', async () => { await api.del('/api/branding/logo'); await loadBranding(); toast('Logo removed'); reload(); }, true),
   'new-user': () => modal(userForm(null)),
   'my-account': () => modal(`<h2>My account</h2><p class="lead">${esc(S.me.name)} · ${esc(S.me.email)}</p>
     <form data-form="my-prefs" class="mb-16"><label class="check"><input type="checkbox" name="email_notify" ${S.me.email_notify ? 'checked' : ''}> Email me my notifications</label></form>

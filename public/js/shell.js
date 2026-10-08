@@ -269,8 +269,9 @@ export function signinView() {
 // The first sign-in: the same frame, already in its final state (no intro replay), the new password asked twice.
 export function passwordView() {
   return signinFrame('password', `<h1 id="si-title" class="si-title si-reveal r0">Choose your password</h1>
-    <p class="si-helper si-reveal r1">Welcome, ${esc(S.me.name.split(' ')[0])}. Choose your own password to continue.</p>
-    <form class="si-form" data-form="set-password" action="#" method="post" aria-labelledby="si-title">
+    <p class="si-helper si-reveal r1">Welcome, <bdi>${esc(S.me.name.split(' ')[0])}</bdi>. Choose your own password to continue.</p>
+    <form class="si-form" data-form="set-password" action="#" method="post" novalidate aria-labelledby="si-title">
+      <input id="si-username" type="email" autocomplete="username" value="${esc(S.me.email || '')}" hidden>
       <div class="si-field si-reveal r2">
         <label class="si-label" for="si-next">New password (8+ characters)</label>
         <input class="si-input" id="si-next" name="next" type="password" autocomplete="new-password" minlength="8" required aria-describedby="si-error">

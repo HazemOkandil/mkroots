@@ -192,7 +192,7 @@ body.has-test-strip .signin-page { --si-vh: calc(100svh - 24px); }
 }
 
 /* each layer is its own graphics layer from the start, so the streak and the drift repaint only the monogram */
-.signin-page .si-wall-layer { position: absolute; inset: 0; will-change: transform; }
+.signin-page .si-wall-layer { position: absolute; inset: 0; will-change: transform; contain: layout style; }
 .signin-page .si-wall svg { display: block; width: 100%; height: 100%; overflow: visible; }
 
 .signin-page .si-wall .si-ln {

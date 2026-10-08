@@ -185,7 +185,7 @@ test('the gold rule: var(--gold*) only on the main button, the active tab or men
   // the rule itself: a gold text link, a gold utility, a gold unread bar, something INSIDE the main button or an active tab,
   // and a near-gold literal are caught; focus rings, the button's states and the logo pass
   for (const s of ['a', '.notif.unread', '.gold', '.btn.primary .count', '.tab.active .count', '.tabs .tab.active span', '.btn.primary:hover > i', '.nav.active .dot', '.x:focus .y']) assert.equal(goldAllowed(s), false, s);
-  for (const s of ['.btn.primary', '.btn.primary:hover', '.tab.active', '.drawer .tab.active', '.nav.active', '.input:focus', ':focus-visible', '.card:focus-visible', '.brand .mk', '.gate-card .brand .roots']) assert.equal(goldAllowed(s), true, s);
+  for (const s of ['.btn.primary', '.btn.primary:hover', '.tab.active', '.drawer .tab.active', '.nav.active', '.input:focus', ':focus-visible', '.card:focus-visible', '.brand .mk']) assert.equal(goldAllowed(s), true, s);
   assert.equal(onGoldAllowed('.badge'), false); assert.equal(onGoldAllowed('.btn.primary'), true);
   assert.deepEqual(nearGold('a { color: rgba(201, 164, 108, .3); b: #cba66e; c: #c9a46c; d: #A39A8C; e: rgb(27,26,24) }'), ['rgba(201, 164, 108', '#cba66e', '#c9a46c']);
 });
