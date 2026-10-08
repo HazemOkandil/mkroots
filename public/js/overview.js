@@ -11,11 +11,16 @@ const stat = (n, l, cls = '') => `<div class="stat"><div class="n ${cls}">${n}</
 // One department on the Overview strip (spec 7.6, U4). The ring is the share of its checklist items verified across its active projects
 // (with no checklist items: verified out of verified and waiting submissions). Its legend item gives the number and the label in the U4
 // wording; the other non-zero parts of the line follow underneath, and the whole line is the chip's title and spoken name.
+// A department with checklist items but no active project says "N checklist items · no active projects".
 function deptChip(dp, projects) {
   const mine = projects.filter((p) => p.department_id === dp.id), sum = (k) => mine.reduce((n, p) => n + (Number(p[k]) || 0), 0);
   const t = { templates: sum('tpl_total'), verifiedTemplates: sum('tpl_verified'), waiting: sum('added'), extraVerified: sum('extra_verified'), verifiedSubmissions: sum('done') };
-  const line = progressLine(t), rest = line.split(' · ').slice(1);
-  const [n, label] = t.templates > 0 ? [`${t.verifiedTemplates} of ${t.templates}`, 'checklist items verified'] : [String(t.verifiedSubmissions), t.verifiedSubmissions === 1 ? 'verified submission' : 'verified submissions'];
+  // checklist items are defined but no project is running: say so, rather than "0 verified submissions"
+  const items = S.templates.filter((x) => x.department_id === dp.id).length, idle = items > 0 && !mine.length;
+  const idleLabel = `checklist ${items === 1 ? 'item' : 'items'} · no active projects`;
+  const line = idle ? `${items} ${idleLabel}` : progressLine(t), rest = idle ? [] : line.split(' · ').slice(1);
+  const [n, label] = idle ? [String(items), idleLabel]
+    : t.templates > 0 ? [`${t.verifiedTemplates} of ${t.templates}`, 'checklist items verified'] : [String(t.verifiedSubmissions), t.verifiedSubmissions === 1 ? 'verified submission' : 'verified submissions'];
   const of = t.templates > 0 ? t.templates : t.verifiedSubmissions + t.waiting, pct = of ? (t.templates > 0 ? t.verifiedTemplates : t.verifiedSubmissions) / of : 0;
   const C = 2 * Math.PI * 18, projectsWord = `${dp.projects} ${dp.projects === 1 ? 'project' : 'projects'}`;
   return `<div class="dept-chip" ${goAttrs('#/dept/' + dp.id, `${dp.name}: ${projectsWord}, ${line}${dp.open_issues ? `, ${dp.open_issues} open problems` : ''}`)} title="${esc(line)}">

@@ -7,7 +7,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, Client, DEMO, DEMO_PW } from '../helpers/client.mjs';
+import { as, newUser, Client, DEMO, DEMO_PW } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn } from './ui.mjs';
@@ -111,6 +111,133 @@ test('Departments & tools: Leave in the confirm goes where it was asked to', { t
     assert.equal(await page.eval(`!!document.querySelector('.dept-row')`), false, 'the People page is showing');
     assert.equal(await page.eval(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`), false, 'nothing is armed any more');
     assert.notEqual(deptRow(1).name, 'Not kept');
+  } finally { await page.close(); }
+});
+
+// ---- fix round 1
+const edit = (page, value) => page.eval(`(() => { const i = document.querySelector('.dept-row input[name=name]'); i.value = ${J(value)}; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+const typed = (page) => page.eval(`document.querySelector('.dept-row input[name=name]')?.value`);
+const armed = (page) => page.eval(`(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`);
+async function stay(page) { await page.click('#modal-root [data-act=modal-close]'); await page.waitFor(`!document.querySelector('#modal-root .modal')`); await sleep(300); }
+
+test('Departments & tools: a link and the browser Back both ask, and no history entry is overwritten (Stay and Leave)', { timeout: 60000 }, async () => {
+  const page = await openApp();
+  try {
+    await goHash(page, '#/overview', `!!document.querySelector('.shell .stats .stat')`);
+    await goHash(page, '#/setup/departments', `!!document.querySelector('.dept-row')`);
+    await edit(page, 'Edited, not saved');
+    // a link: asks; its new entry is stepped back from, so it stays only as a Forward entry (which asks again if used)
+    await page.eval(`location.hash = '#/setup/people'`);
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
+    await stay(page);
+    const len = await page.eval('history.length');
+    assert.deepEqual([await page.eval('location.hash'), await typed(page)], ['#/setup/departments', 'Edited, not saved'], 'link + Stay: same page, same typing');
+    // the browser Back: asks, and Stay keeps the Overview entry behind this page
+    await page.eval('history.back()');
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
+    await sleep(300);
+    assert.equal(await page.eval('location.hash'), '#/setup/departments', 'Back is undone while asking');
+    await stay(page);
+    assert.deepEqual([await page.eval('location.hash'), await typed(page), await page.eval('history.length')], ['#/setup/departments', 'Edited, not saved', len], 'Back + Stay');
+    // Back again, then Leave: the Overview entry is still there, and Forward still leads to Departments & tools
+    await page.eval('history.back()');
+    await page.waitFor(`!!document.querySelector('#confirm-ok')`, 5000);
+    await page.click('#confirm-ok');
+    await page.waitFor(`location.hash === '#/overview' && !!document.querySelector('.shell .stats .stat')`, 10000);
+    assert.equal(await page.eval('history.length'), len, 'no entry added');
+    await page.eval('history.forward()');
+    await page.waitFor(`location.hash === '#/setup/departments' && !!document.querySelector('.dept-row')`, 10000);
+    assert.equal(await page.eval(`!!document.querySelector('#modal-root .modal')`), false, 'nothing unsaved any more, so nothing is asked');
+    assert.notEqual(deptRow(1).name, 'Edited, not saved');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('Departments & tools: Remove, Restore and Add department ask before dropping unsaved changes', { timeout: 90000 }, async () => {
+  const admin = await as(demo, 'admin');
+  // a hidden department to restore: it has a person, so removing it hides it
+  const hid = await admin.req('POST', '/api/departments', { name: 'Hidden For Restore' });
+  assert.equal(hid.status, 200, hid.text);
+  await newUser(demo, admin, { role: 'member', department_id: hid.json.id });
+  assert.equal((await admin.req('DELETE', `/api/departments/${hid.json.id}`)).json.hidden, true);
+  const page = await openApp();
+  try {
+    await goHash(page, '#/setup/departments', `!!document.querySelector('.dept-row') && !!document.querySelector('[data-act=restore-department]')`);
+    const first = await page.eval(`document.querySelector('.dept-row').dataset.deptId`), orig = deptRow(Number(first));
+    await edit(page, 'Edited, not saved');
+    const from = page.requests.length;
+    // Remove
+    await page.click(`.dept-row[data-dept-id="${first}"] [data-act=del-department]`);
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
+    await stay(page);
+    // Restore
+    await page.click(`[data-act=restore-department][data-id="${hid.json.id}"]`);
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
+    await stay(page);
+    // Add department
+    await page.type('form[data-form=add-department] [name=name]', 'Asked First');
+    await page.click('form[data-form=add-department] [type=submit]');
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
+    await stay(page);
+    assert.deepEqual(writes(page, from, /\/api\/departments/), [], 'Stay sends nothing');
+    assert.equal(await typed(page), 'Edited, not saved', 'and keeps the unsaved change');
+    assert.equal(await page.eval(`document.querySelector('form[data-form=add-department] [name=name]').value`), 'Asked First');
+    assert.equal(await armed(page), true, 'still armed');
+    // Add again and discard the changes: the department is added and the unsaved rename is dropped
+    await page.click('form[data-form=add-department] [type=submit]');
+    await page.waitFor(`!!document.querySelector('#confirm-ok')`, 5000);
+    assert.equal(await text(page, '#confirm-ok'), 'Discard changes and add');
+    await page.click('#confirm-ok');
+    await page.waitFor(`[...document.querySelectorAll('.dept-row input[name=name]')].some((i) => i.value === 'Asked First')`, 10000);
+    await page.settle();
+    assert.equal(await typed(page), orig.name, 'the unsaved rename was dropped');
+    assert.deepEqual(deptRow(Number(first)), orig);
+    assert.equal(writes(page, from, /\/api\/departments/).length, 1, 'one POST');
+    assert.equal(await armed(page), false);
+    // tidy up
+    const added = (await admin.req('GET', '/api/me')).json.all_departments.find((x) => x.name === 'Asked First');
+    assert.equal((await admin.req('DELETE', `/api/departments/${added.id}`)).status, 200);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('Departments & tools: saving a dialog form (My account phone) keeps the page guarded; a notification refresh waits and Refresh asks', { timeout: 90000 }, async () => {
+  const page = await openApp();
+  try {
+    await goHash(page, '#/setup/departments', `!!document.querySelector('.dept-row')`);
+    await edit(page, 'Edited, not saved');
+    await page.click('[data-act=my-account]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=my-phone]')`);
+    await sleep(250);
+    await page.type('#modal-root form[data-form=my-phone] [name=phone]', '+20 111');
+    await page.click('#modal-root form[data-form=my-phone] [type=submit]');
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent === 'Phone saved')`, 5000);
+    await page.click('#modal-root form[data-form=change-password] [data-act=modal-close]');
+    await page.waitFor(`!document.querySelector('#modal-root .modal')`);
+    assert.equal(await armed(page), true, 'the page is still guarded after the dialog saved');
+    // a notification arrives (8 wrong sign-ins for one email alert the coordinator): the poll shows "New updates" instead of redrawing
+    const ghost = `ghost.${Date.now()}@dentflow.local`;
+    for (let i = 0; i < 8; i++) await new Client(demo.base).login(ghost, 'x');
+    await page.waitFor(`!!document.querySelector('#refresh-note')`, 25000);
+    assert.equal(await typed(page), 'Edited, not saved', 'the typing survived the notification');
+    // Refresh asks first
+    await page.click('#refresh-note [data-act=apply-refresh]');
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
+    await stay(page);
+    assert.equal(await typed(page), 'Edited, not saved');
+    // and an in-app move still asks
+    await page.eval(`location.hash = '#/overview'`);
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await text(page, '#modal-root .modal .lead'), LEAVE);
+    await stay(page);
+    assert.equal(await typed(page), 'Edited, not saved');
+    assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
 });
 
@@ -220,19 +347,29 @@ test('My account: two new-password fields; a mismatch says so and sends nothing'
 });
 
 test('Overview: every ring has a legend item (label and number) in the U4 wording; at 390 the numbers sit in 2 equal columns', async () => {
+  // fix round 1: a department with a checklist item but no active project (Sales in the demo) says so instead of "0 verified submissions"
+  const admin = await as(demo, 'admin');
+  const sales = (await admin.req('GET', '/api/me')).json.departments.find((x) => x.key === 'sales');
+  assert.equal(sales.projects, 0, 'Sales has no active project in the demo data');
+  const tpl = await admin.req('POST', '/api/templates', { department_id: sales.id, name: 'Signed quotation' });
+  assert.equal(tpl.status, 200, tpl.text);
   const page = await openApp();
   try {
     await goHash(page, '#/overview', `!!document.querySelector('.dept-chip .ring')`);
-    const chips = await page.eval(`[...document.querySelectorAll('.dept-chip')].map((c) => ({ rings: c.querySelectorAll('.ring').length, items: [...c.querySelectorAll('.legend-item')].map((li) => ({ label: li.querySelector('.lg-label')?.textContent.trim(), n: li.querySelector('.lg-n')?.textContent.trim() })), title: c.getAttribute('title') || '', aria: c.getAttribute('aria-label') || '' }))`);
+    const chips = await page.eval(`[...document.querySelectorAll('.dept-chip')].map((c) => ({ name: c.querySelector('.name').textContent, rings: c.querySelectorAll('.ring').length, items: [...c.querySelectorAll('.legend-item')].map((li) => ({ label: li.querySelector('.lg-label')?.textContent.trim(), n: li.querySelector('.lg-n')?.textContent.trim() })), title: c.getAttribute('title') || '', aria: c.getAttribute('aria-label') || '' }))`);
     assert.ok(chips.length >= 5, J(chips));
     for (const c of chips) {
       assert.equal(c.rings, 1);
       assert.equal(c.items.length, 1, 'one legend item per ring: ' + J(c));
       assert.ok(c.items[0].label && /\d/.test(c.items[0].n || ''), 'label and number: ' + J(c));
-      assert.match(`${c.items[0].n} ${c.items[0].label}`, /^\d+ of \d+ checklist items verified$|^\d+ verified submissions?$/, J(c));
+      assert.match(`${c.items[0].n} ${c.items[0].label}`, /^\d+ of \d+ checklist items verified$|^\d+ verified submissions?$|^\d+ checklist items? · no active projects$/, J(c));
       assert.doesNotMatch(c.title + c.aria, /submissions verified/, 'the old wording is gone: ' + J(c));
     }
     assert.ok(chips.some((c) => /checklist items verified/.test(c.items[0].label)), 'Design (with checklist items) uses the checklist wording');
+    const s = chips.find((c) => c.name === sales.name);
+    assert.deepEqual(s.items[0], { label: 'checklist item · no active projects', n: '1' }, J(s));
+    assert.equal(s.title, '1 checklist item · no active projects');
+    assert.equal((await admin.req('DELETE', `/api/templates/${tpl.json.id}`)).status, 200);
     await page.setViewport(390, 844, true);
     await page.settle();
     const g = await page.eval(`(() => { const s = getComputedStyle(document.querySelector('.stats')); const cols = s.gridTemplateColumns.split(' ').filter(Boolean); return { display: s.display, cols, w: [...document.querySelectorAll('.stats .stat')].map((e) => Math.round(e.getBoundingClientRect().width)) }; })()`);

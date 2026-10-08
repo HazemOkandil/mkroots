@@ -67,7 +67,7 @@ test('the same department twice in one batch is refused', async () => {
   const a = deptRow(1);
   const r = await admin.req('PATCH', '/api/departments', { departments: [{ id: a.id, name: 'One' }, { id: a.id, name: 'Two' }] });
   assert.equal(r.status, 400, r.text);
-  assert.equal(r.json.department_id, a.id);
+  assert.deepEqual(r.json, { error: `${a.name}: listed twice.`, department_id: a.id }, 'the agreed "<Department name>: <reason>" format');
   assert.deepEqual(deptRow(a.id), a);
 });
 
@@ -103,6 +103,8 @@ test('branding: the GET payload no longer offers the sign-in photo; a stored pho
   assert.equal(g.status, 200);
   assert.equal('photo' in g.json, false, 'no photo key: ' + g.text);
   for (const k of ['name', 'tagline', 'logo', 'test']) assert.ok(k in g.json, k);
+  assert.equal((await new Client(d.base).req('GET', '/api/branding/photo')).status, 404, 'the old photo is no longer served (fix round 1)');
+  assert.equal((await admin.req('GET', '/api/branding/photo')).status, 404);
   assert.equal((await admin.upload('/api/branding/photo', 'new.png', Buffer.from('x'))).status, 404, 'no new photo can be uploaded');
   assert.equal((await admin.req('DELETE', '/api/branding/photo')).status, 404, 'the old photo is not deleted');
   assert.equal(fs.existsSync(path.join(dir, file)), true, 'the stored file is untouched');

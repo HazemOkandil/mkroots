@@ -528,10 +528,10 @@ const setting = (k, d) => { const r = q.get(`SELECT value FROM settings WHERE ke
 const brandFile = (k) => { const f = setting(k + '_file', ''); return f && fs.existsSync(path.join(BRAND_DIR, f)) ? f : ''; };
 route('GET', '/api/branding', () => ({ name: setting('company_name', 'MK Roots'), tagline: setting('tagline', 'Medical turnkey projects'),
   logo: brandFile('logo') ? '/api/branding/logo?v=' + encodeURIComponent(brandFile('logo')) : '', test: TEST_COPY }), { public: true });
-// 1.2 (decision 11): the sign-in page is fixed artwork, so the sign-in photo is no longer offered, uploaded or removed.
+// 1.2 (decision 11): the sign-in page is fixed artwork, so the sign-in photo is no longer offered, served, uploaded or removed.
 // A photo saved by 1.1 stays on disk and in settings, untouched, so 1.1 still finds it after a rollback.
 route('GET', '/api/branding/:kind', (ctx) => {
-  const k = ctx.params.kind; if (!['logo', 'photo'].includes(k)) notFound();
+  const k = ctx.params.kind; if (k !== 'logo') notFound();
   const f = brandFile(k); if (!f) notFound();
   const ext = path.extname(f).toLowerCase();
   ctx.res.writeHead(200, { 'Content-Type': MIME[ext] || 'image/png', 'Cache-Control': 'public, max-age=86400', 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': 'sandbox', ...(ext === '.svg' ? { 'Content-Disposition': 'attachment' } : {}) });
@@ -1275,8 +1275,8 @@ route('PATCH', '/api/departments', (ctx) => {
     if (!b || typeof b !== 'object' || int(b.id) == null) bad('Each department needs its id.');
     const id = int(b.id);
     const fail = (msg) => { throw new HttpError(400, msg, { department_id: id }); };
-    if (seen.has(id)) fail(`Department ${id} is in the list twice.`); seen.add(id);
     const d = dept(id); if (!d) fail(`Department ${id}: Department not found.`);
+    if (seen.has(id)) fail(`${d.name}: listed twice.`); seen.add(id);
     try { return [d, deptChanges(d, b)]; } catch (e) { if (e instanceof HttpError) fail(`${d.name}: ${e.message}`); throw e; }
   });
   tx(() => { for (const [d, c] of checked) saveDept(ctx.user, d, c); });

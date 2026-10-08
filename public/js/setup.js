@@ -1,5 +1,5 @@
 /* DentFlow Setup (people, checklist items, departments and tools, email, backup, access, branding) and My account. */
-import { S, VIEWS, ACT, FORM, api, modal, confirmModal, toast, reload, renderView, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
+import { S, VIEWS, ACT, FORM, api, modal, confirmModal, confirmLeave, discardEdits, formDirty, toast, reload, renderView, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
 import { esc, ago, ROLE, icon } from './format.js';
 import { deptOptions } from './dept.js';
 import { dropzone } from './upload.js';
@@ -99,6 +99,8 @@ function userForm(u) {
 
 VIEWS.setup = (a) => viewSetup(a || (isAdmin() ? 'people' : 'tasks'));
 
+const unsavedDepts = () => formDirty('save-departments'); // department changes typed but not saved yet
+
 // My account: the new password is asked for twice (spec 7.6); a mismatch is caught here and nothing is sent.
 const PW_FIELDS = `<label class="field"><span>Current password</span><input class="input" name="current" type="password" autocomplete="current-password" required></label>
   <label class="field"><span>New password (8+ characters)</span><input class="input" name="next" type="password" minlength="8" autocomplete="new-password" required></label>
@@ -131,8 +133,12 @@ Object.assign(ACT, {
     <form data-form="my-prefs" class="mb-16"><label class="check"><input type="checkbox" name="email_notify" ${S.me.email_notify ? 'checked' : ''}> Email me my notifications</label></form>
     <form data-form="my-phone" class="mb-16"><label class="field"><span>Phone (shown to your team)</span><input class="input" name="phone" type="tel" maxlength="40" value="${esc(S.me.phone || '')}" placeholder="+20 …" autocomplete="tel"></label><div class="form-error"></div><div class="form-actions"><button class="btn sm" type="submit">Save phone</button></div></form>
     <form data-form="change-password"><h3 class="mb-12">Change password</h3>${PW_FIELDS}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button><button class="btn primary" type="submit">Save password</button></div></form>`),
-  'del-department': (el) => confirmModal(`Remove ${esc(el.dataset.name)}?`, 'If it has no people or history it is deleted. Otherwise it is hidden from everyone and its history is kept — you can restore it later.', 'Remove', async () => { const r = await api.del(`/api/departments/${el.dataset.id}`); await refreshMe(); toast(r.hidden ? 'Department hidden' : 'Department removed'); reload(); }, true),
-  'restore-department': async (el) => { try { await api.patch(`/api/departments/${el.dataset.id}`, { active: 1 }); await refreshMe(); toast('Department restored'); reload(); } catch (e) { toast(e.message, 'err'); } },
+  // Remove, Restore and Add department redraw the page, so unsaved department changes are asked about first (the leave question)
+  'del-department': (el) => { const ask = () => confirmModal(`Remove ${esc(el.dataset.name)}?`, 'If it has no people or history it is deleted. Otherwise it is hidden from everyone and its history is kept — you can restore it later.', 'Remove', async () => { const r = await api.del(`/api/departments/${el.dataset.id}`); await refreshMe(); toast(r.hidden ? 'Department hidden' : 'Department removed'); reload(); }, true);
+    if (unsavedDepts()) confirmLeave(() => { discardEdits(); setTimeout(ask, 0); }, 'Discard changes'); else ask(); }, // the Remove question opens after this one has closed
+  'restore-department': async (el) => { const restore = async () => { await api.patch(`/api/departments/${el.dataset.id}`, { active: 1 }); await refreshMe(); toast('Department restored'); };
+    if (unsavedDepts()) { confirmLeave(async () => { discardEdits(); await restore(); }, 'Discard changes and restore'); return; }
+    try { await restore(); reload(); } catch (e) { toast(e.message, 'err'); } },
   'test-email': async (el) => { el.disabled = true; try { const r = await api.post('/api/settings/test-email', {}); toast('Test email sent to ' + r.to); } catch (e) { toast(e.message, 'err'); } finally { el.disabled = false; } }, // no reload: it would wipe SMTP fields typed but not saved yet
   'run-backup': async (el) => { el.disabled = true; try { const r = await api.post('/api/backup/run'); toast('Backup done'); reload(); } catch (e) { toast(e.message, 'err'); el.disabled = false; } },
   'email-login': (el) => confirmModal(S.test ? `Make a new password for ${esc(el.dataset.name)}?` : `Email a new password to ${esc(el.dataset.name)}?`,
@@ -180,7 +186,9 @@ Object.assign(FORM, {
     try { await api.patch('/api/departments', { departments: changed }); }
     catch (e) { const row = e.data && e.data.department_id && f.querySelector(`.dept-row[data-dept-id="${Number(e.data.department_id)}"]`); if (row) row.classList.add('has-error'); throw e; } // the message (with the department's name) shows next to Save
     S.dirty = false; await refreshMe(); toast('Departments saved'); reload(); },
-  'add-department': async (f, d) => { await api.post('/api/departments', d); await refreshMe(); toast('Department added'); reload(); },
+  'add-department': async (f, d) => { const add = async () => { await api.post('/api/departments', d); await refreshMe(); toast('Department added'); };
+    if (unsavedDepts()) { confirmLeave(async () => { discardEdits(); await add(); }, 'Discard changes and add'); return; } // the typed name stays if they choose Stay
+    await add(); reload(); },
 });
 document.addEventListener('change', (ev) => {
   const t = ev.target;

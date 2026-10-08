@@ -20,7 +20,7 @@ export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="emp
 
 // ---------------------------------------------------------------- state
 // Shared mutable state lives here and only here (modules never reassign an imported binding).
-export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
+export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), leaveUndo: '', curDf: 0, popDf: 0, depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
 export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
@@ -134,31 +134,38 @@ export async function renderView(parts) {
   HOOKS.afterRender?.();
   if (S.refocusTo) { $(`#app [data-to="${CSS.escape(S.refocusTo)}"]`)?.focus(); S.refocusTo = null; } // back to the card the drawer was opened from
 }
-export async function reload() { if (S.me && !$('#modal-root').firstChild) { S.dirty = false; if (!S.stale) refreshNote(false); if ($('#drawer-root').firstChild && S.proj) UI.openProject(S.proj.project.id, S.projTab, true); if (S.baseParts) renderView(S.baseParts); } }
+export async function reload() { if (S.me && !$('#modal-root').firstChild) { discardEdits(); if (!S.stale) refreshNote(false); if ($('#drawer-root').firstChild && S.proj) UI.openProject(S.proj.project.id, S.projTab, true); if (S.baseParts) renderView(S.baseParts); } }
 try { history.scrollRestoration = 'manual'; } catch { /* older browsers keep their own restoring */ }
 // Browsers fire popstate for Back/Forward and also for a followed link or a typed #address. Every history entry we have shown carries a tag
 // in its state, so only a return to a tagged entry counts as Back/Forward.
-export const tagEntry = () => { try { if (!(history.state && history.state.df)) history.replaceState({ df: ++S.navSeq }, ''); } catch { /* the address bar is not ours to tag */ } };
-window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state.df); });
+// The tags count up along the history list, so the tag of the entry being left (S.curDf) and of the one arrived at (S.popDf) tell Back from Forward.
+export const tagEntry = () => { try { if (!(history.state && history.state.df)) history.replaceState({ df: ++S.navSeq }, ''); S.curDf = history.state.df; } catch { /* the address bar is not ours to tag */ } };
+window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state.df); S.popDf = S.popNav ? ev.state.df : 0; });
 // Leaving a page that saves as a whole (it returned leaveWarn, e.g. Setup → Departments & tools) with unsaved changes (S.dirty) asks first
-// (spec 17.16). An in-app move puts the old address back without re-rendering, so everything typed stays, and opens the confirm; Leave
-// then goes on to the address that was asked for. Closing or reloading the tab gets the browser's own prompt.
-const leaveGuarded = () => !!(S.me && S.dirty && S.leaveWarn);
+// (spec 17.16). An in-app move steps back through history to the page with the edits, without re-rendering, so everything typed stays
+// and no history entry is overwritten: a link (a new entry) is undone with Back, the browser's Back with Forward and Forward with Back.
+// Then the confirm opens; Leave goes on to where the person was heading. Closing or reloading the tab gets the browser's own prompt.
+export const leaveGuarded = () => !!(S.me && S.dirty && S.leaveWarn);
+// The one wording of the question, also asked by on-page actions that would redraw the page (Remove, Restore, Add department).
+export const confirmLeave = (onOk, okLabel = 'Leave') => confirmModal('Unsaved changes', `You have unsaved changes in ${esc(S.leaveWarn || 'this page')}. Leave without saving?`, okLabel, onOk, true, { cancel: 'Stay' });
+export const discardEdits = () => { S.dirty = false; S.dirtyForms.clear(); };
 function leaveGuard(ev) {
+  if (S.leaveUndo) { const back = S.leaveUndo; S.leaveUndo = ''; S.popNav = false; if (location.hash === back) return true; } // our own step back: nothing to draw
   if (!leaveGuarded()) return false;
-  const to = location.hash;
-  try { history.replaceState(history.state, '', ev.oldURL); } catch { return false; }
+  const to = location.hash, step = S.popNav && S.popDf && S.curDf && S.popDf !== S.curDf ? (S.popDf < S.curDf ? -1 : 1) : 0; // -1 Back, +1 Forward, 0 a new entry
   S.popNav = false;
-  confirmModal('Unsaved changes', `You have unsaved changes in ${esc(S.leaveWarn)}. Leave without saving?`, 'Leave', () => {
-    S.dirty = false; S.baseParts = null; // the confirm's own reload() then has no page to redraw; the move below draws the new one
-    location.hash = to;
-  }, true, { cancel: 'Stay' });
+  try { S.leaveUndo = new URL(ev.oldURL).hash; } catch { return false; }
+  history.go(step ? -step : -1);
+  confirmLeave(() => {
+    discardEdits(); S.baseParts = null; // the confirm's own reload() then has no page to redraw; the move below draws the new one
+    if (step) history.go(step); else location.hash = to;
+  });
   return true;
 }
 window.addEventListener('beforeunload', (ev) => { if (leaveGuarded()) { ev.preventDefault(); ev.returnValue = ''; } });
 window.addEventListener('hashchange', (ev) => { if (leaveGuard(ev)) return;
   try { S.scrollMap[new URL(ev.oldURL).hash] = window.scrollY; } catch { /* no old address to remember */ }
-  tagEntry(); S.dirty = false; if (!S.stale) refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); }); // a "new version" note stays: moving about does not fetch the new files
+  tagEntry(); discardEdits(); if (!S.stale) refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); }); // a "new version" note stays: moving about does not fetch the new files
 // "New updates" note shown instead of re-rendering while someone is typing in a form
 export function refreshNote(show) { let el = $('#refresh-note'); if (!show) { if (el) el.remove(); return; } if (el) return; el = document.createElement('div'); el.id = 'refresh-note'; el.className = 'toast action';
   el.innerHTML = '<span>New updates</span><button type="button" class="btn sm" data-act="apply-refresh">Refresh</button><button type="button" class="btn sm quiet" data-act="dismiss-refresh" aria-label="Dismiss">' + icon('x') + '</button>'; $('#toast-root').appendChild(el); }
@@ -206,7 +213,8 @@ export const fd = (form) => Object.fromEntries(new FormData(form).entries());
 
 Object.assign(ACT, {
   go: (el) => go(el.dataset.to),
-  'apply-refresh': () => { if (S.stale) { location.reload(); return; } refreshNote(false); S.dirty = false; reload(); }, // a new version needs the new files: a whole-page reload
+  // a new version needs the new files: a whole-page reload. Unsaved changes on a guarded page are asked about first.
+  'apply-refresh': () => { const go = () => { discardEdits(); if (S.stale) { location.reload(); return; } refreshNote(false); reload(); }; if (leaveGuarded()) confirmLeave(go); else go(); },
   'dismiss-refresh': () => { S.stale = false; refreshNote(false); },
   'modal-close': () => closeModal(),
   'modal-back': (el, ev) => { if (ev.target === el) closeModal(); },
@@ -249,7 +257,7 @@ document.addEventListener('submit', async (ev) => {
   try {
     if (btn) { btn.disabled = true; if (name === 'login') btn.textContent = 'Signing in…'; }
     f.setAttribute('aria-busy', 'true');
-    await FORM[name](f, fd(f)); S.dirty = false;
+    await FORM[name](f, fd(f)); settleDirty(f);
   } catch (e) {
     if (f.closest(FIELD_PAGES)) { // the sign-in pages and dialog forms: a refused form marks its empty required fields and the cursor goes to the first one
       for (const i of f.querySelectorAll('input[required], textarea[required], select[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
@@ -265,7 +273,16 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') { if ($('#modal-root').firstChild) closeModal(); else if ($('#notif-panel') && !$('#notif-panel').classList.contains('hide')) { ACT['notif-close'](); $('.bell')?.focus(); } else if (S.railOpen) { ACT['rail-close'](); $('.menu-btn')?.focus(); } else if ($('#drawer-root').firstChild) go(basePath()); }
 });
 // edits not yet saved: auto-refresh waits (see startPolling) instead of wiping them
-const markDirty = (ev) => { const t = ev.target; if (t.closest && (t.closest('#app form, #drawer-root form') || t.matches('input[data-level]'))) S.dirty = true; };
+// S.dirtyForms remembers which page or drawer forms hold the typing, so saving one form (or a dialog such as My account) does not wipe out
+// the unsaved state of another (the Departments page under it).
+const markDirty = (ev) => { const t = ev.target; if (!t.closest) return; const f = t.closest('#app form, #drawer-root form'); if (f) S.dirtyForms.add(f); if (f || t.matches('input[data-level]')) S.dirty = true; };
+function settleDirty(f) {
+  S.dirtyForms.delete(f);
+  for (const x of S.dirtyForms) if (!x.isConnected) S.dirtyForms.delete(x); // redrawn away
+  if (!S.dirtyForms.size && !f.closest('#modal-root')) S.dirty = false; // a dialog's form never cleans the page under it
+}
+// True while a given page form holds unsaved typing.
+export const formDirty = (name) => S.dirty && [...S.dirtyForms].some((x) => x.isConnected && x.dataset.form === name);
 document.addEventListener('input', markDirty); document.addEventListener('change', markDirty);
 // a field marked as missing is no longer missing once something is typed into it
 document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches && t.matches('[aria-invalid="true"]') && t.closest(FIELD_PAGES)) t.setAttribute('aria-invalid', 'false'); });
