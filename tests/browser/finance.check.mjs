@@ -243,6 +243,38 @@ test('chart: readable axes (F27 .fxaxis), bars and line in the gold colours, too
   } finally { await page.close(); }
 });
 
+// Task 28 (carried from Task 18): chart columns are named for screen readers, the chart's selects are labelled in the page's language,
+// and recent entries show their dates as DD/MM/YYYY (Western digits, isolated left-to-right), like every accounting date.
+test('chart columns carry the period and its totals; the selects are labelled in Arabic or English; recent-entry dates are DD/MM/YYYY', async () => {
+  const page = await openApp('admin');
+  try {
+    for (const lang of ['ar', 'en']) {
+      await openFinance(page, lang);
+      const d = await page.eval(`(async () => { const r = await fetch('/api/fin/overview?range=12w&cost_center='); return r.json(); })()`);
+      const cols = await page.eval(`[...document.querySelectorAll('.fchart .fcol')].map((c) => ({ label: c.getAttribute('aria-label') || '', role: c.getAttribute('role'), tab: c.tabIndex }))`);
+      assert.equal(cols.length, d.series.length, J(cols));
+      const money = (n) => Number(n).toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const words = lang === 'ar' ? ['الإيرادات', 'المصروفات', 'الصافي'] : ['Income', 'Expenses', 'Net'];
+      cols.forEach((c, i) => {
+        const b = d.series[i];
+        assert.equal(c.tab, 0, 'each column can be reached with Tab'); assert.equal(c.role, 'img', `a named graphic: ${J(c)}`);
+        for (const w of words) assert.ok(c.label.includes(w), `${lang} column ${i}: ${J(c.label)} names ${w}`);
+        for (const v of [b.income, b.expenses, b.net]) assert.ok(c.label.includes(money(v)), `${lang} column ${i}: ${J(c.label)} carries ${money(v)}`);
+        assert.ok(!/[‎‏]/.test(c.label), 'no direction marks');
+        assert.match(c.label, /\d{1,2}/, `${lang} column ${i}: the period is named: ${J(c.label)}`);
+      });
+      if (lang === 'ar') for (const c of cols) assert.ok(!/[A-Za-z]{3,}/.test(c.label), `an Arabic label: ${J(c.label)}`);
+      const sel = await page.eval(`[...document.querySelectorAll('.fhero select')].map((s) => s.getAttribute('aria-label'))`);
+      assert.deepEqual(sel, lang === 'ar' ? ['الفترة', 'مركز التكلفة'] : ['Period', 'Cost center'], `${lang}: ${J(sel)}`);
+      const rec = await page.eval(`[...document.querySelectorAll('.frec .frow small')].map((s) => { const b = s.querySelector('bdi[dir=ltr]'); return { date: b ? b.textContent : null, text: s.textContent }; })`);
+      assert.ok(rec.length > 0, 'recent entries are listed');
+      for (const r of rec) assert.match(r.date || '', /^\d{2}\/\d{2}\/\d{4}$/, `${lang}: ${J(r)}`);
+      assert.deepEqual(rec.map((r) => r.date), d.recent.slice(0, 5).map((x) => x.date.split('-').reverse().join('/')), `${lang}: the dates of the entries themselves`);
+    }
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});
+
 // ------------------------------------------------------------------------------------------------ storage guarded, phones
 test('Finance still opens when the browser refuses its stored settings (every localStorage access is guarded)', async () => {
   const page = await openApp('admin');
@@ -258,15 +290,22 @@ test('Finance still opens when the browser refuses its stored settings (every lo
   } finally { await page.close(); }
 });
 
-test('phones (390): no sideways scroll; the menu shows its words; stat tiles in two even columns', async () => {
+test('phones (390): no sideways scroll; the menu shows its words; Back and the language switch are visible; stat tiles in two even columns', async () => {
   const page = await openApp('admin', { width: 390, height: 844, mobile: true });
   try {
-    for (const lang of ['ar', 'en']) for (const sub of ['overview', 'projects', 'journal']) {
+    for (const lang of ['ar', 'en']) for (const sub of SUBS) {
       await openFinance(page, lang, sub);
       assert.equal(await noHorizontalScroll(page), true, `${lang} ${sub}: scrollWidth=${await page.eval('document.documentElement.scrollWidth')}`);
       const labels = await page.eval(`[...document.querySelectorAll('.fin-nav .nav')].map((n) => { const r = n.getBoundingClientRect(); return { t: n.textContent.trim(), w: r.width, inside: r.left >= -1 && r.right <= innerWidth + 1 }; })`);
       assert.equal(labels.length, 6);
       for (const l of labels) assert.ok(l.t.length > 1 && l.w > 0 && l.inside, `${lang} ${sub}: ${J(l)}`);
+      // the way back to DentFlow and the language switch stay on screen (inside the window, not covered, not cut off)
+      const foot = await page.eval(`[...document.querySelectorAll('.fin-back, .fin-toggle button')].map((e) => { const r = e.getBoundingClientRect(), s = getComputedStyle(e), x = r.left + r.width / 2, y = r.top + r.height / 2;
+        e.scrollIntoView({ block: 'center' }); const q = e.getBoundingClientRect(), top = document.elementFromPoint(q.left + q.width / 2, q.top + q.height / 2);
+        return { t: e.textContent.trim(), w: r.width, h: r.height, in: r.left >= -1 && r.right <= innerWidth + 1, vis: s.visibility === 'visible' && s.display !== 'none', hit: !!top && (e === top || e.contains(top)) }; })`);
+      assert.equal(foot.length, 3, `${lang} ${sub}: Back plus two language buttons: ${J(foot)}`);
+      for (const f of foot) assert.ok(f.t.length > 1 && f.w > 0 && f.h > 0 && f.in && f.vis && f.hit, `${lang} ${sub}: ${J(f)}`);
+      await page.eval('scrollTo(0, 0)');
       if (sub === 'projects') {
         const tiles = await page.eval(`[...document.querySelectorAll('.fboard-top .fstat')].map((t) => Math.round(t.getBoundingClientRect().width))`);
         assert.equal(tiles.length, 4); assert.ok(Math.abs(tiles[0] - tiles[1]) <= 1 && tiles[0] < 200, J(tiles));

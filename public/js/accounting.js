@@ -1,12 +1,18 @@
 /* DentFlow accounting: Journal, Chart of accounts, Trial balance, P&L, the project Finance tab, and their Arabic/English labels.
    The language in use is S.accEn (false = Arabic, the default in DentFlow; Finance can switch it with accLang). */
 import { S, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, modsOf } from './core.js';
-import { esc, fmtMoney, accDate, localDate, icon } from './format.js';
+import { esc, fmtMoney, accDate, localDate, icon, pickLang } from './format.js';
 
 export const rtl = (html) => (S.accEn ? `<div class="ar-en">${html}</div>` : `<div dir="rtl" lang="ar" class="ar">${html}</div>`);
 export const L = (ar, en) => (S.accEn ? en : ar); // ledger-screen strings added after the AR_EN table
 const accById = (id) => ((S.acc && S.acc.accounts) || []).find((a) => a.id === Number(id)) || {};
 const accName = (a) => (S.accEn && (a.name_en || a.account_name_en || accById(a.account_id).name_en)) || a.name || a.account_name || ''; // English mode shows name_en where the accountant gave one
+// Text people typed (account, project, person and company names, memos) is shown as it was written. On an Arabic screen it may hold
+// Latin words, so it is marked .latin-ok: everything else on an Arabic accounting screen is Arabic (spec §7.5).
+export const typed = (html, tag = 'span') => `<${tag} class="latin-ok" dir="auto">${html}</${tag}>`;
+// A cost center's name for the screen. The sector is named in both languages ("قطاع الأجهزة الطبية — Medical Devices"): it shows the part for
+// the screen's language. A project's cost center is the project's own name and is shown whole. list: the cost centers the page has loaded.
+export const ccText = (name, list = S.acc && S.acc.cost_centers) => ((list || []).some((c) => c.kind === 'sector' && c.name === name) ? pickLang(name, !S.accEn) : name || '');
 export const AR = {
   journal: 'دفتر اليومية', accounts: 'شجرة الحسابات', trial: 'ميزان المراجعة', pnl: 'قائمة الدخل',
   newEntry: 'قيد جديد', addAccount: 'إضافة حساب', ledger: 'كشف الحساب', edit: 'تعديل', deleteW: 'حذف', cancel: 'إلغاء', close: 'إغلاق',
@@ -41,7 +47,7 @@ export const AR_EN = { journal: 'Journal', accounts: 'Chart of accounts', trial:
   ccNone: 'None', ccDevices: 'Medical Devices sector', ccProject: 'Per project', ccAny: 'Sector or project', add: 'Add', returnTitle: 'Return this entry', whatChange: 'What needs to change?', voidTitle: 'Void this posted entry',
   voidLead: 'It stays in the record marked void and stops counting in reports.', reason: 'Reason', postConfirmTitle: 'Verify and post this entry?', postConfirmLead: 'Once posted it counts in every report and can only be voided, not edited.',
   deleteDraftTitle: 'Delete this draft?', deleteDraftLead: 'It was never posted, so nothing else changes.', memoPh: 'e.g. Deposit — Nile Dental Center contract', numPh: 'e.g. 5215' };
-const AR_MEMO = { memoPh: 'مثال: دفعة مقدمة — عقد Nile Dental Center', numPh: 'مثال: 5215' };
+const AR_MEMO = { memoPh: 'مثال: دفعة مقدمة — عقد عيادة النيل لطب الأسنان', numPh: 'مثال: 5215' };
 // accLang('ar' | 'en'): the labels of every accounting screen follow it, and S.accEn records it (api.req reads it to pick the message language).
 export function accLang(lang) { Object.assign(AR, lang === 'en' ? AR_EN : { ...AR_SAVED, ...AR_MEMO }); S.accEn = lang === 'en'; }
 accLang('ar');
@@ -51,9 +57,9 @@ export const canAccPost = () => isOversight() || (S.me.role === 'lead' && modsOf
 function entryRow(e) {
   const st = { draft: [AR.awaiting, 'submitted'], posted: [AR.posted, 'verified'], void: [AR.voidStatus, 'declined'] }[e.status];
   const mine = e.created_by === S.me.id;
-  return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span><span class="ttl" dir="auto">${esc(e.memo) || AR.newEntry}</span><span class="status ${st[1]}">${st[0]}</span></div>
-    <div class="muted small">${accDate(e.date)} · <span class="num">${fmtMoney(e.total)}</span> · <bdi>${esc(e.created_by_name)}</bdi>${e.posted_by_name ? ` · ${AR.verifiedBy} <bdi>${esc(e.posted_by_name)}</bdi>` : ''}${e.return_note ? ` · <span class="red">${esc(e.return_note)}</span>` : ''}</div>
-    <div class="tbl-wrap"><table class="tbl lines"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.number)} · ${esc(accName(l))}${l.cost_center_name ? `<span class="muted"> — ${esc(l.cost_center_name)}</span>` : ''}${l.memo ? `<div class="tiny muted">${esc(l.memo)}</div>` : ''}</td><td class="right num">${l.debit ? fmtMoney(l.debit) : ''}</td><td class="right num">${l.credit ? fmtMoney(l.credit) : ''}</td></tr>`).join('')}</tbody></table></div></div>
+  return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span>${e.memo ? `<span class="ttl latin-ok" dir="auto">${esc(e.memo)}</span>` : `<span class="ttl">${AR.newEntry}</span>`}<span class="status ${st[1]}">${st[0]}</span></div>
+    <div class="muted small">${accDate(e.date)} · <span class="num">${fmtMoney(e.total)}</span> · ${typed(esc(e.created_by_name), 'bdi')}${e.posted_by_name ? ` · ${AR.verifiedBy} ${typed(esc(e.posted_by_name), 'bdi')}` : ''}${e.return_note ? ` · <span class="red latin-ok" dir="auto">${esc(e.return_note)}</span>` : ''}</div>
+    <div class="tbl-wrap"><table class="tbl lines"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.number)} · ${typed(esc(accName(l)))}${l.cost_center_name ? `<span class="muted"> — ${typed(esc(ccText(l.cost_center_name)))}</span>` : ''}${l.memo ? `<div class="tiny muted latin-ok" dir="auto">${esc(l.memo)}</div>` : ''}</td><td class="right num">${l.debit ? fmtMoney(l.debit) : ''}</td><td class="right num">${l.credit ? fmtMoney(l.credit) : ''}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="row">${e.status === 'draft' && canAccPost() && !mine && e.edited_by !== S.me.id ? `<button class="btn sm" data-act="entry-post" data-id="${e.id}">${AR.verifyPost}</button>` : ''}${e.status === 'draft' && canAccPost() && !mine ? `<button class="btn sm" data-act="entry-return" data-id="${e.id}">${AR.returnW}</button>` : ''}
       ${e.status === 'draft' && (mine || canAccPost()) ? `<button class="btn sm quiet" data-act="entry-edit" data-id="${e.id}">${AR.edit}</button><button class="btn sm quiet danger" data-act="entry-delete" data-id="${e.id}">${AR.deleteW}</button>` : ''}
       ${e.status === 'posted' && canAccPost() ? `<button class="btn sm quiet danger" data-act="entry-void" data-id="${e.id}">${AR.voidW}</button>` : ''}</div></div></div>`;
@@ -62,7 +68,7 @@ export async function accountingView(dep, sub) {
   const subs = [['journal', AR.journal], ['accounts', AR.accounts], ['trial', AR.trial], ['pnl', AR.pnl]];
   const nav = `<div class="tabs sub acc-nav" role="group" aria-label="${L('أقسام المحاسبة', 'Accounting')}">${subs.map(([k, l]) => `<button type="button" class="tab ${sub === k ? 'active' : ''}" data-act="acc-sub" data-sub="${k}"${sub === k ? ' aria-pressed="true"' : ' aria-pressed="false"'}>${l}</button>`).join('')}</div>`;
   if (sub === 'journal') {
-    if (S.accEn && !S.acc) try { S.acc = await api.get('/api/acc/accounts'); } catch { /* names fall back to Arabic */ }
+    if (!S.acc) try { S.acc = await api.get('/api/acc/accounts'); } catch { /* names fall back to Arabic, the sector to its full two-language name */ }
     const d = await api.get('/api/acc/entries'); const drafts = d.entries.filter((e) => e.status === 'draft'), rest = d.entries.filter((e) => e.status !== 'draft');
     return rtl(nav + `${drafts.length ? `<div class="section-title"><h2>${AR.awaitingSection}</h2><span class="muted">${drafts.length}</span></div><div class="panel list mb-24">${drafts.map(entryRow).join('')}</div>` : ''}
       <div class="section-title"><h2>${AR.postedSection}</h2><span class="muted">${rest.length}</span></div><div class="panel list">${rest.length ? rest.map(entryRow).join('') : empty(AR.noEntries, AR.noEntriesSub)}</div>`);
@@ -71,22 +77,23 @@ export async function accountingView(dep, sub) {
   if (sub === 'accounts') {
     const CC = { none: '', devices: AR.ccDevices, project: AR.ccProject, any: AR.ccAny };
     return rtl(nav + `<div class="row between mb-12"><p class="muted small">${AR.seededNote}</p>${canAccPost() ? `<button class="btn sm" data-act="new-account">${AR.addAccount}</button>` : ''}</div>
-      <div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>${AR.number}</th><th>${AR.account}</th><th>${AR.nature}</th><th>${AR.costCenter}</th><th></th></tr></thead><tbody>${A.accounts.map((a) => `<tr class="lvl-${esc(a.level)} ${a.active ? '' : 'inactive'}"><td>${esc(a.number)}</td><td class="indent">${S.accEn && a.name_en ? `${esc(a.name_en)}<div class="tiny muted" dir="rtl" lang="ar">${esc(a.name)}</div>` : `${esc(a.name)}${a.name_en ? `<div class="tiny muted">${esc(a.name_en)}</div>` : ''}`}</td><td class="muted">${a.nature === 'debit' ? AR.debit : a.nature === 'credit' ? AR.credit : AR.debit + ' / ' + AR.credit}</td><td class="muted small">${CC[a.cc_type]}</td><td class="right">${a.level === 'detail' ? `<button class="btn sm quiet" data-act="acc-ledger" data-id="${a.id}">${AR.ledger}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`);
+      <div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>${AR.number}</th><th>${AR.account}</th><th>${AR.nature}</th><th>${AR.costCenter}</th><th></th></tr></thead><tbody>${A.accounts.map((a) => `<tr class="lvl-${esc(a.level)} ${a.active ? '' : 'inactive'}"><td>${esc(a.number)}</td><td class="indent">${S.accEn && a.name_en ? `${typed(esc(a.name_en))}<div class="tiny muted" dir="rtl" lang="ar">${esc(a.name)}</div>` : typed(esc(a.name))}</td><td class="muted">${a.nature === 'debit' ? AR.debit : a.nature === 'credit' ? AR.credit : AR.debit + ' / ' + AR.credit}</td><td class="muted small">${CC[a.cc_type]}</td><td class="right">${a.level === 'detail' ? `<button class="btn sm quiet" data-act="acc-ledger" data-id="${a.id}">${AR.ledger}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>`);
   }
-  const ccSel = `<select class="select cc-pick" data-acc-cc aria-label="${AR.costCenter}"><option value="">${AR.wholeCompany}</option>${A.cost_centers.map((c) => `<option value="${c.id}" ${String(S.accCC || '') === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select>`;
-  const range = `<input class="input w-auto" type="date" data-acc-from value="${S.accFrom || ''}" aria-label="${AR.from}"><input class="input w-auto" type="date" data-acc-to value="${S.accTo || ''}" aria-label="${AR.to}">`;
+  const ccSel = `<select class="select cc-pick" data-acc-cc aria-label="${AR.costCenter}"><option value="">${AR.wholeCompany}</option>${ccSorted(A.cost_centers).map((c) => `<option value="${c.id}"${c.kind === 'project' ? ' class="latin-ok"' : ''} ${String(S.accCC || '') === String(c.id) ? 'selected' : ''}>${esc(ccText(c.name))}</option>`).join('')}</select>`;
+  // the period of the report: two dates with their words beside them (From / To), not only a screen-reader label
+  const range = `<label class="filter-date"><span>${AR.from}</span><input class="input w-auto" type="date" data-acc-from value="${S.accFrom || ''}"></label><label class="filter-date"><span>${AR.to}</span><input class="input w-auto" type="date" data-acc-to value="${S.accTo || ''}"></label>`;
   const qs = `?cost_center=${S.accCC || ''}&from=${S.accFrom || ''}&to=${S.accTo || ''}`;
   if (sub === 'trial') {
     const t = await api.get('/api/acc/reports/trial-balance' + qs);
     // one cost center is only part of each entry (VAT, bank and cash lines carry none), so a filtered view never has to balance
     const ok = Math.abs(t.totals.debit - t.totals.credit) < 0.005, ccNote = S.accCC ? `<p class="note-box">${L('عرض مركز تكلفة واحد: السطور التي ليس لها مركز تكلفة (ضريبة القيمة المضافة، البنوك، الخزينة) مستبعدة، لذلك لا يلزم أن يتساوى المدين والدائن هنا.', 'Showing one cost center: lines without a cost center (VAT, bank, cash) are left out, so debits and credits are not expected to match here.')}</p>` : '';
     return rtl(nav + `<div class="filters">${ccSel}${range}</div>${ccNote}<div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>${AR.number}</th><th>${AR.account}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th class="right">${AR.balance}</th></tr></thead><tbody>
-      ${t.rows.filter((r) => r.debit || r.credit).map((r) => `<tr class="lvl-${esc(r.level)}"><td>${esc(r.number)}</td><td class="indent">${esc(accName(r))}</td><td class="right num">${fmtMoney(r.debit)}</td><td class="right num">${fmtMoney(r.credit)}</td><td class="right"><span class="num">${fmtMoney(Math.abs(r.balance))}</span> ${r.balance ? (r.balance > 0 ? AR.debit : AR.credit) : ''}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${AR.nothingRange}</td></tr>`}
+      ${t.rows.filter((r) => r.debit || r.credit).map((r) => `<tr class="lvl-${esc(r.level)}"><td>${esc(r.number)}</td><td class="indent">${typed(esc(accName(r)))}</td><td class="right num">${fmtMoney(r.debit)}</td><td class="right num">${fmtMoney(r.credit)}</td><td class="right"><span class="num">${fmtMoney(Math.abs(r.balance))}</span> ${r.balance ? (r.balance > 0 ? AR.debit : AR.credit) : ''}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${AR.nothingRange}</td></tr>`}
       </tbody><tfoot><tr class="total"><td></td><td>${AR.totalDetail}</td><td class="right num">${fmtMoney(t.totals.debit)}</td><td class="right num">${fmtMoney(t.totals.credit)}</td><td class="right ${S.accCC ? 'muted' : ok ? 'positive' : 'red'}">${S.accCC ? '—' : ok ? AR.balanced : AR.outOfBalance}</td></tr></tfoot></table></div>`);
   }
   if (sub === 'pnl') {
     const r = await api.get('/api/acc/reports/pnl' + qs);
-    const block = (title, rows) => `<div class="panel mb-16"><div class="panel-head"><h3>${title}</h3></div><div class="tbl-wrap"><table class="tbl"><tbody>${rows.filter((x) => x.amount).map((x) => `<tr><td>${esc(x.number)} · ${esc(accName(x))}</td><td class="right num">${fmtMoney(x.amount)}</td></tr>`).join('') || `<tr><td class="muted">${AR.nothingRange}</td><td></td></tr>`}</tbody></table></div></div>`;
+    const block = (title, rows) => `<div class="panel mb-16"><div class="panel-head"><h3>${title}</h3></div><div class="tbl-wrap"><table class="tbl"><tbody>${rows.filter((x) => x.amount).map((x) => `<tr><td>${esc(x.number)} · ${typed(esc(accName(x)))}</td><td class="right num">${fmtMoney(x.amount)}</td></tr>`).join('') || `<tr><td class="muted">${AR.nothingRange}</td><td></td></tr>`}</tbody></table></div></div>`;
     return rtl(nav + `<div class="filters">${ccSel}${range}</div><div class="stats"><div class="stat"><div class="n num">${fmtMoney(r.totals.revenue)}</div><div class="l">${AR.revenue}</div></div><div class="stat"><div class="n num">${fmtMoney(r.totals.expenses)}</div><div class="l">${AR.expenses}</div></div><div class="stat"><div class="n num ${r.totals.net < 0 ? 'red' : 'positive'}">${fmtMoney(r.totals.net)}</div><div class="l">${r.totals.net < 0 ? AR.netLoss : AR.netProfit}</div></div></div>${block(AR.revenue, r.revenue)}${block(AR.expenses, r.expenses)}`);
   }
   return rtl(nav);
@@ -97,34 +104,90 @@ export async function loadFinance(pid) {
   try { const f = await api.get(`/api/projects/${pid}/finance`);
     el.innerHTML = rtl(`<div class="kv"><div><div class="n num">${fmtMoney(f.revenue)}</div><div class="l">${AR.revenueBooked}</div></div><div><div class="n num">${fmtMoney(f.costs)}</div><div class="l">${AR.costsBooked}</div></div><div><div class="n num ${f.net < 0 ? 'red' : 'positive'}">${fmtMoney(f.net)}</div><div class="l">${AR.netProject}</div></div></div>
       <p class="muted small mb-16">${AR.costCenterNote(f.cost_center_id)}</p>
-      ${f.rows.length ? `<div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>${AR.account}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th></tr></thead><tbody>${f.rows.map((r) => `<tr><td>${esc(r.number)} · ${esc(accName(r))}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td></tr>`).join('')}</tbody></table></div>` : `<div class="panel">${empty(AR.nothingBooked, AR.nothingBookedSub)}</div>`}
+      ${f.rows.length ? `<div class="panel tbl-wrap"><table class="tbl"><thead><tr><th>${AR.account}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th></tr></thead><tbody>${f.rows.map((r) => `<tr><td>${esc(r.number)} · ${typed(esc(accName(r)))}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td></tr>`).join('')}</tbody></table></div>` : `<div class="panel">${empty(AR.nothingBooked, AR.nothingBookedSub)}</div>`}
       ${f.entries.length ? `<div class="section-title spaced"><h2>${AR.entriesTitle}</h2></div><div class="panel list">${f.entries.map(entryRow).join('')}</div>` : ''}`);
   } catch (e) { el.innerHTML = empty('Could not load', esc(e.message)); }
 }
 function entryForm(e) {
-  const A = S.acc; const opts = A.accounts.filter((a) => a.level === 'detail' && a.active).map((a) => `<option value="${a.id}" data-cc="${esc(a.cc_type)}">${esc(a.number)} · ${esc(accName(a))}</option>`).join('');
-  const line = (l = {}) => `<tr class="jl"><td><select class="select" name="account" aria-label="${AR.account}">${'<option value="">' + AR.account + '…</option>' + opts}</select></td><td><select class="select" name="cc" aria-label="${AR.costCenter}">${ccOptions('')}</select></td><td><input class="input" name="lmemo" value="${esc(l.memo || '')}" maxlength="200" placeholder="${L('اختياري', 'optional')}" aria-label="${L('بيان السطر', 'Line note')}"></td><td><input class="input num" name="debit" type="number" step="0.01" min="0" value="${l.debit || ''}" placeholder="0.00" aria-label="${AR.debit}"></td><td><input class="input num" name="credit" type="number" step="0.01" min="0" value="${l.credit || ''}" placeholder="0.00" aria-label="${AR.credit}"></td><td><button type="button" class="btn sm quiet danger" data-act="jl-del" aria-label="${L('حذف السطر', 'Remove line')}">${icon('x')}</button></td></tr>`;
+  const A = S.acc; const opts = A.accounts.filter((a) => a.level === 'detail' && a.active).map((a) => `<option value="${a.id}" data-cc="${esc(a.cc_type)}" class="latin-ok">${esc(a.number)} · ${esc(accName(a))}</option>`).join('');
+  const line = (l = {}) => `<tr class="jl"><td class="jl-acc"><select class="select" name="account" aria-label="${AR.account}">${'<option value="">' + AR.account + '…</option>' + opts}</select></td><td class="jl-cc">${ccPicker('cc', '', '')}</td><td><input class="input" name="lmemo" value="${esc(l.memo || '')}" maxlength="200" placeholder="${L('اختياري', 'optional')}" aria-label="${L('بيان السطر', 'Line note')}"></td><td><input class="input num" name="debit" type="number" step="0.01" min="0" value="${l.debit || ''}" placeholder="0.00" aria-label="${AR.debit}"></td><td><input class="input num" name="credit" type="number" step="0.01" min="0" value="${l.credit || ''}" placeholder="0.00" aria-label="${AR.credit}"></td><td><button type="button" class="btn sm quiet danger" data-act="jl-del" aria-label="${L('حذف السطر', 'Remove line')}">${icon('x')}</button></td></tr>`;
   const lines = (e ? e.lines : [{}, {}]).map(line).join('');
   return rtl(`<h2>${AR.entryTitle(e)}</h2><p class="lead">${AR.entryLead}</p>
     <form data-form="entry" data-id="${e ? e.id : ''}"><div class="two"><label class="field"><span>${AR.date}</span><input class="input" name="date" type="date" value="${e ? esc(e.date) : localDate()}" required></label><label class="field"><span>${AR.desc}</span><input class="input" name="memo" value="${e ? esc(e.memo) : ''}" placeholder="${AR.memoPh || ''}" required></label></div>
-    <div class="jwrap"><table class="tbl jtable"><thead><tr><th>${AR.account}</th><th>${AR.costCenter}</th><th>${L('بيان السطر', 'Line note')}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th></th></tr></thead><tbody>${lines}</tbody><tfoot><tr><td colspan="3"><button type="button" class="btn sm" data-act="jl-add">${AR.addLine}</button></td><td class="right num" id="jl-dr">0.00</td><td class="right num" id="jl-cr">0.00</td><td id="jl-ok"></td></tr></tfoot></table></div>
-    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn primary" type="submit">${e ? AR.saveChanges : AR.submit}</button></div></form>`);
+    <div class="jwrap"><table class="tbl jtable"><thead><tr><th>${AR.account}</th><th>${AR.costCenter}</th><th>${L('بيان السطر', 'Line note')}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th></th></tr></thead><tbody>${lines}</tbody><tfoot><tr><td colspan="3"><button type="button" class="btn sm" data-act="jl-add">${AR.addLine}</button></td><td class="right num" id="jl-dr">0.00</td><td class="right num" id="jl-cr">0.00</td><td></td></tr></tfoot></table></div>
+    <p class="jl-balance" id="jl-ok" role="status" aria-live="polite"></p><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn primary" type="submit">${e ? AR.saveChanges : AR.submit}</button></div></form>`);
 }
 // cost-center choices follow the account's rule: devices → the Medical Devices sector, project → projects, any → both, none → no cost center
 const CC_KINDS = { devices: ['sector'], project: ['project'], any: ['sector', 'project'], none: [] };
-const ccOptions = (type, sel) => { const kinds = type ? CC_KINDS[type] || [] : ['sector', 'project']; const list = S.acc.cost_centers.filter((c) => kinds.includes(c.kind));
-  return (type === 'devices' ? '' : type === 'project' ? `<option value="">${L('— اختر مشروعاً —', '— choose a project —')}</option>` : `<option value="">${AR.noCC}</option>`) + list.map((c) => `<option value="${c.id}" ${String(sel) === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join(''); };
-function jlCC(row, keep) { const a = row.querySelector('[name=account]'), cc = row.querySelector('[name=cc]'); const type = a.value ? a.selectedOptions[0].dataset.cc : ''; const cur = keep ?? cc.value;
-  cc.innerHTML = type === 'none' ? `<option value="">${AR.noCC}</option>` : ccOptions(type, cur); cc.disabled = type === 'none'; }
+// the Medical Devices sector first, then the projects in the server's (name) order
+export const ccSorted = (list) => [...(list || [])].sort((a, b) => (a.kind === 'sector' ? 0 : 1) - (b.kind === 'sector' ? 0 : 1));
+let ccpSeq = 0;
+// ccPicker(name, selected, type) -> html: a searchable cost-center picker (a combobox over a listbox). The visible box shows the name; the
+// hidden input `name` carries the cost-center id the server expects. type is the account's rule: devices → the sector only (chosen by itself),
+// project → projects, any / '' (no account yet) → the sector first, then projects, none → switched off. Typing filters by either language.
+export function ccPicker(name, selected, type) {
+  const id = 'ccp-' + (++ccpSeq), none = type === 'none', kinds = type ? CC_KINDS[type] || [] : ['sector', 'project'];
+  const list = ccSorted(S.acc && S.acc.cost_centers).filter((c) => kinds.includes(c.kind));
+  let sel = list.some((c) => String(c.id) === String(selected ?? '')) ? String(selected) : '';
+  if (!sel && type === 'devices' && list.length) sel = String(list[0].id);
+  const blank = none || type === 'devices' ? null : type === 'project' ? L('— اختر مشروعاً —', '— choose a project —') : AR.noCC;
+  const opts = [...(blank ? [{ v: '', t: blank, q: '' }] : []), ...list.map((c) => ({ v: String(c.id), t: ccText(c.name), q: c.name, kind: c.kind }))];
+  const cur = opts.find((o) => o.v && o.v === sel);
+  return `<div class="ccp" data-type="${esc(type || '')}"><input class="input ccp-in" type="text" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${id}" autocomplete="off" spellcheck="false" aria-label="${AR.costCenter}" placeholder="${none ? AR.noCC : blank || ''}" value="${cur ? esc(cur.t) : ''}"${none ? ' disabled' : ''}>`
+    + `<input type="hidden" name="${esc(name)}" value="${sel}"><ul class="ccp-list" id="${id}" role="listbox" aria-label="${AR.costCenter}" hidden>`
+    + opts.map((o, i) => `<li role="option" id="${id}-${i}" class="ccp-opt${o.kind === 'project' ? ' latin-ok' : ''}" data-v="${o.v}" data-q="${esc(`${o.t} ${o.q}`.toLowerCase())}" aria-selected="${o.v === sel}"${o.kind === 'project' ? ' dir="auto"' : ''}>${esc(o.t)}</li>`).join('')
+    + `<li class="ccp-empty" role="presentation" hidden>${L('لا يوجد تطابق', 'No match')}</li></ul></div>`;
+}
+const ccpParts = (p) => ({ inp: p.querySelector('.ccp-in'), val: p.querySelector('input[type=hidden]'), list: p.querySelector('.ccp-list') });
+const ccpShown = (p) => [...p.querySelectorAll('.ccp-opt')].filter((o) => !o.hidden);
+// the list floats over the dialog (position: fixed), under the box, or above it when there is no room below; as wide as the box, at least 280 px
+function ccpPlace(p) {
+  const { inp, list } = ccpParts(p), r = inp.getBoundingClientRect(), w = Math.min(Math.max(r.width, 280), innerWidth - 16);
+  const left = Math.max(8, Math.min(innerWidth - w - 8, getComputedStyle(p).direction === 'rtl' ? r.right - w : r.left));
+  const below = innerHeight - r.bottom - 12, above = r.top - 12, up = below < 160 && above > below, h = Math.max(96, Math.min(264, up ? above : below));
+  const top = up ? r.top - 4 - Math.min(h, list.scrollHeight) : r.bottom + 4;
+  list.style.setProperty('width', w + 'px'); list.style.setProperty('max-height', h + 'px'); list.style.setProperty('left', left + 'px'); list.style.setProperty('top', top + 'px');
+  // while the dialog's opening animation (a transform) runs, the dialog, not the window, is the frame of a fixed list: correct by what was measured
+  const at = list.getBoundingClientRect();
+  if (Math.abs(at.left - left) > 0.5 || Math.abs(at.top - top) > 0.5) { list.style.setProperty('left', (2 * left - at.left) + 'px'); list.style.setProperty('top', (2 * top - at.top) + 'px'); }
+}
+function ccpActive(p, o) {
+  const { inp } = ccpParts(p); p.querySelectorAll('.ccp-opt.active').forEach((x) => x.classList.remove('active'));
+  if (!o) { inp.removeAttribute('aria-activedescendant'); return; }
+  o.classList.add('active'); inp.setAttribute('aria-activedescendant', o.id); o.scrollIntoView({ block: 'nearest' });
+}
+function ccpOpen(p, filter) {
+  const { inp, list } = ccpParts(p), f = String(filter || '').trim().toLowerCase();
+  for (const o of p.querySelectorAll('.ccp-opt')) o.hidden = !!f && !(o.dataset.v && o.dataset.q.includes(f));
+  const shown = ccpShown(p); p.querySelector('.ccp-empty').hidden = shown.length > 0;
+  list.hidden = false; inp.setAttribute('aria-expanded', 'true'); ccpPlace(p);
+  ccpActive(p, f ? shown[0] : shown.find((o) => o.getAttribute('aria-selected') === 'true') || shown[0]);
+}
+function ccpClose(p, revert) {
+  const { inp, val, list } = ccpParts(p); list.hidden = true; inp.setAttribute('aria-expanded', 'false'); ccpActive(p, null);
+  if (revert) { const o = [...p.querySelectorAll('.ccp-opt')].find((x) => x.dataset.v && x.dataset.v === val.value); inp.value = o ? o.textContent : ''; }
+}
+function ccpPick(p, o) {
+  const { inp, val } = ccpParts(p); val.value = o.dataset.v; inp.value = o.dataset.v ? o.textContent : '';
+  p.querySelectorAll('.ccp-opt').forEach((x) => x.setAttribute('aria-selected', String(x === o))); ccpClose(p, false);
+}
+// leaving the box: an emptied box means "no cost center" where that is allowed; anything else typed but not picked goes back to the choice
+function ccpLeave(p) {
+  const { inp } = ccpParts(p), blank = p.querySelector('.ccp-opt[data-v=""]');
+  if (!inp.value.trim() && blank) ccpPick(p, blank); else ccpClose(p, true);
+}
+function jlCC(row, keep) { const a = row.querySelector('[name=account]'), td = row.querySelector('.jl-cc'); const type = a.value ? a.selectedOptions[0].dataset.cc : '';
+  td.innerHTML = ccPicker('cc', keep ?? td.querySelector('[name=cc]').value, type); }
 function jlRefresh() { const f = $('form[data-form=entry]'); if (!f) return; let dr = 0, cr = 0; $$('.jl', f).forEach((r) => { dr += Number(r.querySelector('[name=debit]').value) || 0; cr += Number(r.querySelector('[name=credit]').value) || 0; });
-  $('#jl-dr').textContent = fmtMoney(dr); $('#jl-cr').textContent = fmtMoney(cr); const ok = $('#jl-ok'); ok.textContent = dr && Math.abs(dr - cr) < 0.005 ? AR.balanced : dr || cr ? AR.offBy(fmtMoney(Math.abs(dr - cr))) : ''; ok.className = dr && Math.abs(dr - cr) < 0.005 ? 'positive small' : 'red small'; }
+  $('#jl-dr').textContent = fmtMoney(dr); $('#jl-cr').textContent = fmtMoney(cr); const ok = $('#jl-ok'), even = dr && Math.abs(dr - cr) < 0.005;
+  ok.textContent = even ? AR.balanced : dr || cr ? AR.offBy(fmtMoney(Math.abs(dr - cr))) : ''; ok.className = 'jl-balance ' + (even ? 'positive' : 'red'); }
 function jlFill(form, e) { $$('.jl', form).forEach((r, i) => { const l = e.lines[i]; if (!l) return; r.querySelector('[name=account]').value = l.account_id; jlCC(r, l.cost_center_id || ''); }); jlRefresh(); }
 
 Object.assign(ACT, {
   'acc-sub': (el) => { S.accSub = el.dataset.sub; reload(); },
   'new-entry': async () => { if (!S.acc) S.acc = await api.get('/api/acc/accounts'); modal(entryForm(null), true); $('#modal-root .modal').classList.add('acc'); jlRefresh(); },
   'new-account': () => modal(rtl(`<h2>${AR.addAccount}</h2><p class="lead">${AR.addAcctLead}</p><form data-form="add-account"><div class="two"><label class="field"><span>${AR.numberLbl}</span><input class="input" name="number" placeholder="${AR.numPh || ''}" required></label><label class="field"><span>${AR.natureLbl}</span><select class="select" name="nature"><option value="">${AR.sameAsGroup}</option><option value="debit">${AR.debit}</option><option value="credit">${AR.credit}</option><option value="both">${AR.debit} / ${AR.credit}</option></select></label></div><label class="field"><span>${AR.nameAr}</span><input class="input" name="name" required></label><label class="field"><span>${AR.nameEn}</span><input class="input" name="name_en"></label><label class="field"><span>${AR.ccRule}</span><select class="select" name="cc_type"><option value="none">${AR.ccNone}</option><option value="devices">${AR.ccDevices}</option><option value="project">${AR.ccProject}</option><option value="any">${AR.ccAny}</option></select></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn primary" type="submit">${AR.add}</button></div></form>`)),
-  'acc-ledger-ar': async (el) => { const d = await api.get(`/api/acc/accounts/${el.dataset.id}/ledger`); modal(rtl(`<h2>${esc(d.account.number)} · ${esc(accName(d.account))}</h2><p class="lead">${AR.ledgerLead}</p><div class="panel tbl-wrap tall"><table class="tbl"><thead><tr><th>${AR.date}</th><th>${AR.entryCol}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th class="right">${AR.running}</th></tr></thead><tbody>${d.rows.map((r) => `<tr><td>${accDate(r.date)}</td><td>#${r.entry_no} ${esc(r.entry_memo)}${r.cost_center_name ? `<div class="tiny muted">${esc(r.cost_center_name)}</div>` : ''}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td><td class="right num">${fmtMoney(r.running)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${AR.noMovements}</td></tr>`}</tbody></table></div><div class="form-actions"><button class="btn" data-act="modal-close">${AR.close}</button></div>`), true); },
+  'acc-ledger-ar': async (el) => { const d = await api.get(`/api/acc/accounts/${el.dataset.id}/ledger`); modal(rtl(`<h2>${esc(d.account.number)} · ${typed(esc(accName(d.account)))}</h2><p class="lead">${AR.ledgerLead}</p><div class="panel tbl-wrap tall"><table class="tbl"><thead><tr><th>${AR.date}</th><th>${AR.entryCol}</th><th class="right">${AR.debit}</th><th class="right">${AR.credit}</th><th class="right">${AR.running}</th></tr></thead><tbody>${d.rows.map((r) => `<tr><td>${accDate(r.date)}</td><td>#${r.entry_no} ${typed(esc(r.entry_memo))}${r.cost_center_name ? `<div class="tiny muted">${typed(esc(ccText(r.cost_center_name)))}</div>` : ''}</td><td class="right num">${r.debit ? fmtMoney(r.debit) : ''}</td><td class="right num">${r.credit ? fmtMoney(r.credit) : ''}</td><td class="right num">${fmtMoney(r.running)}</td></tr>`).join('') || `<tr><td colspan="5" class="muted">${AR.noMovements}</td></tr>`}</tbody></table></div><div class="form-actions"><button class="btn" data-act="modal-close">${AR.close}</button></div>`), true); },
   'entry-return-ar': (el) => modal(rtl(`<h2>${AR.returnTitle}</h2><form data-form="entry-return"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>${AR.whatChange}</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn primary" type="submit">${AR.returnW}</button></div></form>`)),
   'entry-void-ar': (el) => modal(rtl(`<h2>${AR.voidTitle}</h2><p class="lead">${AR.voidLead}</p><form data-form="entry-void"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>${AR.reason}</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${AR.cancel}</button><button class="btn danger" type="submit">${AR.voidW}</button></div></form>`)),
   'entry-edit': async (el) => { if (!S.acc) S.acc = await api.get('/api/acc/accounts'); const { entries } = await api.get('/api/acc/entries?status=draft'); const e = entries.find((x) => x.id === Number(el.dataset.id)); if (!e) return toast(L('القيد غير موجود', 'Entry not found'), 'err'); modal(entryForm(e), true); $('#modal-root .modal').classList.add('acc'); jlFill($('form[data-form=entry]'), e); },
@@ -152,4 +215,20 @@ document.addEventListener('change', (ev) => {
   if (t.matches('[data-acc-from]')) { S.accFrom = t.value; reload(); }
   if (t.matches('[data-acc-to]')) { S.accTo = t.value; reload(); }
 });
-document.addEventListener('input', (ev) => { if (ev.target.closest('form[data-form=entry]')) jlRefresh(); });
+document.addEventListener('input', (ev) => { if (ev.target.matches('.ccp-in')) ccpOpen(ev.target.closest('.ccp'), ev.target.value); if (ev.target.closest('form[data-form=entry]')) jlRefresh(); });
+// the cost-center picker from the keyboard: Down/Up move through the list (Down opens it), Enter picks, Escape closes it (and not the dialog),
+// Tab takes the highlighted match when something was typed. Capture phase, so Escape and Enter never reach the dialog or the form.
+document.addEventListener('keydown', (ev) => {
+  const inp = ev.target; if (!(inp instanceof HTMLElement) || !inp.matches('.ccp-in')) return;
+  const p = inp.closest('.ccp'), { list, val } = ccpParts(p), open = !list.hidden, shown = ccpShown(p), cur = p.querySelector('.ccp-opt.active'), i = shown.indexOf(cur);
+  if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); if (!open) return ccpOpen(p, ''); if (shown.length) ccpActive(p, shown[(i + (ev.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length]); }
+  else if (ev.key === 'Enter' && open) { ev.preventDefault(); ev.stopPropagation(); if (cur) ccpPick(p, cur); else ccpClose(p, true); }
+  else if (ev.key === 'Escape' && open) { ev.preventDefault(); ev.stopPropagation(); ccpClose(p, true); }
+  else if (ev.key === 'Tab' && open) { const chosen = [...p.querySelectorAll('.ccp-opt')].find((o) => o.dataset.v === val.value); if (cur && inp.value.trim() && inp.value !== (chosen ? chosen.textContent : '')) ccpPick(p, cur); else ccpLeave(p); }
+}, true);
+document.addEventListener('mousedown', (ev) => { const o = ev.target.closest && ev.target.closest('.ccp-opt'); if (!o) return; ev.preventDefault(); ccpPick(o.closest('.ccp'), o); }); // keeps the focus in the box
+document.addEventListener('click', (ev) => { const inp = ev.target.closest && ev.target.closest('.ccp-in'); if (inp && !inp.disabled) { const p = inp.closest('.ccp'); if (ccpParts(p).list.hidden) ccpOpen(p, ''); } });
+document.addEventListener('focusout', (ev) => { if (ev.target.matches && ev.target.matches('.ccp-in') && ev.target.isConnected) ccpLeave(ev.target.closest('.ccp')); });
+// the open list follows its box when the dialog or the lines scroll, and when the window changes size
+const ccpFollow = (ev) => { const l = document.querySelector('.ccp-list:not([hidden])'); if (l && !(ev && ev.target instanceof Node && l.contains(ev.target))) ccpPlace(l.closest('.ccp')); };
+document.addEventListener('scroll', ccpFollow, true); window.addEventListener('resize', () => ccpFollow());

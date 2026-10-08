@@ -1493,6 +1493,7 @@ const canPost = (u) => isOversight(u) || (u.role === 'lead' && accDeptIds().incl
 const bi = (ar, en) => `${ar} — ${en}`; // accounting messages are "<Arabic> — <English>"; the screen shows the part that matches its language
 const NO_ACCESS = bi('ليس لديك صلاحية لهذا الإجراء', 'You do not have access to this.');
 const NO_ENTRY = bi('القيد غير موجود', 'Entry not found.');
+const NO_ACCOUNT = bi('الحساب غير موجود', 'Account not found.');
 const NOT_ACC = bi('المحاسبة غير مفعّلة لقسمك', 'Accounting is not switched on for your department.');
 const requireAcc = (u) => { if (!canAcc(u)) forbid(NOT_ACC); };
 const money = (v) => Math.round((Number(v) || 0) * 100) / 100;
@@ -1515,7 +1516,7 @@ route('POST', '/api/acc/accounts', (ctx) => {
 });
 route('PATCH', '/api/acc/accounts/:id', (ctx) => {
   if (!canPost(ctx.user)) forbid(NO_ACCESS);
-  const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, int(ctx.params.id)) || notFound(bi('الحساب غير موجود', 'Account not found.')); const b = ctx.body;
+  const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, int(ctx.params.id)) || notFound(NO_ACCOUNT); const b = ctx.body;
   if (b.active !== undefined && !b.active && a.active && q.get(`SELECT l.id FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id WHERE l.account_id=? AND e.status='posted' LIMIT 1`, a.id))
     bad(bi(`لا يمكن إيقاف الحساب ${a.number} لأن عليه قيود مرحّلة`, `Account ${a.number} has posted entries and cannot be deactivated.`));
   q.run(`UPDATE acc_accounts SET name=?, name_en=?, note=?, cc_type=?, active=? WHERE id=?`, str(b.name ?? a.name, 160) || a.name, str(b.name_en ?? a.name_en, 160), str(b.note ?? a.note, 300),
@@ -1551,9 +1552,11 @@ function validateLines(rawLines) {
     if (l.debit < 0 || l.credit < 0) bad(bi('لا يمكن أن يكون المبلغ سالبًا. ضعه في الجانب الآخر بدلًا من ذلك', 'Amounts cannot be negative. Put the amount on the other side instead.'));
     if (l.debit > 0 && l.credit > 0) bad(bi('السطر إما مدين أو دائن وليس الاثنين معًا', 'A line is either a debit or a credit, not both.'));
     if (!(l.debit > 0) && !(l.credit > 0)) bad(bi('كل سطر يحتاج إلى مبلغ مدين أو دائن', 'Every line needs a debit or a credit amount.'));
-    const a = q.get(`SELECT * FROM acc_accounts WHERE id=? AND active=1`, l.account_id) || bad(bi('أحد الحسابات غير موجود', 'One of the accounts does not exist.'));
+    const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, l.account_id) || bad(bi('أحد الحسابات غير موجود', 'One of the accounts does not exist.'));
+    if (!a.active) bad(bi(`الحساب ${a.number} موقوف. اختر حسابًا نشطًا`, `Account ${a.number} is inactive. Choose an active account.`));
     if (a.level !== 'detail') bad(bi(`الحساب ${a.number} حساب رئيسي. رحّل على حساب تفصيلي تحته`, `Account ${a.number} is a heading. Post to a detail account under it.`));
-    const c = l.cost_center_id ? (q.get(`SELECT * FROM acc_cost_centers WHERE id=? AND active=1`, l.cost_center_id) || bad(bi('مركز التكلفة غير موجود', 'Cost center not found.'))) : null;
+    const c = l.cost_center_id ? (q.get(`SELECT * FROM acc_cost_centers WHERE id=?`, l.cost_center_id) || bad(bi('مركز التكلفة غير موجود', 'Cost center not found.'))) : null;
+    if (c && !c.active) bad(bi('مركز التكلفة هذا موقوف. اختر مركز تكلفة آخر', 'That cost center is inactive. Choose another one.'));
     if (a.cc_type !== 'none') {
       if (!c) bad(bi(`الحساب ${a.number} ${a.name} يجب ربطه بمركز تكلفة (${a.cc_type === 'devices' ? 'قطاع الأجهزة الطبية' : a.cc_type === 'project' ? 'مشروع' : 'قطاع أو مشروع'})`, `Account ${a.number} ${a.name} must be tied to a cost center (${a.cc_type === 'devices' ? 'the Medical Devices sector' : a.cc_type === 'project' ? 'a project' : 'sector or project'}).`));
       if (a.cc_type === 'devices' && c.kind !== 'sector') bad(bi(`الحساب ${a.number} يخص قطاع الأجهزة الطبية وليس مشروعًا`, `Account ${a.number} belongs to the Medical Devices sector, not a project.`));
@@ -1648,7 +1651,7 @@ route('GET', '/api/acc/reports/pnl', (ctx) => { requireAcc(ctx.user); const u = 
   const exp = rows.filter((r) => r.number.startsWith('5') && r.level === 'detail').map((r) => ({ ...r, amount: money(r.debit - r.credit) }));
   const revenue = money(rev.reduce((s, r) => s + r.amount, 0)), expenses = money(exp.reduce((s, r) => s + r.amount, 0));
   return { revenue: rev, expenses: exp, totals: { revenue, expenses, net: money(revenue - expenses) } }; });
-route('GET', '/api/acc/accounts/:id/ledger', (ctx) => { requireAcc(ctx.user); const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, int(ctx.params.id)) || notFound();
+route('GET', '/api/acc/accounts/:id/ledger', (ctx) => { requireAcc(ctx.user); const a = q.get(`SELECT * FROM acc_accounts WHERE id=?`, int(ctx.params.id)) || notFound(NO_ACCOUNT);
   const rows = q.all(`SELECT e.entry_no, e.date, e.memo AS entry_memo, l.debit, l.credit, l.memo, c.name AS cost_center_name FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id LEFT JOIN acc_cost_centers c ON c.id=l.cost_center_id
     WHERE l.account_id=? AND e.status='posted' ORDER BY e.date, e.id`, a.id);
   let run = 0; for (const r of rows) { run = money(run + r.debit - r.credit); r.running = run; }
@@ -1956,8 +1959,14 @@ function finPeriod(range, now) {
 }
 function finProjects() {
   q.all(`SELECT id FROM projects WHERE archived=0`).forEach((r) => ensureProjectCostCenter(r.id));
-  const projs = q.all(`SELECT p.id, p.name, p.doctor, p.phase, p.created_at, d.name AS department_name, d.color AS department_color, c.id AS cc_id, c.budget, (SELECT ROUND(AVG(progress)) FROM levels WHERE project_id=p.id) AS progress
-    FROM projects p JOIN departments d ON d.id=p.department_id JOIN acc_cost_centers c ON c.project_id=p.id WHERE p.archived=0 AND d.active=1 ORDER BY p.created_at DESC, p.id DESC`);
+  // last_activity: the latest of the project's activity rows and of the entries (any status) with a line on its cost center; newest first, none last.
+  // Two grouped scans joined once, so the cost does not grow with one query per project.
+  const projs = q.all(`SELECT p.id, p.name, p.doctor, p.phase, p.created_at, d.name AS department_name, d.color AS department_color, c.id AS cc_id, c.budget, (SELECT ROUND(AVG(progress)) FROM levels WHERE project_id=p.id) AS progress,
+      NULLIF(MAX(COALESCE(act.t, ''), COALESCE(ent.t, '')), '') AS last_activity
+    FROM projects p JOIN departments d ON d.id=p.department_id JOIN acc_cost_centers c ON c.project_id=p.id
+    LEFT JOIN (SELECT project_id, MAX(created_at) AS t FROM activity WHERE project_id IS NOT NULL GROUP BY project_id) act ON act.project_id=p.id
+    LEFT JOIN (SELECT l.cost_center_id AS cc, MAX(MAX(e.created_at, COALESCE(e.posted_at, ''))) AS t FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id WHERE l.cost_center_id IS NOT NULL GROUP BY l.cost_center_id) ent ON ent.cc=c.id
+    WHERE p.archived=0 AND d.active=1 ORDER BY last_activity IS NULL, last_activity DESC, p.created_at DESC, p.id DESC`);
   const rows = q.all(`SELECT l.cost_center_id AS cc, a.number, SUM(l.debit) d, SUM(l.credit) c FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id JOIN acc_accounts a ON a.id=l.account_id WHERE e.status='posted' AND l.cost_center_id IS NOT NULL GROUP BY l.cost_center_id, a.number`);
   for (const pr of projs) {
     let revenue = 0, costs = 0, deposits = 0, receivable = 0;
@@ -1985,8 +1994,6 @@ route('GET', '/api/fin/overview', (ctx) => {
   const balAt = (op, date) => { const m = {}; for (const r of q.all(`SELECT a.number, COALESCE(SUM(l.debit),0) d, COALESCE(SUM(l.credit),0) c FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id JOIN acc_accounts a ON a.id=l.account_id WHERE e.status='posted' AND e.date${op}? GROUP BY a.number`, date)) m[r.number] = r.d - r.c; return m; };
   const nowB = balAt('<=', P.today), startB = balAt('<', P.from); const dr = (m, ...ns) => money(ns.reduce((a, n) => a + (m[n] || 0), 0)); const cr = (m, ...ns) => money(-ns.reduce((a, n) => a + (m[n] || 0), 0));
   const balances = { bank: dr(nowB, '1232'), cash: dr(nowB, '1231'), receivables: dr(nowB, '1221', '1222'), payables: cr(nowB, '2111', '2112'), advances: cr(nowB, '2113'), vat: cr(nowB, '2114') };
-  const heatFrom = fYmd(fAdd(new Date(P.today + 'T00:00:00'), -83)); const hc = {}; for (const r of q.all(`SELECT date, COUNT(*) n FROM acc_entries WHERE status='posted' AND date>=? GROUP BY date`, heatFrom)) hc[r.date] = r.n;
-  const heat = Array.from({ length: 84 }, (_, i) => { const d = fYmd(fAdd(new Date(heatFrom + 'T00:00:00'), i)); return { date: d, count: hc[d] || 0 }; });
   const projects = finProjects();
   const budgeted = projects.filter((x) => x.budget > 0).sort((a, b) => b.used_pct - a.used_pct);
   const drafts = q.get(`SELECT COUNT(*) n FROM acc_entries WHERE status='draft' AND return_note=''`).n, returned = q.get(`SELECT COUNT(*) n FROM acc_entries WHERE status='draft' AND return_note<>''`).n;
@@ -2001,7 +2008,7 @@ route('GET', '/api/fin/overview', (ctx) => {
   return { currency: getSet('currency', 'EGP'), range, from: P.from, to: P.to, prev: { from: P.prevFrom, to: P.prevTo }, scope: cc, series,
     totals: { income: cur.income, expenses: cur.expenses, net: cur.net, prev_income: prev.income, prev_expenses: prev.expenses, prev_net: prev.net, margin: cur.income > 0 ? Math.round((cur.income - cur.cogs) / cur.income * 1000) / 10 : null },
     cash: { now: money(balances.bank + balances.cash), start: money(dr(startB, '1231', '1232')) }, balances: { ...balances, as_of: P.today },
-    mix: { revenue: mix(cur.rev, cur.income), expenses: mix(cur.exp, cur.expenses) }, heat, drafts, attention, recent, budgets: budgeted.slice(0, 5), unbudgeted: projects.length - budgeted.length, projects: projects.slice(0, 8) };
+    mix: { revenue: mix(cur.rev, cur.income), expenses: mix(cur.exp, cur.expenses) }, drafts, attention, recent, budgets: budgeted.slice(0, 5), unbudgeted: projects.length - budgeted.length, projects: projects.slice(0, 8) };
 });
 route('GET', '/api/fin/projects', (ctx) => { requireAcc(ctx.user); const projects = finProjects();
   const sec = q.get(`SELECT id FROM acc_cost_centers WHERE kind='sector'`); const rows = sec ? balances(null, null, sec.id).filter((r) => r.level === 'detail') : [];

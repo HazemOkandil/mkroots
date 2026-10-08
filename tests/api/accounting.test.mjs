@@ -152,6 +152,28 @@ test('U15/U10: role messages name the CEO and every accounting error is bilingua
   assert.ok(n >= 12);
 });
 
+test('Task 28: the ledger of a missing account answers bilingually; an inactive account or cost center is called inactive', async () => {
+  const miss = await lead.req('GET', '/api/acc/accounts/999999/ledger');
+  assert.equal(miss.status, 404); assert.equal(en(miss), 'Account not found.'); assert.ok(isBi(miss), miss.json.error);
+  // an account that was switched off (never posted to, so it may be) is named and called inactive, not "does not exist"
+  const made = await lead.req('POST', '/api/acc/accounts', { number: '5298', name: 'حساب موقوف للاختبار' });
+  assert.equal(made.status, 200, made.text);
+  assert.equal((await lead.req('PATCH', `/api/acc/accounts/${made.json.id}`, { active: false })).status, 200);
+  let r = await acc.req('POST', '/api/acc/entries', lines(ln(made.json.id, 5, 0), ln(A3111, 0, 5)));
+  assert.equal(r.status, 400); assert.equal(en(r), 'Account 5298 is inactive. Choose an active account.'); assert.ok(isBi(r), r.json.error);
+  assert.match(r.json.error.split(' — ')[0], /5298/); assert.match(r.json.error.split(' — ')[0], /موقوف/);
+  // an unknown account still does not exist
+  assert.equal(en(await acc.req('POST', '/api/acc/entries', lines(ln(999999, 5, 0), ln(A3111, 0, 5)))), 'One of the accounts does not exist.');
+  // a cost center that is no longer active
+  withDb(d.dataDir, (db) => db.prepare('UPDATE acc_cost_centers SET active=0 WHERE id=?').run(projectCc));
+  try {
+    r = await acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 0), ln(A4112, 0, 5, projectCc)));
+    assert.equal(r.status, 400); assert.equal(en(r), 'That cost center is inactive. Choose another one.'); assert.ok(isBi(r), r.json.error);
+    assert.match(r.json.error.split(' — ')[0], /موقوف/);
+  } finally { withDb(d.dataDir, (db) => db.prepare('UPDATE acc_cost_centers SET active=1 WHERE id=?').run(projectCc)); }
+  assert.equal(en(await acc.req('POST', '/api/acc/entries', lines(ln(A1232, 5, 0), ln(A3111, 0, 5, 999999)))), 'Cost center not found.', 'an unknown cost center is still "not found"');
+});
+
 test('old drafts that break the limits can never be posted (date, amount, balance)', async () => {
   const tbBefore = (await lead.req('GET', '/api/acc/reports/trial-balance')).json.totals;
   const make = async () => (await acc.req('POST', '/api/acc/entries', entry(50))).json.id;

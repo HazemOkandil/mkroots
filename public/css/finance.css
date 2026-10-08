@@ -143,9 +143,8 @@
 .fin[dir="rtl"] .faccts .tbl th, .fin[dir="rtl"] .faccts .tbl td { text-align: right; }
 .fin[dir="rtl"] .faccts .tbl .right { text-align: left; }
 .fjump { margin-top: var(--sp-16); padding-top: var(--sp-16); border-top: 1px solid var(--hairline); }
-.favs { display: flex; flex-wrap: wrap; gap: var(--sp-8); margin-top: var(--sp-8); }
-.fav { --c: var(--line-strong); width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; font-size: var(--fs-12); font-weight: var(--fw-strong); color: var(--text); border: 1px solid var(--c); background: var(--raised); transition: background var(--dur-fast); }
-.fav:hover { background: var(--line-strong); }
+/* jump to a project: a picker of project names (most recent activity first) that opens the project's card on the board */
+.fjump .fsel { width: 100%; max-width: none; margin-top: var(--sp-8); }
 
 /* ---------- budgets (.progress), income and expense mix, margin ---------- */
 .fbrows { display: flex; flex-direction: column; gap: var(--sp-16); }

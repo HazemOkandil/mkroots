@@ -10,12 +10,30 @@
 .select.cc-pick { min-width: 260px; }
 .tbl tfoot .total td { border-top: 2px solid var(--line-strong); font-weight: var(--fw-strong); padding-top: var(--sp-12); }
 .jwrap { overflow-x: auto; margin: 0 -4px; padding: 0 var(--sp-4); }
-.jtable { min-width: 720px; }
+.jtable { min-width: 940px; }
 .jtable td { padding: var(--sp-4); vertical-align: top; }
 .jtable .select, .jtable .input { padding: var(--sp-4) var(--sp-8); font-size: var(--fs-13); }
+.jtable .jl-acc .select { min-width: 280px; } /* account names are long: the picker never squeezes below 280 px */
+.jtable .jl-cc { min-width: 200px; }
 .jtable .input.num { text-align: right; max-width: 130px; }
 .jtable tfoot td { padding-top: var(--sp-12); }
-.modal.wide.acc { max-width: 940px; }
+.modal.wide.acc { max-width: 1080px; animation-fill-mode: backwards; } /* once it has opened the dialog keeps no transform, so the picker's fixed list is placed against the window and never clipped by the dialog */
+/* the balance warning under the lines: always one line ("Off by 5.00") */
+.jl-balance { min-height: 1.5em; margin-top: var(--sp-8); font-size: var(--fs-13); line-height: 1.5; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---------- the searchable cost-center picker: a box, and a list that floats over the dialog ---------- */
+.ccp { position: relative; }
+.ccp-list { position: fixed; z-index: 35; margin: 0; padding: var(--sp-4); list-style: none; overflow-y: auto; background: var(--raised); border: 1px solid var(--line-strong); border-radius: var(--radius); }
+.ccp-list[hidden], .ccp-list [hidden] { display: none; }
+.ccp-opt { padding: var(--sp-8) var(--sp-12); border-radius: 4px; font-size: var(--fs-13); line-height: 1.4; color: var(--text); cursor: pointer; }
+.ccp-opt:hover { background: var(--line-strong); }
+.ccp-opt.active { background: var(--line-strong); outline: 1px solid var(--muted); outline-offset: -1px; }
+.ccp-opt[aria-selected="true"] { font-weight: var(--fw-strong); }
+.ccp-empty { padding: var(--sp-8) var(--sp-12); font-size: var(--fs-13); color: var(--muted); }
+
+/* the From / To dates of the trial balance and the P&L, with their words */
+.filter-date { display: inline-flex; align-items: center; gap: var(--sp-8); color: var(--muted); font-size: var(--fs-13); }
+.filter-date .input { color: var(--text); }
 
 /* ---------- Arabic / RTL accounting ---------- */
 .ar { direction: rtl; text-align: right; font-family: var(--sans); }
@@ -27,8 +45,11 @@
 .ar .form-actions { justify-content: flex-start; }
 .ar .field > span { text-align: right; }
 
+/* phones: the P&L totals ("9,231,100.00") step down a size so two of them fit side by side without widening the page */
+@media (max-width: 560px) { .ar .stats .stat .n, .ar-en .stats .stat .n { font-size: var(--fs-20); } }
+
 /* ---------- the door from the accounting tab into the Finance board ---------- */
 .fin-door { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-16); padding: var(--sp-12) var(--sp-16); margin-bottom: var(--sp-16); border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--panel); color: var(--text); transition: border-color var(--dur-fast); }
 .fin-door:hover { border-color: var(--line-strong); color: var(--text); }
-.fin-door b { display: block; font-size: var(--fs-16); font-weight: var(--fw-strong); }
-.fin-door small { color: var(--muted); font-size: var(--fs-13); }
+.fin-door-t { font-size: var(--fs-14); color: var(--muted); }
+.fin-door-t b { color: var(--text); font-weight: var(--fw-strong); }

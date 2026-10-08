@@ -2,15 +2,15 @@
    DentFlow's own look (flat panels, status badges, .progress, tables in .tbl-wrap; spec §5, §7.5).
    It registers VIEWS.finance and HOOKS.leaveFinance (DentFlow's own accounting screens go back to Arabic when you leave Finance). */
 import { S, VIEWS, HOOKS, ACT, FORM, api, $, $$, modal, reload, after, empty, isOversight, homeParts } from './core.js';
-import { esc, fmtMoney, stripBidi, icon } from './format.js';
-import { accountingView, accLang, rtl, canAccPost } from './accounting.js';
+import { esc, fmtMoney, stripBidi, icon, accDate } from './format.js';
+import { accountingView, accLang, rtl, canAccPost, ccText, ccSorted } from './accounting.js';
 
 const FIN = { range: '12w', scope: '', chart: 'bar', data: null, ccs: null, focus: null, seq: 0 };
 const FIN_T = {
   en: { brandSub: 'Finance', nav_overview: 'Overview', nav_projects: 'Project board', nav_journal: 'Journal', nav_accounts: 'Chart of accounts', nav_trial: 'Trial balance', nav_pnl: 'Profit & loss',
     back: 'Back to DentFlow', lang: 'Language', newEntry: 'New entry', queue: 'awaiting verification', open: 'Open', loading: 'Loading…',
     overviewSub: 'Live from the posted ledger', netResult: 'Net result', profit: 'Profit', loss: 'Loss', income: 'Total income', expenses: 'Total expenses', cashBank: 'Cash & bank', vsPrev: 'vs previous period', vsStart: 'vs start of period', wholeNote: 'whole company',
-    r7d: 'Last 7 days', r4w: 'Last 4 weeks', r12w: 'Last 12 weeks', r12m: 'Last 12 months', whole: 'Whole company', chartType: 'Chart type', bars: 'Bars', line: 'Line', lgIncome: 'Income', lgExpenses: 'Expenses', net: 'Net',
+    r7d: 'Last 7 days', r4w: 'Last 4 weeks', r12w: 'Last 12 weeks', r12m: 'Last 12 months', whole: 'Whole company', period: 'Period', costCenter: 'Cost center', jumpPick: 'Choose a project…', chartType: 'Chart type', bars: 'Bars', line: 'Line', lgIncome: 'Income', lgExpenses: 'Expenses', net: 'Net',
     accounts: 'Your accounts', accNo: 'No.', accName: 'Account', accBal: 'Balance', bank: 'Bank', cash: 'Cash box', recv: 'Customers owe you', pay: 'You owe suppliers', asOf: 'As of', companyWide: 'company-wide', jump: 'Jump to a project',
     budgets: 'Project budgets', used: 'used', of: 'of', noBudgets: 'No budgets set yet', setBudgets: 'Set budgets on the project board to track spend against site progress.', toBoard: 'Open project board', workDone: 'work done',
     revMix: 'Where income comes from', expMix: 'Where money goes', nothing: 'Nothing posted in this period', other: 'Other', margin: 'Gross margin', marginNote: 'Income minus cost of sales',
@@ -23,7 +23,7 @@ const FIN_T = {
   ar: { brandSub: 'المالية', nav_overview: 'نظرة عامة', nav_projects: 'لوحة المشروعات', nav_journal: 'دفتر اليومية', nav_accounts: 'شجرة الحسابات', nav_trial: 'ميزان المراجعة', nav_pnl: 'قائمة الدخل',
     back: 'العودة إلى DentFlow', lang: 'اللغة', newEntry: 'قيد جديد', queue: 'في انتظار المراجعة', open: 'فتح', loading: 'جارٍ التحميل…',
     overviewSub: 'مباشرة من القيود المرحّلة', netResult: 'صافي النتيجة', profit: 'ربح', loss: 'خسارة', income: 'إجمالي الإيرادات', expenses: 'إجمالي المصروفات', cashBank: 'النقدية والبنوك', vsPrev: 'مقارنة بالفترة السابقة', vsStart: 'مقارنة ببداية الفترة', wholeNote: 'الشركة بالكامل',
-    r7d: 'آخر 7 أيام', r4w: 'آخر 4 أسابيع', r12w: 'آخر 12 أسبوعاً', r12m: 'آخر 12 شهراً', whole: 'الشركة بالكامل', chartType: 'نوع الرسم', bars: 'أعمدة', line: 'خط', lgIncome: 'الإيرادات', lgExpenses: 'المصروفات', net: 'الصافي',
+    r7d: 'آخر 7 أيام', r4w: 'آخر 4 أسابيع', r12w: 'آخر 12 أسبوعاً', r12m: 'آخر 12 شهراً', whole: 'الشركة بالكامل', period: 'الفترة', costCenter: 'مركز التكلفة', jumpPick: 'اختر مشروعاً…', chartType: 'نوع الرسم', bars: 'أعمدة', line: 'خط', lgIncome: 'الإيرادات', lgExpenses: 'المصروفات', net: 'الصافي',
     accounts: 'حساباتك', accNo: 'الرقم', accName: 'الحساب', accBal: 'الرصيد', bank: 'البنوك', cash: 'الخزينة', recv: 'مستحق من العملاء', pay: 'مستحق للموردين', asOf: 'حتى', companyWide: 'على مستوى الشركة', jump: 'انتقل إلى مشروع',
     budgets: 'موازنات المشروعات', used: 'مستخدم', of: 'من', noBudgets: 'لم تُحدَّد موازنات بعد', setBudgets: 'حدّد الموازنات من لوحة المشروعات لمتابعة المصروف مقابل تقدّم العمل بالموقع.', toBoard: 'فتح لوحة المشروعات', workDone: 'الإنجاز',
     revMix: 'مصدر الإيرادات', expMix: 'أين تذهب الأموال', nothing: 'لا توجد حركة في هذه الفترة', other: 'أخرى', margin: 'هامش الربح الإجمالي', marginNote: 'الإيرادات ناقص تكلفة المبيعات',
@@ -77,14 +77,15 @@ async function viewFinance(sub) {
   else if (legacy.includes(sub)) { S.accSub = sub; body = `<div class="fin-legacy">${await accountingView({}, sub)}</div>`; }
   else { sub = 'overview'; body = `<div id="fin-body">${finSkeleton()}</div>`; job = finLoadOverview; title = T.nav_overview; subline = T.overviewSub; }
   const nav = ['overview', 'projects', 'journal', 'accounts', 'trial', 'pnl'];
-  const langBtn = (v, label) => `<button type="button" data-act="fin-lang" data-v="${v}" class="${lang === v ? 'on' : ''}" aria-pressed="${lang === v}">${label}</button>`;
+  // each language is named in its own words ("English" stays English on the Arabic screen), so it is marked as such
+  const langBtn = (v, label) => `<button type="button" data-act="fin-lang" data-v="${v}" lang="${v}" class="${lang === v ? 'on' : ''}${v === 'en' ? ' latin-ok' : ''}" aria-pressed="${lang === v}">${label}</button>`;
   const html = `<div class="fin" dir="${lang === 'ar' ? 'rtl' : 'ltr'}" lang="${lang}">
-    <aside class="fin-side"><a class="brand fin-brand" href="#/finance"><img src="${S.branding.logo || '/mk-monogram.svg'}" alt=""><span class="fin-brand-t"><b>${esc(S.branding.name)}</b><small>${T.brandSub}</small></span></a>
+    <aside class="fin-side"><a class="brand fin-brand" href="#/finance"><img src="${S.branding.logo || '/mk-monogram.svg'}" alt=""><span class="fin-brand-t"><b class="latin-ok" dir="auto">${esc(S.branding.name)}</b><small>${T.brandSub}</small></span></a>
       <nav class="fin-nav" aria-label="${T.brandSub}">${nav.map((k) => `<a class="nav ${sub === k ? 'active' : ''}" href="#/finance/${k}"${sub === k ? ' aria-current="page"' : ''}><span>${T['nav_' + k]}</span></a>`).join('')}</nav>
       <a class="fin-queue hide" id="fin-queue" href="#/finance/journal"><b id="fin-queue-n">0</b><span>${T.queue}</span></a>
       <div class="fin-foot"><div class="fin-toggle" role="group" aria-label="${T.lang}">${langBtn('ar', 'العربية')}${langBtn('en', 'English')}</div>
         <a class="btn quiet fin-back" href="${'#/' + homeParts().join('/')}">${icon('arrow-left', { dir: true })}<span>${T.back}</span></a></div></aside>
-    <main class="fin-main"><header class="fin-top"><div class="fin-title"><h1>${title}</h1>${subline ? `<p class="fin-sub">${subline}</p>` : ''}</div><div class="fin-top-r"><button type="button" class="btn primary" data-act="new-entry">${icon('plus')}<span>${T.newEntry}</span></button><span class="fin-user" title="${esc(S.me.name)}">${esc(finInitials(S.me.name))}</span></div></header>${body}</main></div>`;
+    <main class="fin-main"><header class="fin-top"><div class="fin-title"><h1>${title}</h1>${subline ? `<p class="fin-sub">${subline}</p>` : ''}</div><div class="fin-top-r"><button type="button" class="btn primary" data-act="new-entry">${icon('plus')}<span>${T.newEntry}</span></button><span class="fin-user latin-ok" title="${esc(S.me.name)}">${esc(finInitials(S.me.name))}</span></div></header>${body}</main></div>`;
   return { fullPage: true, html, after: () => { if (job) job(); } };
 }
 ACT['fin-lang'] = (el) => { store.set('df_fin_lang', el.dataset.v); reload(); };
@@ -107,11 +108,15 @@ async function finLoadOverview(enter = true) {
     finPaint(d, enter);
   } catch (e) { if (my !== FIN.seq) return; const el = $('#fin-body'); if (el) el.innerHTML = `<div class="fp">${empty('Could not load', esc(e.message))}</div>`; }
 }
+// one chart column for a screen reader: its period, then income, expenses and net in the page's language ("6 Oct – 12 Oct: Income 1,200.00, …")
+const finPeriodName = (b) => stripBidi(b.kind === 'week' ? `${finDate(b.from)} – ${finDate(b.to, { day: 'numeric', month: 'short', year: 'numeric' })}` : b.kind === 'month' ? finDate(b.from, { month: 'long', year: 'numeric' }) : finDate(b.from, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
+const finColLabel = (b) => { const T = finT(), sep = finLang() === 'ar' ? '، ' : ', ';
+  return `${finPeriodName(b)}: ${[[T.lgIncome, b.income], [T.lgExpenses, b.expenses], [T.net, b.net]].map(([w, v]) => `${w} ${fmtMoney(v)}`).join(sep)}`; };
 function finChartHtml(d, type) {
   const s = d.series, n = s.length, { max, ticks } = finScale(Math.max(0, ...s.map((x) => Math.max(x.income, x.expenses))));
   return `<div class="fchart play" data-type="${type}" data-max="${max}"><div class="fyaxis">${ticks.map((v) => `<span style="bottom:${v / max * 100}%">${finCompact(v)}</span>`).join('')}</div>
     <div class="fplot">${[0, .25, .5, .75, 1].map((f) => `<i class="fgl" style="bottom:${f * 100}%"></i>`).join('')}
-      <div class="fcols" style="--n:${n}">${s.map((b, i) => `<div class="fcol" data-i="${i}" tabindex="0"><i class="fb inc" style="--h:${Math.max(0, b.income) / max * 100}%"></i><i class="fb exp" style="--h:${Math.max(0, b.expenses) / max * 100}%"></i></div>`).join('')}</div>
+      <div class="fcols" style="--n:${n}">${s.map((b, i) => `<div class="fcol" data-i="${i}" tabindex="0" role="img" aria-label="${esc(finColLabel(b))}"><i class="fb inc" style="--h:${Math.max(0, b.income) / max * 100}%"></i><i class="fb exp" style="--h:${Math.max(0, b.expenses) / max * 100}%"></i></div>`).join('')}</div>
       <svg class="fsvg" aria-hidden="true"></svg><div class="ftip"></div></div>
     <div class="fxaxis" style="--n:${n}">${s.map((b) => `<span><i>${esc(finBucketLabel(b, n))}</i></span>`).join('')}</div></div>`;
 }
@@ -132,7 +137,7 @@ function finHideTip() { $$('.ftip.on').forEach((t) => t.classList.remove('on'));
 function finPaint(d, enter) {
   const T = finT(), cur = d.currency, t = d.totals, b = d.balances, f = (v) => finInt(v); FIN.data = d;
   const dInc = finPct(t.income, t.prev_income), dExp = finPct(t.expenses, t.prev_expenses), dCash = finPct(d.cash.now, d.cash.start), rangeOpts = ['7d', '4w', '12w', '12m'];
-  const scopeOpts = `<option value="">${T.whole}</option>` + (FIN.ccs || []).map((c) => `<option value="${c.id}" ${String(FIN.scope) === String(c.id) ? 'selected' : ''}>${esc(c.name)}</option>`).join('');
+  const scopeOpts = `<option value="">${T.whole}</option>` + ccSorted(FIN.ccs).map((c) => `<option value="${c.id}"${c.kind === 'project' ? ' class="latin-ok"' : ''} ${String(FIN.scope) === String(c.id) ? 'selected' : ''}>${esc(ccText(c.name, FIN.ccs))}</option>`).join('');
   // Cash & bank is a company-wide balance compared with the start of the period, so it says so (and ignores the project/sector filter).
   const stat = (label, val, delta, note = T.vsPrev) => `<div class="fstat"><div class="fstat-l">${label}</div><div class="fstat-v"><small>${esc(cur)}</small><span class="num">${f(val)}</span></div><div class="fstat-s">${delta}${esc(note)}</div></div>`;
   const accts = [['1232', b.bank, T.bank], ['1231', b.cash, T.cash], ['1221 · 1222', b.receivables, T.recv], ['2111 · 2112', b.payables, T.pay]];
@@ -146,20 +151,20 @@ function finPaint(d, enter) {
   const html = `<div class="fgrid ${enter ? '' : 'no-enter'}">
     <section class="fp fhero" data-chart="${FIN.chart}"><div class="fhero-top"><div><div class="flabel">${T.netResult} <span class="badge ${t.net >= 0 ? 'st-done' : 'st-problem'}">${t.net >= 0 ? T.profit : T.loss}</span></div>
       <div class="fbig"><small>${esc(cur)}</small><span class="num">${f(t.net)}</span></div><div class="fsmall">${esc(finDate(d.from))} – ${esc(finDate(d.to, { day: 'numeric', month: 'short', year: 'numeric' }))}</div></div>
-      <div class="fctl"><select class="select fsel" data-fin-range aria-label="range">${rangeOpts.map((r) => `<option value="${r}" ${FIN.range === r ? 'selected' : ''}>${T['r' + r]}</option>`).join('')}</select><select class="select fsel" data-fin-scope aria-label="scope">${scopeOpts}</select>
+      <div class="fctl"><select class="select fsel" data-fin-range aria-label="${T.period}">${rangeOpts.map((r) => `<option value="${r}" ${FIN.range === r ? 'selected' : ''}>${T['r' + r]}</option>`).join('')}</select><select class="select fsel" data-fin-scope aria-label="${T.costCenter}">${scopeOpts}</select>
         <div class="fseg" role="group" aria-label="${T.chartType}">${[['bar', T.bars], ['line', T.line]].map(([k, l]) => `<button type="button" data-act="fin-chart" data-t="${k}" class="${FIN.chart === k ? 'on' : ''}" aria-pressed="${FIN.chart === k}">${l}</button>`).join('')}</div></div></div>
       <div class="fhero-body"><div class="fchart-wrap"><div class="flegend-top"><span><i class="lg inc"></i>${T.lgIncome}</span><span><i class="lg exp"></i>${T.lgExpenses}</span></div>${finChartHtml(d, FIN.chart)}</div>
         <div class="fstats">${stat(T.income, t.income, finDelta(dInc, true))}${stat(T.expenses, t.expenses, finDelta(dExp, false))}${stat(T.cashBank, d.cash.now, finDelta(dCash, true), T.vsStart + (FIN.scope ? ' · ' + T.wholeNote : ''))}</div></div></section>
     <section class="fp faccts"><div class="fp-head"><h3>${T.accounts}</h3><span class="fsmall">${T.asOf} ${esc(finDate(b.as_of))} · ${T.companyWide} · ${esc(cur)}</span></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>${T.accNo}</th><th>${T.accName}</th><th class="right">${T.accBal}</th></tr></thead>
         <tbody>${accts.map(([num, val, name]) => `<tr><td class="num">${num}</td><td>${name}</td><td class="right num">${f(val)}</td></tr>`).join('')}</tbody></table></div>
-      ${d.projects.length ? `<div class="fjump"><div class="flabel">${T.jump}</div><div class="favs">${d.projects.map((p) => `<a class="fav" href="#/finance/projects" data-fin-focus="${p.id}" title="${esc(p.name)}" style="--c:${esc(p.department_color)}">${esc(finInitials(p.name))}</a>`).join('')}</div></div>` : ''}</section>
+      ${d.projects.length ? `<div class="fjump"><label class="flabel" for="fin-jump">${T.jump}</label><select class="select fsel" id="fin-jump" data-fin-jump aria-label="${T.jump}"><option value="">${T.jumpPick}</option>${d.projects.map((p) => `<option value="${p.id}" class="latin-ok">${esc(p.name)}</option>`).join('')}</select></div>` : ''}</section>
     <section class="fp fbud"><div class="fp-head"><h3>${T.budgets}</h3><a class="flink" href="#/finance/projects">${T.toBoard}</a></div>${d.budgets.length ? `<div class="fbrows">${d.budgets.slice(0, 4).map(bud).join('')}</div>` : `<div class="fempty"><b>${T.noBudgets}</b><p>${T.setBudgets}</p></div>`}</section>
     <section class="fp fmix"><div class="flabel">${T.revMix}</div>${seg(d.mix.revenue)}<div class="flabel mt-24">${T.expMix}</div>${seg(d.mix.expenses)}</section>
     <section class="fp fgauge"><div class="flabel">${T.margin}</div><div class="fbig"><span class="num">${margin == null ? '—' : margin.toFixed(1) + '%'}</span></div>
       <div class="progress"><i style="width:${margin == null ? 0 : Math.max(0, Math.min(100, margin))}%"></i></div><p class="fsmall">${T.marginNote}</p></section>
     <section class="fp fatt"><div class="fp-head"><h3>${T.needs}</h3></div>${d.attention.length ? d.attention.slice(0, 6).map(att).join('') : `<div class="fempty ok">${icon('check')}<span>${T.allClear}</span></div>`}</section>
-    <section class="fp frec"><div class="fp-head"><h3>${T.recent}</h3><a class="flink" href="#/finance/journal">${T.openJournal}</a></div>${d.recent.length ? d.recent.slice(0, 5).map((r) => `<a class="frow" href="#/finance/journal"><i class="fdot"></i><div><b>${esc(r.memo || '—')}</b><small>${esc(finDate(r.date, { day: 'numeric', month: 'short', year: 'numeric' }))}${r.cost_center ? ' · ' + esc(r.cost_center) : ''} · #${r.entry_no}</small></div><span class="famt num">${fmtMoney(r.total)}</span></a>`).join('') : `<div class="fempty">${T.noEntries}</div>`}</section></div>`;
+    <section class="fp frec"><div class="fp-head"><h3>${T.recent}</h3><a class="flink" href="#/finance/journal">${T.openJournal}</a></div>${d.recent.length ? d.recent.slice(0, 5).map((r) => `<a class="frow" href="#/finance/journal"><i class="fdot"></i><div><b class="latin-ok" dir="auto">${esc(r.memo || '—')}</b><small>${accDate(r.date)}${r.cost_center ? ` · <span class="latin-ok" dir="auto">${esc(ccText(r.cost_center, FIN.ccs))}</span>` : ''} · #${r.entry_no}</small></div><span class="famt num">${fmtMoney(r.total)}</span></a>`).join('') : `<div class="fempty">${T.noEntries}</div>`}</section></div>`;
   $('#fin-body').innerHTML = html;
   const q = $('#fin-queue'); if (q) { q.classList.toggle('hide', !d.drafts); $('#fin-queue-n').textContent = d.drafts; }
   finAfterPaint();
@@ -190,6 +195,7 @@ document.addEventListener('change', async (ev) => {
   const t = ev.target;
   if (t.matches('[data-fin-range]')) { finHideTip(); FIN.range = t.value; await finLoadOverview(false); }
   if (t.matches('[data-fin-scope]')) { finHideTip(); FIN.scope = t.value; await finLoadOverview(false); }
+  if (t.matches('[data-fin-jump]') && t.value) { FIN.focus = Number(t.value); location.hash = '#/finance/projects'; } // the board opens on that project's card
 });
 document.addEventListener('click', (ev) => { const a = ev.target.closest('[data-fin-focus]'); if (a) FIN.focus = Number(a.dataset.finFocus); });
 
