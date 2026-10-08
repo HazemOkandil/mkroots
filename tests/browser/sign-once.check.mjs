@@ -136,7 +136,7 @@ test('Confirm sends exactly one POST (Review Focus 4) and the details say it was
     await page.waitFor(`[...document.querySelectorAll('.cl-item')].some((c) => c.querySelector('.name')?.textContent.trim() === 'Mood Board' && /Confirmed with stored signature/.test(c.textContent))`);
     const line = await page.eval(`[...document.querySelectorAll('.cl-item')].find((c) => c.querySelector('.name')?.textContent.trim() === 'Mood Board').textContent.replace(/\\s+/g, ' ')`);
     assert.ok(line.includes('Confirmed with stored signature · Nour (Designer),'), line);
-    assert.match(line, /Confirmed with stored signature · Nour \(Designer\), [A-Za-z]{3,4}\.? \d{1,2}, \d{4} \d{1,2}:\d{2}/);
+    assert.match(line, /Confirmed with stored signature · Nour \(Designer\), .+ \d{2}:\d{2} (AM|PM)/, 'the time is the fixed 12-hour text, whatever the browser language'); // the date part follows the browser language
 
     // the database side: stored, with the same signature the project holds
     const detail = (await admin.req('GET', `/api/projects/${smile}`)).json;

@@ -1,6 +1,6 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
 import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
-import { esc, sigSrc, fmtDate, ago, fmtSize, PHASES, phaseLabel, progressLine, STATUS, ROLE, icon } from './format.js';
+import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, STATUS, ROLE, icon } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow } from './requests.js';
 import { loadFinance } from './accounting.js';
@@ -20,7 +20,7 @@ const sigPreview = (sig, name) => `<button type="button" class="sig-preview" dat
 // the stored signature inside the submit form: the same box as sigPreview, but not clickable (a click would replace the open form with the large view)
 const sigStored = (sig) => `<div class="sig-preview static"><img src="${sigSrc(sig)}" alt="Your signature for this project"></div>`;
 // "Confirmed with stored signature · <name>, <date> <time>" (decision 12); empty for a drawn signature
-const confirmedLine = (s) => (s.signature_source === 'stored' ? `<div class="muted small mt-4">Confirmed with stored signature · <bdi>${esc(s.submitted_by_name)}</bdi>, ${fmtDate(s.submitted_at)} ${new Date(s.submitted_at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })}</div>` : '');
+const confirmedLine = (s) => (s.signature_source === 'stored' ? `<div class="muted small mt-4">Confirmed with stored signature · <bdi>${esc(s.submitted_by_name)}</bdi>, ${fmtDate(s.submitted_at)} ${fmtTime(s.submitted_at)}</div>` : '');
 // the Checklist tab badge: a short count to look at ("3/4"), the full sentence for screen readers and on hover
 function checklistBadge(d, full) {
   const latest = (t) => d.submissions.find((s) => s.template_id === t.id);
