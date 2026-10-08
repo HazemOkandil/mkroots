@@ -332,6 +332,116 @@ test('on an archived project the buttons the server refuses are not shown', asyn
   } finally { await d.stop(); }
 });
 
+// ------------------------------------------------------------------------------------------------ fix round 1: keyboard, discarded changes, taps, dialogs
+test('keyboard: an arrow key asks "Save N%?", Tab reaches Undo and Save inside the drawer, Enter saves with exactly one PATCH; the buttons name their level', async () => {
+  const d = await startDemo();
+  try {
+    const admin = await as(d, 'admin');
+    const nile = await projectId(admin, NILE);
+    const page = await openApp(d, 'smem');
+    await openDrawer(page, nile, 'levels');
+    const info = await sliderInfo(page);
+    await page.eval(`document.querySelector('input[data-level="${info.id}"]').focus()`);
+    await page.press('ArrowRight');
+    await page.waitFor(`!!document.querySelector('#level-save')`);
+    assert.equal(await barText(page).then((t) => t.replace(/UndoSave$/, '').replace(/Undo Save$/, '').trim()), 'Save 65%?', 'the visible text is exactly Save N%?');
+    assert.equal(await page.eval(`!!document.querySelector('#drawer-root .drawer > #level-save')`), true, 'the bar is the last child of the drawer, inside its focus trap');
+    assert.deepEqual(await page.eval(`(() => { const b = document.querySelector('#level-save'); return [b.querySelector('[data-act=level-save]').getAttribute('aria-label'), b.querySelector('[data-act=level-undo]').getAttribute('aria-label')]; })()`), [`Save ${MEP} at 65%`, `Undo the change to ${MEP}`]);
+    assert.equal(levelPatches(page).length, 0, 'the arrow key alone sends nothing');
+    const seen = [];
+    for (let i = 0; i < 40; i++) {
+      await page.press('Tab');
+      const a = await page.eval(`document.activeElement.dataset.act || document.activeElement.tagName`);
+      seen.push(a); if (a === 'level-save') break;
+    }
+    assert.equal(seen.at(-1), 'level-save', 'Tab reaches Save: ' + J(seen));
+    assert.ok(seen.includes('level-undo'), 'Undo comes first: ' + J(seen));
+    await page.press('Enter');
+    await page.waitFor(`!document.querySelector('#level-save')`);
+    await page.settle();
+    assert.equal(levelPatches(page).length, 1, 'Enter on Save sends exactly one PATCH');
+    assert.equal((await admin.req('GET', `/api/projects/${nile}`)).json.levels.find((l) => l.name === MEP).progress, 65);
+    assert.deepEqual(clean(page), []);
+  } finally { await d.stop(); }
+});
+
+test('a pending change that is dropped (another tab, another level) puts the slider back and says so in a toast; nothing is sent', async () => {
+  const d = await startDemo();
+  try {
+    const admin = await as(d, 'admin');
+    const nile = await projectId(admin, NILE);
+    const page = await openApp(d, 'smem');
+    await openDrawer(page, nile, 'levels');
+    const toastTexts = () => page.eval(`[...document.querySelectorAll('#toast-root .toast')].map((t) => t.textContent.replace(/\\s+/g, ' ').trim())`);
+    // (a) the Papers tab
+    let info = await sliderInfo(page);
+    await dragSlider(page, info, 60, 75);
+    await page.waitFor(`!!document.querySelector('#level-save')`);
+    await page.click('.drawer-head a.tab[href$="/papers"]');
+    await page.waitFor(`!document.querySelector('#level-save')`);
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.includes('Not saved'))`);
+    assert.ok((await toastTexts()).includes(`Not saved: ${MEP} is back to 60%`), J(await toastTexts()));
+    assert.equal(await page.eval(`document.querySelector('#toast-root .toast.err') === null`), true, 'a neutral toast, not an error');
+    assert.equal(levelPatches(page).length, 0, 'nothing was sent');
+    assert.equal(await page.eval(`getComputedStyle(document.documentElement).getPropertyValue('--savebar-h').trim()`), '0px');
+    await page.eval(`location.hash = '#/project/${nile}/levels'`);
+    await page.waitFor(`document.querySelectorAll('.level').length === 4`); await sleep(350);
+    assert.equal((await sliderInfo(page)).value, 60, 'the level shows the saved value');
+    // (d) dragging another level while one change is waiting
+    info = await sliderInfo(page);
+    await dragSlider(page, info, 60, 75);
+    await page.waitFor(`!!document.querySelector('#level-save')`);
+    const other = await sliderInfo(page, 'Chair installation');
+    await dragSlider(page, other, 15, 40);
+    await page.waitFor(`/Chair installation/.test(document.querySelector('#level-save [data-act=level-save]').getAttribute('aria-label'))`);
+    assert.equal((await sliderInfo(page, MEP)).value, 60, 'the first level is back at its saved value');
+    assert.equal((await sliderInfo(page, MEP)).pct, '60%');
+    assert.ok((await toastTexts()).some((t) => t.includes(`Not saved: ${MEP} is back to 60%`)), J(await toastTexts()));
+    assert.match(await barText(page), /^Save 4\d%\?/, 'the bar now asks about the second level');
+    assert.equal(levelPatches(page).length, 0);
+    assert.deepEqual(clean(page), []);
+  } finally { await d.stop(); }
+});
+
+test('a tap keeps a pending change, a cancelled touch changes nothing, and an open dialog hides the bar', async () => {
+  const d = await startDemo();
+  try {
+    const admin = await as(d, 'admin');
+    const nile = await projectId(admin, NILE);
+    const page = await openApp(d, 'smem');
+    await openDrawer(page, nile, 'levels');
+    let info = await sliderInfo(page);
+    await dragSlider(page, info, 60, 75);
+    await page.waitFor(`!!document.querySelector('#level-save')`);
+    const pend = (await sliderInfo(page)).value;
+    assert.ok(pend > 60);
+    // M2: a tap on the thumb leaves the pending value and the bar
+    info = await sliderInfo(page);
+    const x = xFor(info, pend);
+    await mouse(page, 'mouseMoved', x, info.y); await mouse(page, 'mousePressed', x, info.y, { buttons: 1, clickCount: 1 }); await mouse(page, 'mouseReleased', x, info.y, { clickCount: 1 });
+    await sleep(250);
+    assert.equal((await sliderInfo(page)).value, pend, 'the pending value is kept');
+    assert.match(await barText(page), new RegExp(`^Save ${pend}%\\?`));
+    // M4: a dialog on top of the drawer hides the bar, and it comes back when the dialog closes
+    await page.eval(`(async () => { const c = await import('/js/core.js'); c.modal('<h2>Some dialog</h2><div class="form-actions"><button class="btn" data-act="modal-close">Close</button></div>'); })()`);
+    await page.waitFor(`!!document.querySelector('#modal-root .modal')`);
+    assert.equal(await page.eval(`getComputedStyle(document.querySelector('#level-save')).display`), 'none', 'no live Save bar floats over a dialog');
+    await page.eval(`document.querySelector('#modal-root [data-act=modal-close]').click()`);
+    await page.waitFor(`!!document.querySelector('#level-save') && getComputedStyle(document.querySelector('#level-save')).display !== 'none'`);
+    // M3: undo, then a press that the browser cancels (a scroll takes over) after the thumb moved: the slider is back at what it held, no bar
+    await page.click('#level-save [data-act=level-undo]');
+    await page.waitFor(`!document.querySelector('#level-save')`);
+    const gone = await page.eval(`(() => { const i = document.querySelector('input[data-level="${info.id}"]'); const r = i.getBoundingClientRect();
+      i.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: r.left + 20, clientY: r.top + 5, pointerId: 9, pointerType: 'touch' }));
+      i.value = '85'; i.dispatchEvent(new Event('input', { bubbles: true }));
+      i.dispatchEvent(new PointerEvent('pointercancel', { bubbles: true, pointerId: 9, pointerType: 'touch' }));
+      return { value: Number(i.value), pct: i.closest('.level').querySelector('.pct').textContent.trim(), bar: !!document.querySelector('#level-save') }; })()`);
+    assert.deepEqual(gone, { value: 60, pct: '60%', bar: false });
+    assert.equal(levelPatches(page).length, 0);
+    assert.deepEqual(clean(page), []);
+  } finally { await d.stop(); }
+});
+
 // ------------------------------------------------------------------------------------------------ 360x640 overlays (Review Focus 5)
 test('360x640 overlays: the Save bar, toasts, the Refresh note, the TEST COPY strip, the upload panel and the page title never overlap', async () => {
   const d = await startDemo(); // test copy: DENTFLOW_TEST=1
@@ -350,17 +460,18 @@ test('360x640 overlays: the Save bar, toasts, the Refresh note, the TEST COPY st
     await sleep(350); // the toasts' 200 ms rise
     const rects = await page.eval(`(() => { const r = (e) => { const b = e.getBoundingClientRect(); return { l: b.left, t: b.top, r: b.right, b: b.bottom, w: b.width, h: b.height }; };
       const one = (s) => { const e = document.querySelector(s); return e ? r(e) : null; };
-      return { save: one('#level-save [data-act=level-save]'), undo: one('#level-save [data-act=level-undo]'), bar: one('#level-save'), refresh: one('#refresh-note'), strip: one('#test-strip'), upload: one('#upload-panel'), title: one('.top-title h1'),
+      return { save: one('#level-save [data-act=level-save]'), undo: one('#level-save [data-act=level-undo]'), bar: one('#level-save'), refresh: one('#refresh-note'), strip: one('#test-strip'), upload: one('#upload-panel'), title: one('.top-title h1'), dtitle: one('#drawer-title'),
         toasts: [...document.querySelectorAll('#toast-root .toast')].map(r), rootBottom: document.querySelector('#toast-root').getBoundingClientRect().bottom, vw: innerWidth, vh: innerHeight }; })()`);
     const hit = (a, b) => a.l < b.r && b.l < a.r && a.t < b.b && b.t < a.b;
-    for (const k of ['save', 'undo', 'bar', 'refresh', 'strip', 'upload', 'title']) assert.ok(rects[k], `${k} is on the page`);
+    for (const k of ['save', 'undo', 'bar', 'refresh', 'strip', 'upload', 'title', 'dtitle']) assert.ok(rects[k], `${k} is on the page`);
+    assert.ok(rects.dtitle.b > rects.dtitle.t && rects.dtitle.t >= rects.strip.b, 'the drawer title (the title a phone user sees) is visible below the strip');
     assert.ok(rects.toasts.length >= 3, 'two toasts and the Refresh note');
     for (const who of ['save', 'undo']) {
       const a = rects[who];
       assert.ok(a.l >= 0 && a.r <= rects.vw && a.b <= rects.vh && a.t >= 0, `${who} is fully on the screen ${J(a)}`);
-      for (const [k, b] of [['refresh', rects.refresh], ['strip', rects.strip], ['upload', rects.upload], ['title', rects.title], ...rects.toasts.map((t, i) => ['toast ' + i, t])]) assert.equal(hit(a, b), false, `${who} overlaps ${k}: ${J(a)} vs ${J(b)}`);
+      for (const [k, b] of [['refresh', rects.refresh], ['strip', rects.strip], ['upload', rects.upload], ['title', rects.title], ['drawer title', rects.dtitle], ...rects.toasts.map((t, i) => ['toast ' + i, t])]) assert.equal(hit(a, b), false, `${who} overlaps ${k}: ${J(a)} vs ${J(b)}`);
     }
-    for (const t of rects.toasts) for (const [k, b] of [['bar', rects.bar], ['upload', rects.upload], ['strip', rects.strip], ['title', rects.title]]) assert.equal(hit(t, b), false, `a toast overlaps ${k}: ${J(t)} vs ${J(b)}`);
+    for (const t of rects.toasts) for (const [k, b] of [['bar', rects.bar], ['upload', rects.upload], ['strip', rects.strip], ['title', rects.title], ['drawer title', rects.dtitle]]) assert.equal(hit(t, b), false, `a toast overlaps ${k}: ${J(t)} vs ${J(b)}`);
     assert.equal(hit(rects.upload, rects.bar), false, 'the upload panel is clear of the bar');
     assert.ok(rects.upload.b <= rects.bar.t + 0.5, 'the upload panel sits above the bar');
     assert.ok(rects.strip.t === 0 && rects.strip.b <= 25, 'the strip stays at the very top');

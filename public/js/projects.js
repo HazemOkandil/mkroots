@@ -201,7 +201,7 @@ Object.assign(ACT, {
     await api.patch(`/api/levels/${input.dataset.level}`, { progress: Number(input.value) }); // a refusal throws: runAct shows it and the bar stays for another try
     hideSaveBar(); S.dirty = false; toast('Progress saved'); reload();
   },
-  'level-undo': () => { const input = saveBarInput(); if (input) restoreLevel(input); hideSaveBar(); S.dirty = false; },
+  'level-undo': () => { const input = saveBarInput(); if (input) restoreLevel(input); hideSaveBar(); S.dirty = false; input?.focus(); }, // the Undo button disappears: the cursor goes back to the slider
 });
 Object.assign(FORM, {
   'add-project': async (f, d) => { const r = await api.post('/api/projects', d); closeModal(); toast('Project created'); go(`#/project/${r.id}`); },
@@ -227,46 +227,62 @@ Object.assign(FORM, {
 // is notified, until Save. data-saved on the slider holds the value the server has.
 const saveBarInput = () => { const b = $('#level-save'); return b && b._input && b._input.isConnected ? b._input : null; };
 const showPct = (input) => { const p = input.closest('.level')?.querySelector('.pct'); if (p) p.textContent = input.value + '%'; };
-const restoreLevel = (input) => { input.value = input.dataset.saved; showPct(input); };
-let barWatch = null, barSize = null; // the observers that keep --savebar-h right and drop the bar when its slider is gone
+const restoreLevel = (input, value = input.dataset.saved) => { input.value = value; showPct(input); };
+const levelName = (input) => (input.closest('.level')?.querySelector('h3')?.textContent || 'This level').trim();
+// The bar lives inside the open drawer (the last child of .drawer, fixed to its bottom), so it is part of the dialog's focus trap and reading order: a
+// keyboard user reaches Undo and Save with Tab. `pending` remembers the unsaved change even after the drawer has been redrawn or closed.
+let barWatch = null, barSize = null, pending = null; // the observers that keep --savebar-h right and notice a redraw; the change waiting for Save
 const sizeBar = () => { const b = $('#level-save'); if (b) document.documentElement.style.setProperty('--savebar-h', b.offsetHeight + 'px'); };
 export function hideSaveBar() {
   if (barWatch) { barWatch.disconnect(); barWatch = null; } if (barSize) { barSize.disconnect(); barSize = null; }
-  $('#level-save')?.remove(); document.documentElement.style.removeProperty('--savebar-h');
+  pending = null; $('#level-save')?.remove(); document.documentElement.style.removeProperty('--savebar-h');
+}
+// A pending change that goes away by anything other than Save or Undo (another tab, Close, Escape, a refresh, another level) is never lost silently:
+// the slider goes back to its saved value and a short toast says so (Task 26 fix round 1, ruling on I2). No confirm dialog: this happens often.
+const notSaved = (p) => { if (S.me) toast(`Not saved: ${p.name} is back to ${p.saved}%`, 'info'); };
+function dropPending() {
+  const p = pending; if (!p) return;
+  if (p.input.isConnected) restoreLevel(p.input);
+  hideSaveBar(); S.dirty = false; notSaved(p);
 }
 export function showSaveBar(input, saved) {
   let bar = $('#level-save');
-  if (bar && bar._input && bar._input !== input && bar._input.isConnected) restoreLevel(bar._input); // one pending change at a time: the earlier slider goes back to its saved value
+  if (pending && pending.input !== input) { // one pending change at a time: the earlier slider goes back to its saved value, with a notice
+    const p = pending; if (p.input.isConnected) restoreLevel(p.input); notSaved(p);
+  }
   if (!bar) {
     bar = document.createElement('div'); bar.id = 'level-save'; bar.setAttribute('role', 'status'); bar.setAttribute('aria-live', 'polite');
     bar.innerHTML = `<span class="msg"></span><button type="button" class="btn sm quiet" data-act="level-undo">Undo</button><button type="button" class="btn sm" data-act="level-save">Save</button>`;
-    document.body.appendChild(bar);
+    (input.closest('.drawer') || document.body).appendChild(bar);
     barSize = new ResizeObserver(sizeBar); barSize.observe(bar);
-    barWatch = new MutationObserver(() => { if (!saveBarInput()) hideSaveBar(); }); barWatch.observe(document.body, { childList: true, subtree: true }); // the drawer closed or redrew
+    barWatch = new MutationObserver(() => { if (pending && !pending.input.isConnected) dropPending(); }); barWatch.observe(document.body, { childList: true, subtree: true }); // the drawer closed or redrew
   }
-  bar._input = input; bar._saved = saved;
-  bar.querySelector('.msg').textContent = `Save ${input.value}%?`;
+  const name = levelName(input);
+  bar._input = input; bar._saved = saved; pending = { input, name, saved };
+  bar.querySelector('.msg').textContent = `Save ${input.value}%?`; // the visible words are fixed; the buttons' names carry the level for a screen reader
+  bar.querySelector('[data-act=level-save]').setAttribute('aria-label', `Save ${name} at ${input.value}%`);
+  bar.querySelector('[data-act=level-undo]').setAttribute('aria-label', `Undo the change to ${name}`);
   // gold only on one main button per screen: Save is the main button only when nothing else on this screen is
   const scope = input.closest('#drawer-root') || $('#app');
-  bar.querySelector('[data-act=level-save]').classList.toggle('primary', !$$('.btn.primary', scope).some((b) => b.getClientRects().length > 0));
+  bar.querySelector('[data-act=level-save]').classList.toggle('primary', !$$('.btn.primary', scope).some((b) => !b.closest('#level-save') && b.getClientRects().length > 0));
   sizeBar(); input.scrollIntoView({ block: 'nearest' });
 }
 // is the slider's value different from the saved one? then ask; otherwise there is nothing to save
 const settleLevel = (input) => {
   const saved = Number(input.dataset.saved);
   if (Number(input.value) !== saved) showSaveBar(input, saved);
-  else { if ($('#level-save') && $('#level-save')._input === input) hideSaveBar(); if (!$('#level-save')) S.dirty = false; } // back at the saved value: nothing is waiting, so the page may refresh again
+  else { if (pending && pending.input === input) hideSaveBar(); if (!pending) S.dirty = false; } // back at the saved value: nothing is waiting, so the page may refresh again
 };
-const press = {}; // the slider being pressed and where the pointer went down
+const press = {}; // the slider being pressed, where the pointer went down and what the slider held then
 document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches && t.matches('input[data-level]')) showPct(t); });
-document.addEventListener('pointerdown', (ev) => { const t = ev.target; if (t.matches && t.matches('input[data-level]')) { press.input = t; press.x = ev.clientX; press.y = ev.clientY; } }, true);
+document.addEventListener('pointerdown', (ev) => { const t = ev.target; if (t.matches && t.matches('input[data-level]')) { press.input = t; press.x = ev.clientX; press.y = ev.clientY; press.start = t.value; } }, true); // capture: before the browser moves the thumb
 const endPress = (ev) => {
   const t = press.input; press.input = null; if (!t || !t.isConnected) return;
-  if (ev.type === 'pointerup' && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) <= 4) { // a tap: the browser may have jumped the thumb to the touch point; the saved value comes back
-    restoreLevel(t); settleLevel(t); return;
-  }
+  // A tap (pointerup within 4 px) or a cancelled touch (a scroll the browser took over) changes nothing: the slider goes back to what it held when the
+  // pointer went down, which is the saved value, or the still-pending value when a change is waiting on the bar (so a tap never throws that away).
+  if (ev.type === 'pointercancel' || Math.hypot(ev.clientX - press.x, ev.clientY - press.y) <= 4) { restoreLevel(t, press.start); settleLevel(t); return; }
   settleLevel(t);
 };
 document.addEventListener('pointerup', endPress, true); document.addEventListener('pointercancel', endPress, true);
 document.addEventListener('change', (ev) => { const t = ev.target; if (t.matches && t.matches('input[data-level]')) settleLevel(t); }); // the keyboard
-window.addEventListener('hashchange', hideSaveBar); // another page or tab, or the drawer closing
+window.addEventListener('hashchange', () => dropPending()); // another page or tab, or the drawer closing: a pending change is dropped with a notice
