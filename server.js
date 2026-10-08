@@ -640,7 +640,10 @@ route('POST', '/api/me/password', async (ctx) => {
   }
   if (String(next || '').length < 8) bad('New password must be at least 8 characters.');
   const hash = await hashPasswordAsync(String(next)); // hashed before any write, so nothing waits in the middle of one
-  q.run(`UPDATE users SET password=?, must_change_password=0 WHERE id=?`, hash, uid);
+  // Written only if the account still has the hash this request started with and is still active: a reset by the coordinator (or a
+  // deactivation) made while the hashes ran is never silently replaced.
+  const w = q.run(`UPDATE users SET password=?, must_change_password=0 WHERE id=? AND password=? AND active=1`, hash, uid, ctx.user.password);
+  if (w.changes !== 1) throw new HttpError(409, 'Your password was changed by someone else just now. Sign in again.');
   if (first) q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, uid); // what arrived before the first sign-in is not news
   return { ok: true };
 });

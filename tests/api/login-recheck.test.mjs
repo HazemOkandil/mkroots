@@ -69,3 +69,48 @@ test('password changed while the sign-in waits for its hash: refused, no session
   assert.equal(signer.cookie, '');
   assert.equal(withDb(d.dataDir, (db) => db.prepare('SELECT COUNT(*) n FROM sessions WHERE user_id=?').get(v.id).n), 0);
 });
+
+// ---- My account password change (fix round 1): the change is written only if the account still has the hash that was checked, so a
+// coordinator's reset made during the check is never silently replaced. Same set-up: 4 wrong current passwords already, so while the
+// real change is being checked one more wrong guess gets 429 at once (4 stored + 1 in flight = 5).
+const RESET = (id) => { const salt = randomBytes(16).toString('hex'), h = salt + ':' + scryptSync('Reset!2026xyz', salt, 64).toString('hex');
+  withDb(d.dataDir, (db) => { db.prepare('UPDATE users SET password=?, must_change_password=1 WHERE id=?').run(h, id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); }); return h; };
+async function changeMidHash() {
+  const v = await newUser(d, admin, { role: 'member', department_id: designId });
+  for (let i = 0; i < 4; i++) assert.equal((await v.client.req('POST', '/api/me/password', { current: 'wrong-' + i, next: 'Whatever!2026a' })).status, 400);
+  const n = ++seq;
+  const clog = Array.from({ length: 30 }, (_, i) => new Client(d.base).login(`queue-${n}-${i}@nowhere.local`, 'x'));
+  await sleep(150);
+  const pending = v.client.req('POST', '/api/me/password', { current: USER_PW, next: 'Mine!2026new' });
+  await sleep(100);
+  const probe = await v.client.req('POST', '/api/me/password', { current: 'probe', next: 'Whatever!2026a' });
+  assert.equal(probe.status, 429, 'the right-password change is in flight (4 failures + 1 running): ' + probe.text);
+  return { v, pending, clog };
+}
+const pwOf = (id) => withDb(d.dataDir, (db) => ({ ...db.prepare('SELECT password, must_change_password m FROM users WHERE id=?').get(id) }));
+
+test('My account control: a change with nothing happening meanwhile is saved', async () => {
+  const { v, pending, clog } = await changeMidHash();
+  const r = await pending; await Promise.all(clog);
+  assert.equal(r.status, 200, r.text);
+  assert.equal((await new Client(d.base).login(v.email, 'Mine!2026new')).status, 200);
+});
+
+test('My account: a coordinator reset made while the current password is checked is kept; the change gets 409', async () => {
+  const { v, pending, clog } = await changeMidHash();
+  const reset = RESET(v.id);
+  const r = await pending; await Promise.all(clog);
+  assert.equal(r.status, 409, r.text);
+  assert.equal(r.json.error, 'Your password was changed by someone else just now. Sign in again.');
+  assert.deepEqual(pwOf(v.id), { password: reset, m: 1 }, 'the reset password and its "choose a new one" flag stay');
+  assert.equal((await new Client(d.base).login(v.email, 'Mine!2026new')).status, 401, 'the requested password was not saved');
+});
+
+test('My account: deactivated while the change is checked: nothing is written', async () => {
+  const { v, pending, clog } = await changeMidHash();
+  const before = pwOf(v.id);
+  assert.equal((await admin.req('PATCH', `/api/users/${v.id}`, { active: 0 })).status, 200);
+  const r = await pending; await Promise.all(clog);
+  assert.equal(r.status, 409, r.text);
+  assert.deepEqual(pwOf(v.id), before);
+});
