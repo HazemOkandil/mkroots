@@ -1,6 +1,6 @@
 /* DentFlow marketing: the content pipeline, the marketing project page, the media library, trading devices, the podcast and photo requests. */
 import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, canMktUI } from './core.js';
-import { esc, ago, fmtDate, fmtSize, icon } from './format.js';
+import { esc, ago, fmtDate, fmtSize, icon, progressBar } from './format.js';
 import { goAttrs, projSearch } from './dept.js'; // import cycle with dept.js, accepted: neither module uses the other's exports at load time
 import { pickFiles, makeThumb, xhrUpload, upShow, upHide } from './upload.js';
 
@@ -23,8 +23,8 @@ export async function marketingView(dep, sub) {
   const card = (p) => `<div class="card pcard" style="--c:${esc(p.department_color)}" ${goAttrs('#/mkt/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} data-q="${esc((p.name + ' ' + (p.doctor || '')).toLowerCase())}">
     <div class="row between"><span class="phase ${esc(p.phase)}">${PHASE_HINT[p.phase]}</span><span class="muted tiny" dir="auto">${esc(p.department_name)}</span></div>
     <h3 dir="auto">${esc(p.name)}</h3><div class="doctor" dir="auto">${esc(p.doctor)}</div>
-    <div class="bars">${p.levels ? `<div class="barrow"><span>Site work</span><div class="progress"><i style="width:${p.progress || 0}%"></i></div><b>${p.progress || 0}%</b></div>` : ''}
-      <div class="barrow"><span>Content</span><div class="progress"><i style="width:${p.shots_required ? Math.round(p.shots_done / p.shots_required * 100) : 0}%"></i></div><b>${p.shots_done}/${p.shots_required}</b></div></div>
+    <div class="bars">${p.levels ? `<div class="barrow"><span>Site work</span>${progressBar(p.progress || 0, `Site work progress of ${p.name}`)}<b>${p.progress || 0}%</b></div>` : ''}
+      <div class="barrow"><span>Content</span>${progressBar(p.shots_required ? Math.round(p.shots_done / p.shots_required * 100) : 0, `Content approved for ${p.name}: ${p.shots_done} of ${p.shots_required}`)}<b>${p.shots_done}/${p.shots_required}</b></div></div>
     <div class="badges">${p.missed_before ? `<span class="badge2 red">${p.missed_before} before photo${p.missed_before > 1 ? 's' : ''} missed</span>` : ''}${p.to_review ? `<span class="badge2 waiting">${p.to_review} to review</span>` : ''}${p.open_shots ? `<span class="badge2">${p.open_shots} waiting</span>` : ''}
       <span class="badge2 ${p.permission === 'granted' ? 'positive' : p.permission === 'declined' ? 'red' : ''}">${p.permission === 'granted' ? 'Cleared to publish' : p.permission === 'declined' ? 'Not for publishing' : 'Permission pending'}</span></div>
     <div class="meta"><span>Photos <b>${p.photos}</b></span><span>Videos <b>${p.videos}</b></span></div></div>`;
@@ -39,7 +39,7 @@ async function viewMktProject(id) {
       <div class="shot-side"><span class="status ${SHOT_ST[s.status][1]}">${SHOT_ST[s.status][0]}</span><div class="row wrap end">${s.status === 'submitted' ? `<button class="btn sm" data-act="shot-approve" data-id="${s.id}">Approve</button><button class="btn sm" data-act="shot-reshoot" data-id="${s.id}">Reshoot</button>` : ''}${uploadBtn(s, s.media.length ? 'Add' : 'Upload')}<button class="btn sm quiet danger" data-act="shot-del" data-id="${s.id}" aria-label="Remove shot">${icon('x')}</button></div></div></div>`;
   const gen = d.shots.filter((x) => !x.level_id); const blocks = [];
   if (gen.length) blocks.push(`<div class="level-head"><h3>General</h3></div>${gen.map(shotRow).join('')}`);
-  d.levels.forEach((l) => { const ss = d.shots.filter((x) => x.level_id === l.id); if (ss.length) blocks.push(`<div class="level-head"><h3 dir="auto">${esc(l.name)}</h3><span class="muted small">${l.progress}%${l.start_date ? ' · ' + fmtDate(l.start_date) : ''}${l.end_date ? ' – ' + fmtDate(l.end_date) : ''}</span></div><div class="progress mb-4"><i style="width:${l.progress}%"></i></div>${ss.map(shotRow).join('')}`); });
+  d.levels.forEach((l) => { const ss = d.shots.filter((x) => x.level_id === l.id); if (ss.length) blocks.push(`<div class="level-head"><h3 dir="auto">${esc(l.name)}</h3><span class="muted small">${l.progress}%${l.start_date ? ' · ' + fmtDate(l.start_date) : ''}${l.end_date ? ' – ' + fmtDate(l.end_date) : ''}</span></div>${progressBar(l.progress, `${l.name} progress`, 'mb-4')}${ss.map(shotRow).join('')}`); });
   const perm = d.permission; const DELIV = { verified: ['✓', 'positive'], submitted: ['…', ''], returned: ['↺', 'red'] };
   const html = `<div class="cols"><div>
     <div class="section-title"><h2>Capture plan</h2><button class="btn sm" data-act="shot-add" data-project="${p.id}">Add a shot</button></div>
@@ -51,7 +51,7 @@ async function viewMktProject(id) {
         <div class="seg">${[['pending', 'Pending'], ['granted', 'Granted'], ['declined', 'Declined']].map(([k, l]) => `<label class="${perm.permission === k ? 'on' : ''}"><input type="radio" name="permission" value="${k}" ${perm.permission === k ? 'checked' : ''}>${l}</label>`).join('')}</div>
         <input class="input mt-12" name="note" value="${esc(perm.note)}" placeholder="e.g. Dr agreed by WhatsApp on 12 Oct" aria-label="Permission note"><div class="form-error"></div><div class="form-actions mt-12"><button class="btn sm" type="submit">Save</button></div>
         <p class="hint">Get the doctor’s OK before publishing a clinic, and check with anyone recognisable on camera.</p></form></div>
-      ${d.levels.length ? `<div class="panel"><div class="panel-head"><h3>Site progress</h3><span class="muted tiny">live, read-only</span></div><div class="panel-body stack">${d.levels.map((l) => `<div><div class="row between small"><span dir="auto">${esc(l.name)}</span><b>${l.progress}%</b></div><div class="progress mt-4"><i style="width:${l.progress}%"></i></div></div>`).join('')}</div></div>` : ''}
+      ${d.levels.length ? `<div class="panel"><div class="panel-head"><h3>Site progress</h3><span class="muted tiny">live, read-only</span></div><div class="panel-body stack">${d.levels.map((l) => `<div><div class="row between small"><span dir="auto">${esc(l.name)}</span><b>${l.progress}%</b></div>${progressBar(l.progress, `${l.name} progress`, 'mt-4')}</div>`).join('')}</div></div>` : ''}
       ${d.deliverables.length ? `<div class="panel"><div class="panel-head"><h3>${esc(p.department_name)} deliverables</h3><span class="muted tiny">status only</span></div><div class="panel-body stack small">${d.deliverables.map((x) => `<div class="row between"><span dir="auto">${esc(x.name)}</span><span class="${(DELIV[x.status] || ['', 'muted'])[1]}">${x.status ? { verified: `Verified ${icon('check')}`, submitted: 'Submitted', returned: 'Returned' }[x.status] : 'Not started'}</span></div>`).join('')}</div></div>` : ''}
     </div></div>`;
   return { eyebrow: `Content · ${esc(p.department_name)}`, title: esc(p.name), sub: `${esc(p.doctor)} · ${PHASE_HINT[p.phase]}`, actions: `<div class="row"><a class="btn" href="${mktHome()}">${icon('arrow-left', { dir: true })}Pipeline</a></div>`, html };
@@ -78,12 +78,25 @@ async function podcastView() {
 export async function shotsTabView(dep) {
   const { shots } = await api.get(`/api/mkt/my-shots?department=${dep.id}`);
   if (!shots.length) return `<div class="panel">${empty('No photo requests', 'When Marketing needs photos or videos of your projects they appear here, with a one-tap upload.')}</div>`;
+  regMedia(shots.flatMap((s) => s.media || []));
+  // the photos already sent for a shot: a small thumbnail each (it opens the larger picture); a file with no preview, such as a video, is only counted
+  const sent = (s) => { const ms = s.media || []; if (!ms.length) return '';
+    const th = ms.filter((m) => m.has_thumb).map((m) => `<button type="button" class="thumb-btn" data-act="media-open" data-id="${m.id}" aria-label="Open the ${m.kind} sent for ${esc(s.title)}"><img class="thumb" src="/api/mkt/media/${m.id}/thumb" loading="lazy" alt="${m.kind === 'video' ? 'Video' : 'Photo'} you sent: ${esc(s.title)}"></button>`).join('');
+    const bare = ms.filter((m) => !m.has_thumb).length;
+    return `<div class="thumbs mt-8">${th}${bare ? `<span class="muted small">${bare} file${bare > 1 ? 's' : ''} sent</span>` : ''}</div>`; };
   const row = (s) => `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="stage-chip ${s.stage}">${s.stage}</span><span class="ttl" dir="auto">${esc(s.title)}</span><span class="status ${SHOT_ST[s.status][1]}">${SHOT_ST[s.status][0]}</span></div>
-      <div class="muted small"><a href="#/project/${s.project_id}/shots" dir="auto">${esc(s.project_name)}</a>${s.level_name ? ' · <bdi>' + esc(s.level_name) + '</bdi>' : ''}</div>${s.note && s.status === 'open' ? `<div class="small text-main mt-4" dir="auto">${esc(s.note)}</div>` : ''}${s.review_note && s.status === 'reshoot' ? `<div class="small red mt-4" dir="auto">Marketing: ${esc(s.review_note)}</div>` : ''}</div>
+      ${s.note && s.status === 'open' ? `<div class="small text-main mt-4" dir="auto">${esc(s.note)}</div>` : ''}${s.review_note && s.status === 'reshoot' ? `<div class="small red mt-4" dir="auto">Marketing: ${esc(s.review_note)}</div>` : ''}${sent(s)}</div>
       ${['open', 'reshoot'].includes(s.status) ? uploadBtn(s) : s.status === 'submitted' ? uploadBtn(s, 'Add another') : ''}</div></div>`;
+  // grouped by project and level ("Nile Dental Center — Fit-out · MEP rough-in"; shots with no level are "General"), in the order the server sent them
+  const wanted = String(S.shotsProject || 'all'), projects = [...new Map(shots.map((s) => [String(s.project_id), s.project_name])).entries()].sort((a, b) => a[1].localeCompare(b[1]));
+  const sel = projects.some(([id]) => id === wanted) ? wanted : 'all';
+  const groups = (list) => { const g = new Map(); list.forEach((s) => { const k = s.project_id + ':' + (s.level_id || 0); if (!g.has(k)) g.set(k, []); g.get(k).push(s); });
+    return [...g.values()].map((ss) => `<section class="shots-group${sel === 'all' || String(ss[0].project_id) === sel ? '' : ' hide'}" data-project="${ss[0].project_id}"><h3 dir="auto"><a href="#/project/${ss[0].project_id}/shots"><bdi>${esc(ss[0].project_name)}</bdi></a> · <bdi>${esc(ss[0].level_name || 'General')}</bdi></h3><div class="panel list">${ss.map(row).join('')}</div></section>`).join(''); };
+  const section = (title, list, cls = '') => `<div class="shots-section${cls}${sel !== 'all' && !list.some((s) => String(s.project_id) === sel) ? ' hide' : ''}"><div class="section-title"><h2>${title}</h2><span class="muted">${list.length}</span></div>${groups(list)}</div>`;
   const todo = shots.filter((s) => ['open', 'reshoot'].includes(s.status)), rest = shots.filter((s) => !['open', 'reshoot'].includes(s.status));
-  return `${todo.length ? `<div class="section-title"><h2>To capture</h2><span class="muted">${todo.length}</span></div><div class="panel list mb-24">${todo.map(row).join('')}</div>` : `<div class="panel mb-24">${empty('All caught up', 'Nothing waiting for a photo.')}</div>`}
-    ${rest.length ? `<div class="section-title"><h2>Sent to Marketing</h2><span class="muted">${rest.length}</span></div><div class="panel list">${rest.map(row).join('')}</div>` : ''}`;
+  return `<div class="filters"><label class="sr-only" for="shots-project">Project</label><select class="select w-auto" id="shots-project" data-filter="shots-project"><option value="all">All projects</option>${projects.map(([id, name]) => `<option value="${id}" ${id === sel ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></div>
+    ${todo.length ? section('To capture', todo, ' mb-24') : `<div class="panel mb-24">${empty('All caught up', 'Nothing waiting for a photo.')}</div>`}
+    ${rest.length ? section('Sent to Marketing', rest) : ''}`;
 }
 // the Photos tab of a project drawer
 export async function loadShots(pid) {
@@ -156,4 +169,9 @@ document.addEventListener('change', (ev) => {
   const t = ev.target;
   if (t.matches('[data-mkt-status]')) { (async () => { try { await api.patch(`/api/mkt/${t.dataset.mktStatus === 'dev' ? 'devices' : 'episodes'}/${t.dataset.id}`, { status: t.value }); toast('Status updated'); } catch (e) { toast(e.message, 'err'); reload(); } })(); }
   if (t.matches('.seg input')) { $$('.seg label').forEach((l) => l.classList.toggle('on', l.contains(t) && t.checked)); }
+  if (t.matches('select[data-filter=shots-project]')) { // the project filter of Photo requests: hides the other projects' groups, and a section left with none
+    S.shotsProject = t.value;
+    $$('.shots-group').forEach((g) => g.classList.toggle('hide', t.value !== 'all' && g.dataset.project !== t.value));
+    $$('.shots-section').forEach((sec) => sec.classList.toggle('hide', !sec.querySelector('.shots-group:not(.hide)')));
+  }
 });

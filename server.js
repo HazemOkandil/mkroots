@@ -1738,12 +1738,14 @@ route('GET', '/api/mkt/pipeline', (ctx) => {
   return { projects, totals: { projects: projects.length, to_review: projects.reduce((a, r) => a + r.to_review, 0), missed_before: projects.reduce((a, r) => a + r.missed_before, 0), permission_pending: projects.filter((r) => r.permission === 'pending').length, media_bytes: q.get(`SELECT COALESCE(SUM(size),0) n FROM mkt_media`).n } };
 });
 const mediaOut = (rows) => rows.map((m) => ({ id: m.id, uploaded_by: m.uploaded_by, kind: m.kind, title: m.title, original_name: m.original_name, size: m.size, has_thumb: !!m.thumb_name, shot_id: m.shot_id, created_at: m.created_at, uploaded_by_name: m.uploaded_by_name }));
-function shotsWithMedia(pid) {
-  const shots = q.all(`SELECT s.*, d.name AS department_name, l.name AS level_name, l.progress AS level_progress FROM mkt_shots s LEFT JOIN departments d ON d.id=s.assigned_department_id LEFT JOIN levels l ON l.id=s.level_id
-    WHERE s.project_id=? ORDER BY COALESCE(l.sort, -1), s.level_id, CASE s.stage WHEN 'before' THEN 1 WHEN 'during' THEN 2 WHEN 'after' THEN 3 ELSE 0 END, s.id`, pid);
+function attachShotMedia(shots) { // each shot gets the files uploaded for it (the Photo requests list shows them as thumbnails, Task 26)
   const media = shots.length ? q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.shot_id IN (${shots.map(() => '?').join(',')}) ORDER BY m.created_at`, ...shots.map((x) => x.id)) : [];
   for (const sh of shots) sh.media = mediaOut(media.filter((m) => m.shot_id === sh.id));
   return shots;
+}
+function shotsWithMedia(pid) {
+  return attachShotMedia(q.all(`SELECT s.*, d.name AS department_name, l.name AS level_name, l.progress AS level_progress FROM mkt_shots s LEFT JOIN departments d ON d.id=s.assigned_department_id LEFT JOIN levels l ON l.id=s.level_id
+    WHERE s.project_id=? ORDER BY COALESCE(l.sort, -1), s.level_id, CASE s.stage WHEN 'before' THEN 1 WHEN 'during' THEN 2 WHEN 'after' THEN 3 ELSE 0 END, s.id`, pid));
 }
 route('GET', '/api/mkt/projects/:id', (ctx) => {
   requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); db.prepare(`INSERT OR IGNORE INTO mkt_project (project_id) VALUES (?)`).run(p.id);
@@ -1763,8 +1765,8 @@ route('GET', '/api/projects/:id/shots', (ctx) => { // the owning department's vi
 });
 route('GET', '/api/mkt/my-shots', (ctx) => {
   const did = int(new URL(ctx.req.url, 'http://x').searchParams.get('department')) || ctx.user.department_id; assertDept(ctx.user, did); requireModule(ctx.user, did, 'shots');
-  return { shots: q.all(`SELECT s.*, p.name AS project_name, p.doctor, l.name AS level_name FROM mkt_shots s JOIN projects p ON p.id=s.project_id LEFT JOIN levels l ON l.id=s.level_id
-    WHERE s.assigned_department_id=? AND p.archived=0 ORDER BY CASE s.status WHEN 'reshoot' THEN 0 WHEN 'open' THEN 1 WHEN 'submitted' THEN 2 ELSE 3 END, s.created_at DESC LIMIT 300`, did) };
+  return { shots: attachShotMedia(q.all(`SELECT s.*, p.name AS project_name, p.doctor, l.name AS level_name FROM mkt_shots s JOIN projects p ON p.id=s.project_id LEFT JOIN levels l ON l.id=s.level_id
+    WHERE s.assigned_department_id=? AND p.archived=0 ORDER BY CASE s.status WHEN 'reshoot' THEN 0 WHEN 'open' THEN 1 WHEN 'submitted' THEN 2 ELSE 3 END, s.created_at DESC LIMIT 300`, did)) };
 });
 route('POST', '/api/mkt/projects/:id/shots', (ctx) => {
   requireMkt(ctx.user); const p = mktProject(ctx.user, int(ctx.params.id)); const b = ctx.body; const title = str(b.title, 160); if (!title) bad('Name the shot.');

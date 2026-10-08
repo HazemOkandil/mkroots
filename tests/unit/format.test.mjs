@@ -1,7 +1,7 @@
 // The pure helpers in public/js/format.js (no DOM, so they run in Node). Run: node --test tests/unit/format.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accDate, stripBidi, pickLang, progressLine, esc, urgencyMeter, phaseLabel, fmtMoney, clockText, fmtTime } from '../../public/js/format.js';
+import { accDate, stripBidi, pickLang, progressLine, progressBar, esc, urgencyMeter, phaseLabel, fmtMoney, clockText, fmtTime } from '../../public/js/format.js';
 
 test('accDate', () => { assert.equal(accDate('2026-10-06'), '<bdi dir="ltr">06/10/2026</bdi>'); assert.equal(accDate(''), ''); });
 test('stripBidi', () => assert.equal(stripBidi('22\u200F/7\u200E'), '22/7'));
@@ -27,11 +27,20 @@ test('fmtTime: 12-hour hh:mm AM/PM, Western digits, whatever the browser languag
 });
 
 // the other helpers that moved with them keep their 1.1 output
-test('esc, urgencyMeter, phaseLabel and fmtMoney keep their 1.1 output', () => {
+test('esc, phaseLabel and fmtMoney keep their 1.1 output; urgencyMeter adds the level as a word (Task 26, spec 7.3)', () => {
   assert.equal(esc(`<a href="x">'&'</a>`), '&lt;a href=&quot;x&quot;&gt;&#39;&amp;&#39;&lt;/a&gt;');
   assert.equal(esc(null), '');
-  assert.equal(urgencyMeter(3), '<span class="urgency" data-u="3" title="High"><i></i><i></i><i></i><i></i><i></i></span>');
+  // 1.1 printed only the meter; 1.2 prints the same meter followed by <span class="urgency-word">High</span>
+  assert.equal(urgencyMeter(3), '<span class="urgency" data-u="3" title="High"><i></i><i></i><i></i><i></i><i></i></span><span class="urgency-word">High</span>');
+  assert.match(urgencyMeter(1), /<span class="urgency-word">Low<\/span>$/); assert.match(urgencyMeter(5), /<span class="urgency-word">Critical<\/span>$/);
+  assert.match(urgencyMeter(undefined), /title=""><i><\/i>.*<span class="urgency-word"><\/span>$/, 'an unknown level prints no word, never "undefined"');
   assert.equal(phaseLabel('in_progress'), 'In progress');
   assert.equal(phaseLabel('unknown'), 'unknown');
   assert.equal(fmtMoney(1234.5), (1234.5).toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+});
+
+test('progressBar: a labelled progressbar whose value is clamped to 0-100 and whose label is escaped', () => {
+  assert.equal(progressBar(60, 'MEP rough-in progress'), '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="60" aria-label="MEP rough-in progress"><i style="width:60%"></i></div>');
+  assert.match(progressBar(140, 'x'), /aria-valuenow="100"[^>]*><i style="width:100%">/); assert.match(progressBar(-5, 'x'), /aria-valuenow="0"/); assert.match(progressBar('abc', 'x'), /aria-valuenow="0"/);
+  assert.match(progressBar(10, '"><b>', 'mb-4'), /^<div class="progress mb-4" .*aria-label="&quot;&gt;&lt;b&gt;"/);
 });

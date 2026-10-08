@@ -21,7 +21,7 @@ export function reqRow(r) {
 export function escRow(e, showDept) {
   const can = isOversight() || (S.me.role === 'lead' && (S.me.department_id === e.department_id || S.me.department_id === e.escalated_to_department_id)) || S.me.id === e.created_by;
   return `<div class="item"><div class="row between wrap"><div class="grow">
-    <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl" dir="auto">${esc(e.title)}</span><span class="status ${e.status}">${STATUS[e.status]}</span></div>
+    <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl" dir="auto">${esc(e.title)}</span><span class="status ${e.status} problem">${STATUS[e.status]}</span></div>
     <div class="muted small">${showDept && e.department_name ? '<bdi>' + esc(e.department_name) + '</bdi> · ' : ''}${e.project_name ? `${projectLink(e.project_name, e.project_id, 'problems', e.project_visible)} · ` : ''}${e.escalated_to_name ? `escalated to <bdi>${esc(e.escalated_to_name)}</bdi> · ` : ''}<bdi>${esc(e.created_by_name)}</bdi>, ${ago(e.created_at)}</div>
     ${e.details ? `<div class="small text-main mt-8" dir="auto">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted mt-4" dir="auto">Resolution: ${esc(e.resolution)}</div>` : ''}</div>
     ${can ? `<div class="row">${e.status === 'open' ? `<button class="btn sm" data-act="esc-resolve" data-id="${e.id}">Resolve</button>` : `<button class="btn sm quiet" data-act="esc-reopen" data-id="${e.id}">Reopen</button>`}</div>` : ''}

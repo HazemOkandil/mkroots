@@ -186,6 +186,8 @@ td.muted { color: var(--muted); }
 .badge.st-waiting, .status.submitted { color: var(--st-waiting-fg); background: var(--st-waiting-bg); }
 .badge.st-done, .status.done, .status.resolved, .status.verified { color: var(--st-done-fg); background: var(--st-done-bg); }
 .badge.st-problem, .status.declined, .status.returned { color: var(--st-problem-fg); background: var(--st-problem-bg); }
+/* a problem is red while it is open (spec 5: "problem = red"); an open REQUEST stays blue-grey. A resolved problem is green like any resolved item. */
+.status.problem.open { color: var(--st-problem-fg); background: var(--st-problem-bg); }
 
 /* ---------- progress: a track with a clearly visible fill ---------- */
 .progress { height: 6px; background: var(--hairline); border-radius: 3px; overflow: hidden; }
@@ -199,6 +201,7 @@ td.muted { color: var(--muted); }
 .urgency[data-u="3"] i:nth-child(-n+3) { background: var(--text); }
 .urgency[data-u="4"] i:nth-child(-n+4) { background: var(--st-waiting-fg); }
 .urgency[data-u="5"] i:nth-child(-n+5) { background: var(--st-problem-fg); }
+.urgency-word { color: var(--muted); font-size: var(--fs-12); white-space: nowrap; } /* "High": the level as a word, beside the meter */
 .urgency-pick { display: flex; gap: var(--sp-4); }
 .urgency-pick button { flex: 1; padding: var(--sp-8) var(--sp-4); border: 1px solid var(--line-strong); background: var(--page); border-radius: var(--radius); color: var(--muted); font-size: var(--fs-12); transition: border-color var(--dur-fast), color var(--dur-fast), background var(--dur-fast); }
 .urgency-pick button.on { color: var(--text); border-color: var(--st-progress-fg); background: var(--st-progress-bg); }

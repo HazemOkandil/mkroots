@@ -52,6 +52,7 @@
   --dur: 200ms;
   --ease: cubic-bezier(.2, .8, .2, 1);
   --rail: 256px;
+  --savebar-h: 0px; /* the height of the Levels Save bar while it is shown; projects.js writes it through the style object (CSSOM) and removes it again */
 }
 
 /* IBM Plex Sans, variable (weights 100-700), IBM's own Latin1 subset. A changed file gets a new -vN name (cached for a year). */

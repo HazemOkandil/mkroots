@@ -37,4 +37,12 @@
 .modal.lbmodal { max-width: min(1100px, 96vw); padding: var(--sp-16); }
 .lbbox { display: grid; place-items: center; background: #000; border-radius: var(--radius); overflow: hidden; }
 .lb { max-width: 100%; max-height: 72vh; display: block; }
+/* Photo requests (a member's view): groups headed "<project> · <level>", and a small thumbnail of each photo already sent */
+.shots-group { margin-bottom: var(--sp-16); }
+.shots-group > h3 { font-size: var(--fs-16); margin-bottom: var(--sp-8); overflow-wrap: anywhere; }
+.thumbs { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-8); }
+.thumb-btn { padding: 0; border: 0; background: none; border-radius: var(--radius); cursor: pointer; line-height: 0; }
+img.thumb { width: 64px; height: 64px; object-fit: cover; display: block; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--page); transition: border-color var(--dur-fast); }
+.thumb-btn:hover img.thumb { border-color: var(--muted); }
+.thumb-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 @media (max-width: 960px) { .shot { flex-direction: column; } .shot-side { align-items: flex-start; } .mthumb { width: 88px; height: 66px; } }

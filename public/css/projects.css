@@ -84,7 +84,16 @@
 .timeline .today { position: absolute; top: -4px; width: 2px; height: 16px; background: var(--text); }
 .timeline .fill { position: absolute; top: 0; bottom: 0; background: var(--muted); border-radius: 4px; }
 .timeline-dates { display: flex; justify-content: space-between; color: var(--muted); font-size: var(--fs-12); }
-.slider { width: 100%; accent-color: var(--text); }
+.slider { width: 100%; accent-color: var(--text); touch-action: pan-y; } /* a sideways drag moves the thumb; an up or down drag still scrolls the page */
+
+/* ---------- the Levels Save bar (17.15): fixed at the bottom, above the toasts in stacking order. --savebar-h (its height) is written by projects.js through
+   the style object while the bar is shown; the toasts and the upload panel move up by that much, so nothing lies on Save and Undo. ---------- */
+#level-save { position: fixed; right: 0; bottom: 0; z-index: 42; width: min(780px, 100%); display: flex; align-items: center; gap: var(--sp-8); padding: var(--sp-12) var(--sp-16); padding-bottom: calc(var(--sp-12) + env(safe-area-inset-bottom, 0px)) /* off-scale: clears a phone's home indicator */; background: var(--raised); border-top: 1px solid var(--line-strong); border-left: 1px solid var(--line-strong); }
+#level-save .msg { flex: 1; min-width: 0; font-size: var(--fs-16); font-weight: var(--fw-strong); }
+body:has(#level-save) #toast-root { bottom: calc(var(--sp-24) + var(--savebar-h)); }
+body:has(#level-save) #upload-panel { bottom: calc(var(--sp-24) + var(--savebar-h)); }
+body:has(#level-save):has(#upload-panel) #toast-root { bottom: calc(96px + var(--savebar-h)); }
+body:has(#level-save) .drawer-body { padding-bottom: calc(var(--sp-32) + var(--savebar-h)) /* off-scale: the last level stays reachable above the bar */; scroll-padding-bottom: var(--savebar-h); }
 .level.late .timeline .span { background: var(--st-problem-bg); }
 .late-tag { color: var(--st-problem-fg); font-size: var(--fs-12); }
 .member { display: flex; flex-wrap: wrap; gap: var(--sp-12) var(--sp-16); align-items: center; padding: var(--sp-12) 0; border-bottom: 1px solid var(--hairline); }
@@ -143,6 +152,8 @@
   .stats { gap: var(--sp-16) var(--sp-24); }
 }
 @media (max-width: 600px) {
+  #level-save { width: 100%; border-left: 0; }
+  body:has(#level-save) #toast-root { bottom: calc(var(--sp-16) + var(--savebar-h)); } /* bottom-centre on phones, just above the bar */
   .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-16); } /* an even 2-column grid on phones */
   .stat { min-width: 0; }
 }

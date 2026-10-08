@@ -1,6 +1,6 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
 import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
-import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, STATUS, ROLE, icon } from './format.js';
+import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow } from './requests.js';
 import { loadFinance } from './accounting.js';
@@ -82,7 +82,7 @@ function drawerBody(d, tab, o) {
     const custom = d.submissions.filter((s) => !s.template_id || !d.templates.some((t) => t.id === s.template_id));
     const total = d.templates.length, done = d.templates.filter((t) => (latest(t) || {}).status === 'verified').length;
     const pct = total ? Math.round(done / total * 100) : 0;
-    return `${total ? `<div class="progress-line"><div class="progress"><i style="width:${pct}%"></i></div><div class="pct">${pct}%</div></div><p class="muted small mb-16">${esc(projectProgress(d))}. A box only fills once a lead, the coordinator or the CEO has checked the work.</p>` : `<p class="muted small mb-16">${esc(projectProgress(d))}. No checklist items are defined for ${esc(p.department_name)} yet${isOversight() ? ' — add them in Setup' : ''}. You can still add submissions below.</p>`}
+    return `${total ? `<div class="progress-line">${progressBar(pct, `Checklist items verified: ${done} of ${total}`)}<div class="pct">${pct}%</div></div><p class="muted small mb-16">${esc(projectProgress(d))}. A box only fills once a lead, the coordinator or the CEO has checked the work.</p>` : `<p class="muted small mb-16">${esc(projectProgress(d))}. No checklist items are defined for ${esc(p.department_name)} yet${isOversight() ? ' — add them in Setup' : ''}. You can still add submissions below.</p>`}
       <div class="panel rows">${d.templates.map((t) => checkRow(t.name, latest(t), t.id, o)).join('')}${custom.map((s) => checkRow(s.name, s, null, o)).join('')}</div>
       ${(o.inDept || isOversight()) && !o.archived ? `<div class="mt-16"><button class="btn primary" data-act="submit-task" data-name="">Add another submission</button></div>` : ''}`;
   }
@@ -92,24 +92,32 @@ function drawerBody(d, tab, o) {
       const s = l.start_date ? new Date(l.start_date + 'T00:00:00') : null, e = l.end_date ? new Date(l.end_date + 'T00:00:00') : null;
       const late = e && l.progress < 100 && e < today; let todayPos = null;
       if (s && e && e > s) todayPos = Math.min(100, Math.max(0, (today - s) / (e - s) * 100));
+      const tlLabel = `${l.name}: ${l.progress}% done. ${s ? 'Starts ' + fmtDate(l.start_date) : 'No start date'}, ${e ? 'ends ' + fmtDate(l.end_date) : 'no end date'}.${late ? ' Past its end date.' : ''}`;
+      // The slider only moves a number on screen. Nothing is sent until Save is pressed on the bar (17.15), so there is no Save button in the row.
+      // An archived project takes no new work: the slider and the oversight buttons are not shown (the server answers 409 for them).
       return `<div class="level ${late ? 'late' : ''}"><div class="row between wrap"><div class="grow"><h3 dir="auto">${esc(l.name)}</h3><div class="muted small">${l.updated_by_name ? `Updated by ${esc(l.updated_by_name)}, ${ago(l.updated_at)}` : (l.progress ? 'Progress set by the coordinator' : 'Not started')}${late ? ` · <span class="late-tag">past its end date</span>` : ''}</div></div><div class="pct">${l.progress}%</div></div>
-        <div class="timeline"><div class="span"></div><div class="fill" style="width:${l.progress}%"></div>${todayPos != null ? `<div class="today" style="left:${todayPos}%" title="Today"></div>` : ''}</div>
+        <div class="timeline" role="img" aria-label="${esc(tlLabel)}"><div class="span"></div><div class="fill" style="width:${l.progress}%"></div>${todayPos != null ? `<div class="today" style="left:${todayPos}%" title="Today"></div>` : ''}</div>
         <div class="timeline-dates"><span>${s ? 'Start ' + fmtDate(l.start_date) : 'No start date'}</span><span>${e ? 'End ' + fmtDate(l.end_date) : 'No end date'}</span></div>
-        ${o.inDept || isOversight() ? `<div class="row mt-12"><input class="slider grow" type="range" min="0" max="100" step="5" value="${l.progress}" data-level="${l.id}" aria-label="Progress"><button class="btn sm hide" data-act="save-progress" data-id="${l.id}">Save</button></div>` : ''}
-        ${isOversight() ? `<div class="row mt-8"><button class="btn sm quiet" data-act="edit-level" data-id="${l.id}">Edit timeline</button><button class="btn sm quiet danger" data-act="del-level" data-id="${l.id}">Remove</button></div>` : ''}</div>`;
+        ${(o.inDept || isOversight()) && !o.archived ? `<div class="row mt-12"><input class="slider grow" type="range" min="0" max="100" step="5" value="${l.progress}" data-level="${l.id}" data-saved="${l.progress}" aria-label="${esc(l.name)} progress"></div>` : ''}
+        ${isOversight() && !o.archived ? `<div class="row mt-8"><button class="btn sm quiet" data-act="edit-level" data-id="${l.id}">Edit timeline</button><button class="btn sm quiet danger" data-act="del-level" data-id="${l.id}">Remove</button></div>` : ''}</div>`;
     }).join('');
     return `${d.levels.length ? `<div class="panel rows">${rows}</div>` : `<div class="panel">${empty('No levels yet', isOversight() ? 'Add the stages of this project with a start and end date. Engineers will update the progress of each one.' : 'The coordinator or CEO will set the levels and timelines for this project.')}</div>`}
-      ${isOversight() ? `<div class="mt-16"><button class="btn primary" data-act="add-level">Add level</button></div>` : ''}`;
+      ${isOversight() && !o.archived ? `<div class="mt-16"><button class="btn primary" data-act="add-level">Add level</button></div>` : ''}`;
   }
-  if (tab === 'papers') return `${o.inDept || isOversight() ? `<div class="mb-16"><button class="btn primary" data-act="upload-paper" data-project="${p.id}">Upload paper</button></div>` : ''}<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f)).join('') : empty('No papers on this project', 'PDFs, photos and site papers uploaded here are visible to your department, the coordinator and the CEO.')}</div>`;
-  if (tab === 'problems') return `${o.inDept || isOversight() ? `<div class="mb-16"><button class="btn primary" data-act="new-problem" data-project="${p.id}" data-dept="${p.department_id}">Report a problem</button></div>` : ''}<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems on this project')}</div>`;
+  // an archived project takes no new papers, problems or requests (A6): the buttons are not shown, the lists stay readable
+  if (tab === 'papers') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="upload-paper" data-project="${p.id}">Upload paper</button></div>` : ''}<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f)).join('') : empty('No papers on this project', 'PDFs, photos and site papers uploaded here are visible to your department, the coordinator and the CEO.')}</div>`;
+  if (tab === 'problems') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-problem" data-project="${p.id}" data-dept="${p.department_id}">Report a problem</button></div>` : ''}<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems on this project')}</div>`;
   if (tab === 'shots') return `<div id="shots-tab">${empty('Loading…')}</div>`;
   if (tab === 'finance') return `<div id="fin-tab">${empty('Loading…')}</div>`;
-  if (tab === 'requests') return `${o.inDept || isOversight() ? `<div class="mb-16"><button class="btn primary" data-act="new-request" data-project="${p.id}" data-from="${p.department_id}">New request</button></div>` : ''}<div class="panel list">${d.requests.length ? d.requests.map(reqRow).join('') : empty('No requests on this project')}</div>`;
+  if (tab === 'requests') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-request" data-project="${p.id}" data-from="${p.department_id}">New request</button></div>` : ''}<div class="panel list">${d.requests.length ? d.requests.map(reqRow).join('') : empty('No requests on this project')}</div>`;
   return '';
 }
 function checkRow(name, s, templateId, o) {
-  const st = s ? s.status : 'none'; const canSubmit = (o.inDept || isOversight()) && !o.archived && (st === 'none' || st === 'returned');
+  const st = s ? s.status : 'none';
+  // Buttons a person cannot use are not shown (spec 7.3): no Verify on your own submission, no "Submit again" on someone else's returned item, and
+  // nothing that adds or checks work on an archived project (the server answers 409 for those, A6).
+  const own = !!s && s.submitted_by === S.me.id;
+  const canSubmit = (o.inDept || isOversight()) && !o.archived && (st === 'none' || (st === 'returned' && own));
   let who = 'Not submitted yet';
   if (st === 'submitted') who = `Submitted by <b>${esc(s.submitted_by_name)}</b>, ${ago(s.submitted_at)} · awaiting verification`;
   if (st === 'verified') who = `Verified by <b>${esc(s.verified_by_name)}</b>, ${fmtDate(s.verified_at)} · submitted by ${esc(s.submitted_by_name)}`;
@@ -120,7 +128,7 @@ function checkRow(name, s, templateId, o) {
     ${s && s.file_id ? `<div class="small mt-8"><a href="/api/files/${s.file_id}/view" target="_blank" rel="noopener" dir="auto">${esc(s.file_name)}</a> <span class="muted">(${fmtSize(s.file_size)})</span></div>` : ''}
     ${s && s.signature && st !== 'returned' ? confirmedLine(s) + sigPreview(s.signature, s.submitted_by_name) : ''}
     <div class="actions">${canSubmit ? `<button class="btn sm" data-act="submit-task" data-template="${templateId || ''}" data-name="${esc(name)}">${st === 'returned' ? 'Submit again' : 'Submit'}</button>` : ''}
-      ${o.canVer && st === 'submitted' ? `<button class="btn sm" data-act="verify" data-id="${s.id}">Verify</button><button class="btn sm" data-act="return" data-id="${s.id}">Return</button>` : ''}
+      ${o.canVer && st === 'submitted' && !o.archived ? `${own ? '' : `<button class="btn sm" data-act="verify" data-id="${s.id}">Verify</button>`}<button class="btn sm" data-act="return" data-id="${s.id}">Return</button>` : ''}
       ${s && (isOversight() || (s.submitted_by === S.me.id && st !== 'verified')) ? `<button class="btn sm quiet danger" data-act="del-submission" data-id="${s.id}">Remove</button>` : ''}</div></div></div>`;
 }
 
@@ -187,7 +195,13 @@ Object.assign(ACT, {
   'del-level': (el) => confirmModal('Remove this level?', 'Its progress history is removed with it.', 'Remove', async () => { await api.del(`/api/levels/${el.dataset.id}`); toast('Level removed'); reload(); }, true),
   'sig-view': (el) => { const src = el.querySelector('img')?.getAttribute('src'), name = el.dataset.name; if (!src) return;
     modal(`<h2>${name ? 'Signature of ' + esc(name) : 'Signature'}</h2><img class="sig-large" src="${sigSrc(src)}" alt="${name ? 'Signature of ' + esc(name) : 'Signature'}"><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button></div>`, true); },
-  'save-progress': async (el) => { const v = $(`input[data-level="${el.dataset.id}"]`).value; try { await api.patch(`/api/levels/${el.dataset.id}`, { progress: Number(v) }); toast('Progress saved'); reload(); } catch (e) { toast(e.message, 'err'); } },
+  // The Levels Save bar (17.15). Only Save sends a PATCH (one PATCH, so one set of notifications); runAct ignores a second click while it is in flight.
+  'level-save': async () => {
+    const input = saveBarInput(); if (!input) { hideSaveBar(); return; }
+    await api.patch(`/api/levels/${input.dataset.level}`, { progress: Number(input.value) }); // a refusal throws: runAct shows it and the bar stays for another try
+    hideSaveBar(); S.dirty = false; toast('Progress saved'); reload();
+  },
+  'level-undo': () => { const input = saveBarInput(); if (input) restoreLevel(input); hideSaveBar(); S.dirty = false; },
 });
 Object.assign(FORM, {
   'add-project': async (f, d) => { const r = await api.post('/api/projects', d); closeModal(); toast('Project created'); go(`#/project/${r.id}`); },
@@ -206,5 +220,53 @@ Object.assign(FORM, {
   'add-level': async (f, d) => { await api.post(`/api/projects/${S.proj.project.id}/levels`, d); after('Level added'); },
   'edit-level': async (f, d) => { await api.patch(`/api/levels/${d.id}`, d); after('Timeline saved'); },
 });
-// moving a level's slider shows its Save button
-document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches('input[data-level]')) { const btn = t.parentElement.querySelector('[data-act=save-progress]'); if (btn) btn.classList.remove('hide'); } });
+
+// ---------------------------------------------------------------- Levels slider and Save bar (spec 17.15)
+// While a slider moves, only its % label follows (the `input` event). When it is let go with a value different from the saved one, a bar asks
+// "Save N%?" with Save and Undo. A tap with no movement (pointerdown and pointerup within 4 px) puts the saved value back. Nothing is sent, and nobody
+// is notified, until Save. data-saved on the slider holds the value the server has.
+const saveBarInput = () => { const b = $('#level-save'); return b && b._input && b._input.isConnected ? b._input : null; };
+const showPct = (input) => { const p = input.closest('.level')?.querySelector('.pct'); if (p) p.textContent = input.value + '%'; };
+const restoreLevel = (input) => { input.value = input.dataset.saved; showPct(input); };
+let barWatch = null, barSize = null; // the observers that keep --savebar-h right and drop the bar when its slider is gone
+const sizeBar = () => { const b = $('#level-save'); if (b) document.documentElement.style.setProperty('--savebar-h', b.offsetHeight + 'px'); };
+export function hideSaveBar() {
+  if (barWatch) { barWatch.disconnect(); barWatch = null; } if (barSize) { barSize.disconnect(); barSize = null; }
+  $('#level-save')?.remove(); document.documentElement.style.removeProperty('--savebar-h');
+}
+export function showSaveBar(input, saved) {
+  let bar = $('#level-save');
+  if (bar && bar._input && bar._input !== input && bar._input.isConnected) restoreLevel(bar._input); // one pending change at a time: the earlier slider goes back to its saved value
+  if (!bar) {
+    bar = document.createElement('div'); bar.id = 'level-save'; bar.setAttribute('role', 'status'); bar.setAttribute('aria-live', 'polite');
+    bar.innerHTML = `<span class="msg"></span><button type="button" class="btn sm quiet" data-act="level-undo">Undo</button><button type="button" class="btn sm" data-act="level-save">Save</button>`;
+    document.body.appendChild(bar);
+    barSize = new ResizeObserver(sizeBar); barSize.observe(bar);
+    barWatch = new MutationObserver(() => { if (!saveBarInput()) hideSaveBar(); }); barWatch.observe(document.body, { childList: true, subtree: true }); // the drawer closed or redrew
+  }
+  bar._input = input; bar._saved = saved;
+  bar.querySelector('.msg').textContent = `Save ${input.value}%?`;
+  // gold only on one main button per screen: Save is the main button only when nothing else on this screen is
+  const scope = input.closest('#drawer-root') || $('#app');
+  bar.querySelector('[data-act=level-save]').classList.toggle('primary', !$$('.btn.primary', scope).some((b) => b.getClientRects().length > 0));
+  sizeBar(); input.scrollIntoView({ block: 'nearest' });
+}
+// is the slider's value different from the saved one? then ask; otherwise there is nothing to save
+const settleLevel = (input) => {
+  const saved = Number(input.dataset.saved);
+  if (Number(input.value) !== saved) showSaveBar(input, saved);
+  else { if ($('#level-save') && $('#level-save')._input === input) hideSaveBar(); if (!$('#level-save')) S.dirty = false; } // back at the saved value: nothing is waiting, so the page may refresh again
+};
+const press = {}; // the slider being pressed and where the pointer went down
+document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches && t.matches('input[data-level]')) showPct(t); });
+document.addEventListener('pointerdown', (ev) => { const t = ev.target; if (t.matches && t.matches('input[data-level]')) { press.input = t; press.x = ev.clientX; press.y = ev.clientY; } }, true);
+const endPress = (ev) => {
+  const t = press.input; press.input = null; if (!t || !t.isConnected) return;
+  if (ev.type === 'pointerup' && Math.hypot(ev.clientX - press.x, ev.clientY - press.y) <= 4) { // a tap: the browser may have jumped the thumb to the touch point; the saved value comes back
+    restoreLevel(t); settleLevel(t); return;
+  }
+  settleLevel(t);
+};
+document.addEventListener('pointerup', endPress, true); document.addEventListener('pointercancel', endPress, true);
+document.addEventListener('change', (ev) => { const t = ev.target; if (t.matches && t.matches('input[data-level]')) settleLevel(t); }); // the keyboard
+window.addEventListener('hashchange', hideSaveBar); // another page or tab, or the drawer closing

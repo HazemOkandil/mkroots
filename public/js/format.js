@@ -33,7 +33,11 @@ export const phaseLabel = (p) => (PHASES.find((x) => x[0] === p) || [])[1] || p;
 // icon(name, {dir}) -> one Lucide outline icon from /icons.svg. dir: a directional icon (back, next, open) that mirrors on right-to-left screens.
 export const icon = (name, { dir = false } = {}) => `<svg class="i${dir ? ' dir' : ''}" aria-hidden="true"><use href="/icons.svg#i-${name}"/></svg>`;
 export const URGENCY = ['', 'Low', 'Moderate', 'High', 'Urgent', 'Critical'];
-export const urgencyMeter = (u) => `<span class="urgency" data-u="${u}" title="${URGENCY[u]}"><i></i><i></i><i></i><i></i><i></i></span>`;
+// the meter plus the level as a word ("High"), so the level is not told by bar height and colour alone (spec 7.3)
+export const urgencyMeter = (u) => `<span class="urgency" data-u="${u}" title="${URGENCY[u] || ''}"><i></i><i></i><i></i><i></i><i></i></span><span class="urgency-word">${URGENCY[u] || ''}</span>`;
+// A labelled progress bar (spec 7.3: progress bars have labels). pct is clamped to 0-100; the label says what it measures. cls: extra classes ("mb-4").
+export const progressBar = (pct, label, cls = '') => { const n = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  return `<div class="progress${cls ? ' ' + cls : ''}" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${n}" aria-label="${esc(label)}"><i style="width:${n}%"></i></div>`; };
 export const ROLE = { admin: 'Coordinator', ceo: 'CEO', lead: 'Department lead', member: 'Member' };
 export const STATUS = { open: 'Open', accepted: 'Accepted', done: 'Done', declined: 'Declined', resolved: 'Resolved', submitted: 'Awaiting verification', verified: 'Verified', returned: 'Returned' };
 export const ACTION = {

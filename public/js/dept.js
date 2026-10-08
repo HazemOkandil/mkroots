@@ -1,6 +1,6 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Documents, Team, and Calls & visits. */
 import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, TAB_ORDER, MODULE_INFO } from './core.js';
-import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, ROLE, icon, projectLink } from './format.js';
+import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink } from './format.js';
 import { reqRow, escRow, projectOptions } from './requests.js';
 import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
@@ -16,7 +16,7 @@ const projectCard = (p) => `<div class="card" style="--c:${esc(p.department_colo
   <div class="sigs">${p.first_signature ? `<img src="${sigSrc(p.first_signature)}" alt="Signature">` : ''}${p.members ? `<span class="muted tiny">${p.members} signed on</span>` : '<span class="none">No one has signed on yet</span>'}</div>
   <div class="progress-text">${esc(rowProgress(p))}</div>
   <div class="meta"><span class="${p.open_issues ? 'warn' : ''}">Issues <b>${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div>
-  ${p.progress != null ? `<div class="progress"><i style="width:${p.progress}%"></i></div>` : ''}</div>`;
+  ${p.progress != null ? progressBar(p.progress, `Site progress of ${p.name}`) : ''}</div>`;
 
 export const projectRow = (p) => `<div class="item clickable proj-row" ${goAttrs('#/project/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} style="--c:${esc(p.department_color)}">
   <div class="row between wrap"><div class="grow"><div class="row"><span class="pname" dir="auto">${esc(p.name)}</span><span class="phase ${esc(p.phase)}">${esc(phaseLabel(p.phase))}</span></div>
