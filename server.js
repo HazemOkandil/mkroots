@@ -647,7 +647,8 @@ function projectRows(where, ...params) {
 }
 // Can this person open the project a request or problem row names? The app shows the name as plain text when not (spec 7.1, no dead ends).
 // Rows with no project are "visible" (there is nothing to hide). Same test as the project drawer itself: canAccessDept.
-const withProjectVisible = (u, rows) => { const dep = new Map(); return rows.map((r) => {
+const withProjectVisible = (u, rows) => { if (isOversight(u)) return rows.map((r) => ({ ...r, project_visible: true })); // the coordinator and CEO open every project: no lookups
+  const dep = new Map(); return rows.map((r) => {
   if (!r.project_id) return { ...r, project_visible: true };
   if (!dep.has(r.project_id)) dep.set(r.project_id, (q.get(`SELECT department_id FROM projects WHERE id=?`, r.project_id) || {}).department_id);
   return { ...r, project_visible: canAccessDept(u, dep.get(r.project_id)) }; }); };

@@ -10,7 +10,7 @@ export const testStripHtml = () => (S.test ? '<div id="test-strip" role="note">T
 
 export function shellHtml(out, parts) {
   const me = S.me; const nav = (to, label, active, dot, problems) =>
-    `<a class="nav ${active ? 'active' : ''}" href="${to}" ${active ? 'aria-current="page"' : ''}>${dot ? `<i class="dot" style="background:${esc(dot)}"></i>` : ''}<span class="grow label" dir="auto">${label}</span>${problems ? `<span class="count alert" title="${problems} open problems">${problems}<span class="sr-only"> open problems</span></span>` : ''}</a>`;
+    `<a class="nav ${active ? 'active' : ''}" href="${to}" ${active ? 'aria-current="page"' : ''}>${dot ? `<i class="dot" style="background:${esc(dot)}"></i>` : ''}<span class="grow label" dir="auto">${label}</span>${problems ? `<span class="count alert" title="${problems} open ${problems === 1 ? 'problem' : 'problems'}">${problems}<span class="sr-only"> open ${problems === 1 ? 'problem' : 'problems'}</span></span>` : ''}</a>`;
   let links = '';
   if (isOversight()) {
     if (seesOv()) {

@@ -206,7 +206,7 @@ export async function runAct(name, el, ev) {
   if (el.dataset.busy === '1') return;
   el.dataset.busy = '1'; el.setAttribute('aria-busy', 'true');
   try { await fn(el, ev); }
-  catch (e) { if (S.me) toast((e && e.message) || 'Something went wrong.', 'err'); }
+  catch (e) { console.error('[act]', name, e); if (S.me) toast((e && e.message) || 'Something went wrong.', 'err'); }
   finally { delete el.dataset.busy; el.removeAttribute('aria-busy'); }
 }
 document.addEventListener('click', (ev) => {

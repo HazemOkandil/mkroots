@@ -12,7 +12,7 @@ api.upload = async function upload(file, params, url = '/api/upload?' + new URLS
 export async function withFile(form, params) { const f = form.querySelector('input[type=file]'); const file = f && f.files[0]; if (!file) return null; return api.upload(file, params); }
 
 // browser-side helpers: pick files, make a small preview before uploading, upload with a progress bar
-export const pickFiles = (accept, multiple) => new Promise((res) => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept || ''; i.multiple = !!multiple; i.onchange = () => res([...i.files]); i.click(); });
+export const pickFiles = (accept, multiple) => new Promise((res) => { const i = document.createElement('input'); i.type = 'file'; i.accept = accept || ''; i.multiple = !!multiple; i.onchange = () => res([...i.files]); i.addEventListener('cancel', () => res([])); i.click(); }); // cancelling the dialog resolves with no files, so a button waiting on it (runAct's busy guard) is released
 export async function makeThumb(file) {
   try {
     const draw = (src, w, h) => { const sc = Math.min(1, 520 / Math.max(w, h)); const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w * sc)); c.height = Math.max(1, Math.round(h * sc)); c.getContext('2d').drawImage(src, 0, 0, c.width, c.height); return new Promise((r) => c.toBlob(r, 'image/jpeg', 0.78)); };

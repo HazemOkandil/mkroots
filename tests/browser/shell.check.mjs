@@ -141,6 +141,8 @@ test('a project opens on Levels for Site and Installation (any width), Overview 
 
 test('badges: only open problems, in red, never a project count', { timeout: 120000 }, async () => {
   assert.equal((await admin.req('POST', '/api/escalations', { project_id: SITE_P, title: 'Shell badge problem', urgency: 3 })).status, 200);
+  assert.equal((await admin.req('POST', '/api/escalations', { project_id: SITE_P, title: 'Shell badge problem two', urgency: 3 })).status, 200); // the demo already has open problems in Site and Installation (plural)
+  assert.equal((await admin.req('POST', '/api/escalations', { department_id: 5, title: 'Shell badge problem three', urgency: 3 })).status, 200); // exactly one in Sales (singular)
   const me = (await admin.req('GET', '/api/me')).json;
   const page = await open('admin');
   try {
@@ -153,11 +155,12 @@ test('badges: only open problems, in red, never a project count', { timeout: 120
       withBadge++;
       assert.ok(row.count !== null, `${d.name}: badge`);
       assert.ok(/\balert\b/.test(row.cls), `${d.name}: red`);
-      assert.ok(row.title.includes('open problems'), `${d.name}: title "${row.title}"`);
+      assert.equal(row.title, `${d.open_issues} open ${d.open_issues === 1 ? 'problem' : 'problems'}`, `${d.name}: title "${row.title}"`);
       assert.ok(row.count.startsWith(String(d.open_issues)), `${d.name}: shows ${d.open_issues}`);
-      assert.equal(row.count.replace(/\s*open problems$/, ''), String(d.open_issues));
+      assert.equal(row.count.replace(/\s*open problems?$/, ''), String(d.open_issues));
     }
-    assert.ok(withBadge >= 1, 'at least the Site department has an open problem');
+    assert.ok(withBadge >= 3, 'Site, Installation and Sales have open problems');
+    assert.ok(me.departments.some((d) => d.open_issues === 1) && me.departments.some((d) => d.open_issues > 1), 'both the singular and the plural title are covered');
     assert.ok(me.departments.some((d) => d.projects > 0 && !d.open_issues), 'a department with projects and no problem has no badge (checked above)');
     // the Overview carries the project counts instead
     await page.eval(`location.hash = '#/overview'`);
@@ -417,5 +420,36 @@ test('double click sends one request (Review Focus 4)', { timeout: 180000 }, asy
     const r = await page.eval(`import('/js/core.js').then(async (m) => { let n = 0; m.ACT['shell-probe'] = async () => { n++; await new Promise((r) => setTimeout(r, 50)); }; const b = document.createElement('button'); b.dataset.act = 'shell-probe'; document.body.append(b);
       await Promise.all([m.runAct('shell-probe', b, {}), m.runAct('shell-probe', b, {})]); const first = [n, b.dataset.busy, b.hasAttribute('aria-busy')]; await m.runAct('shell-probe', b, {}); delete m.ACT['shell-probe']; b.remove(); return [first, n]; })`);
     assert.deepEqual(r, [[1, null, false], 2]);
+  } finally { await page.close(); }
+});
+
+test('cancelling a file picker releases the button (a click after a cancel opens the picker again)', { timeout: 120000 }, async () => {
+  const page = await open('mkt');
+  try {
+    await page.eval(`location.hash = '#/mkt/1'`);
+    await page.waitFor(`!!document.querySelector('[data-act=mkt-upload]')`);
+    // stand in for the browser's file dialog: remember each picker the app opens (a real dialog cannot be driven), then cancel it as the browser does
+    await page.eval(`(() => { window.__pickers = []; const c = HTMLInputElement.prototype.click; HTMLInputElement.prototype.click = function () { if (this.type === 'file' && !this.closest('label')) { window.__pickers.push(this); return; } return c.call(this); }; })()`);
+    const sel = '[data-act=mkt-upload]';
+    await page.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+    await page.waitFor(`window.__pickers.length === 1`);
+    assert.equal(await page.eval(`document.querySelector(${JSON.stringify(sel)}).getAttribute('aria-busy')`), 'true', 'busy while the dialog is open');
+    await page.eval(`window.__pickers[0].dispatchEvent(new Event('cancel'))`);
+    await page.waitFor(`!document.querySelector(${JSON.stringify(sel)}).hasAttribute('aria-busy')`);
+    assert.equal(await page.eval(`'busy' in document.querySelector(${JSON.stringify(sel)}).dataset`), false);
+    await page.eval(`document.querySelector(${JSON.stringify(sel)}).click()`);
+    await page.waitFor(`window.__pickers.length === 2`);
+    assert.equal(await page.eval(`document.querySelectorAll('#toast-root .toast.err').length`), 0);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('a failing handler is logged to the console and shown as an error toast', { timeout: 60000 }, async () => {
+  const page = await open('dmem');
+  try {
+    await page.eval(`import('/js/core.js').then((m) => { m.ACT['shell-boom'] = () => { throw new Error('Shell boom'); }; const b = document.createElement('button'); b.id = 'shell-boom'; b.dataset.act = 'shell-boom'; document.body.append(b); })`);
+    await page.click('#shell-boom');
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast.err')].some((t) => t.textContent.includes('Shell boom'))`);
+    assert.ok(page.consoleErrors.some((e) => e.includes('[act]') && e.includes('shell-boom')), 'logged: ' + JSON.stringify(page.consoleErrors));
   } finally { await page.close(); }
 });
