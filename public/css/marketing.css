@@ -46,3 +46,11 @@ img.thumb { width: 64px; height: 64px; object-fit: cover; display: block; border
 .thumb-btn:hover img.thumb { border-color: var(--muted); }
 .thumb-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 @media (max-width: 960px) { .shot { flex-direction: column; } .shot-side { align-items: flex-start; } .mthumb { width: 88px; height: 66px; } }
+
+/* The five pipeline figures on a phone (spec 7.7): one summary line instead of tiles, each figure beside its label */
+@media (max-width: 600px) {
+  .stats.mkt-summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-4) var(--sp-16); margin-bottom: var(--sp-16); }
+  .mkt-summary .stat { display: inline-flex; align-items: baseline; gap: var(--sp-4); padding: 0; border-left: 0; min-width: 0; }
+  .mkt-summary .stat .n { font-size: var(--fs-14); }
+  .mkt-summary .stat .l { margin-top: 0; font-size: var(--fs-12); }
+}

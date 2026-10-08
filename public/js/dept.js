@@ -1,6 +1,6 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Documents, Team, and Calls & visits. */
 import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, TAB_ORDER, MODULE_INFO } from './core.js';
-import { esc, sigSrc, ago, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink } from './format.js';
+import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink } from './format.js';
 import { reqRow, escRow, projectOptions } from './requests.js';
 import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
@@ -36,10 +36,27 @@ export function fileRow(f, o = {}) {
     <div class="row"><a class="btn sm" href="/api/files/${f.id}/view" target="_blank" rel="noopener">View</a><a class="btn sm" href="/api/files/${f.id}/download">Download</a>${canDelete ? `<button class="btn sm quiet danger" data-act="file-del" data-id="${f.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div>`;
 }
 const LOG_KIND = { call_in: 'Incoming call', call_out: 'Outgoing call', visit: 'Visit', paper: 'Paper received', other: 'Other' };
-const logRow = (l) => `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="log-kind">${LOG_KIND[l.kind] || l.kind}</span><span class="ttl" dir="auto">${esc(l.subject)}</span></div>
-  <div class="muted small">${l.contact ? esc(l.contact) : ''}${l.phone ? ' · ' + esc(l.phone) : ''}${l.contact || l.phone ? ' · ' : ''}${esc(l.created_by_name)}, ${ago(l.created_at)}</div>${l.notes ? `<div class="small text-main mt-8" dir="auto">${esc(l.notes)}</div>` : ''}</div>
-  ${isOversight() || l.created_by === S.me.id ? `<button class="btn sm quiet danger" data-act="del-log" data-id="${l.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div>`;
-
+// Calls & visits rows. LOGS remembers every row drawn (the workspace list and search results), so Edit can fill its form from it.
+const LOGS = {};
+const canEditLog = (l) => isOversight() || l.created_by === S.me.id || (S.me.role === 'lead' && S.me.department_id === l.department_id);
+const editedMark = (l) => (l.edited_at ? ` · <span class="log-edited" title="Edited${l.edited_by_name ? ' by ' + esc(l.edited_by_name) : ''}, ${esc(fmtDate(l.edited_at))} ${esc(fmtTime(l.edited_at))}">edited</span>` : '');
+const logRow = (l) => { LOGS[l.id] = l; return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="log-kind">${LOG_KIND[l.kind] || l.kind}</span><span class="ttl" dir="auto">${esc(l.subject)}</span></div>
+  <div class="muted small">${l.contact ? esc(l.contact) : ''}${l.phone ? ' · ' + esc(l.phone) : ''}${l.contact || l.phone ? ' · ' : ''}${esc(l.created_by_name)}, ${ago(l.created_at)}${editedMark(l)}</div>${l.notes ? `<div class="small text-main mt-8" dir="auto">${esc(l.notes)}</div>` : ''}</div>
+  <div class="row">${canEditLog(l) ? `<button class="btn sm quiet" data-act="edit-log" data-id="${l.id}">Edit</button>` : ''}${isOversight() || l.created_by === S.me.id ? `<button class="btn sm quiet danger" data-act="del-log" data-id="${l.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div></div>`; };
+const logRows = (rows, searching) => (rows.length ? rows.map(logRow).join('') : searching ? empty('No entries match', 'Try a name, a phone number or a word from the subject or notes.') : empty('Nothing logged yet', 'Log every client call, visit and paper received, so nothing is lost on a desk.'));
+// The search box asks the server, so the whole history is searched, not only the 300 newest on screen. The text survives auto-refresh;
+// typing waits 250 ms, and an answer that arrives after a newer question was sent is dropped.
+const LQ = {}; let logSeq = 0, logTimer = 0;
+const logSearchBox = (dep, n) => (n || LQ[dep] ? `<div class="filters log-search"><input class="input" type="search" data-log-q data-dept="${dep}" value="${esc(LQ[dep] || '')}" placeholder="Search calls &amp; visits" aria-label="Search calls and visits by contact, phone, subject or notes" autocomplete="off"><span class="muted small" data-log-count aria-live="polite"></span></div>` : '');
+async function logSearch(dep, text) {
+  const seq = ++logSeq; let r;
+  try { r = await api.get(`/api/logs?department=${dep}&q=${encodeURIComponent(text)}`); } catch (e) { if (seq === logSeq) { const c = $('#app [data-log-count]'); if (c) c.textContent = 'Search failed. Try again.'; } return; }
+  const list = $('#app [data-log-list]'), inp = $('#app [data-log-q]');
+  if (seq !== logSeq || !list || !inp || inp.value.trim() !== text) return; // an older answer, or the page has moved on
+  list.innerHTML = logRows(r.logs, !!text);
+  const c = $('#app [data-log-count]'); if (c) c.textContent = text ? (r.logs.length ? `${r.logs.length}${r.logs.length === 300 ? '+' : ''} found` : 'No entries match') : '';
+}
+export const logInit = (dep) => { const t = (LQ[dep] || '').trim(); if (t) logSearch(dep, t); };
 // Team tab: the person, their role, their work email (click to write) and their phone, when entered (click to call on a phone)
 const telHref = (p) => { const n = String(p || '').replace(/[^\d+]/g, ''); return /\d/.test(n) ? n : ''; };
 const teamRow = (m) => `<div class="item team-row"><span class="who grow" dir="auto">${esc(m.name)}</span><span class="muted small role">${ROLE[m.role]}</span>
@@ -66,11 +83,11 @@ async function viewDept(id, tab) {
   else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span class="fin-door-t"><b>Finance board:</b> income, expenses, cash, budgets and project margins</span><span class="btn sm">Open ${icon('arrow-right', { dir: true })}</span></a>` + await accountingView(dep, S.accSub || 'journal');
   else if (tab === 'marketing') body = await marketingView(dep, S.mktSub || 'pipeline');
   else if (tab === 'shots') body = await shotsTabView(dep);
-  else if (tab === 'log') body = `<div class="panel list">${d.logs.length ? d.logs.map(logRow).join('') : empty('Nothing logged yet', 'Log every client call, visit and paper received, so nothing is lost on a desk.')}</div>`;
+  else if (tab === 'log') body = logSearchBox(dep.id, d.logs.length) + `<div class="panel list" data-log-list>${logRows(d.logs, false)}</div>`;
   else if (tab === 'team') body = `<div class="panel list">${d.members.map(teamRow).join('') || empty('No one in this department yet')}</div>`;
   const has = (m) => mods.includes(m);
   const actions = `<div class="row">${canCreate && has('projects') ? `<button class="btn ${tab === 'projects' ? 'primary' : ''}" data-act="new-project" data-dept="${dep.id}">New project</button>` : ''}${tab === 'log' ? `<button class="btn primary" data-act="new-log" data-dept="${dep.id}">Log a call or visit</button>` : ''}${tab === 'accounting' ? `<button class="btn primary" data-act="new-entry">New journal entry</button>` : ''}${has('requests') ? `<button class="btn ${tab === 'requests' ? 'primary' : ''}" data-act="new-request" data-from="${dep.id}">New request</button>` : ''}${has('problems') ? `<button class="btn ${tab === 'problems' ? 'primary' : ''}" data-act="new-problem" data-dept="${dep.id}">Report a problem</button>` : ''}${tab === 'papers' ? `<button class="btn primary" data-act="upload-paper" data-dept="${dep.id}">Upload paper</button>` : ''}</div>`;
-  return { after: projFilter,
+  return { after: () => { projFilter(); logInit(dep.id); }, topClass: tab === 'marketing' ? 'compact' : '',
     eyebrow: 'Department', title: esc(dep.name), sub: leads.length ? 'Lead: ' + leads.map((l) => esc(l.name)).join(', ') : 'No lead assigned yet', actions,
     html: `<div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/dept/${dep.id}/${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>${body}`,
   };
@@ -101,11 +118,19 @@ Object.assign(ACT, {
     <label class="field"><span>About</span><input class="input" name="subject" placeholder="e.g. Asked about the floor 2 timeline" required></label>
     <label class="field"><span>Notes</span><textarea class="textarea" name="notes" placeholder="What was said, what you did next"></textarea></label>
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`),
+  'edit-log': (el) => { const l = LOGS[el.dataset.id]; if (!l) return; modal(`<h2>Edit this entry</h2><p class="lead">The entry is marked as edited.</p><form data-form="edit-log"><input type="hidden" name="id" value="${l.id}">
+    <label class="field"><span>Type</span><select class="select" name="kind">${Object.entries(LOG_KIND).map(([k, t]) => `<option value="${k}" ${l.kind === k ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+    <div class="two"><label class="field"><span>Who</span><input class="input" name="contact" value="${esc(l.contact)}"></label><label class="field"><span>Phone</span><input class="input" name="phone" value="${esc(l.phone)}"></label></div>
+    <label class="field"><span>About</span><input class="input" name="subject" value="${esc(l.subject)}" required></label>
+    <label class="field"><span>Notes</span><textarea class="textarea" name="notes">${esc(l.notes)}</textarea></label>
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
   'del-log': (el) => confirmModal('Delete this entry?', 'It is removed from the log.', 'Delete', async () => { await api.del(`/api/logs/${el.dataset.id}`); toast('Entry deleted'); reload(); }, true),
 });
 Object.assign(FORM, {
   'add-log': async (f, d) => { await api.post('/api/logs', d); after('Saved to the log'); },
+  'edit-log': async (f, d) => { await api.patch(`/api/logs/${d.id}`, { kind: d.kind, contact: d.contact, phone: d.phone, subject: d.subject, notes: d.notes }); after('Entry updated'); },
   'upload-paper': async (f, d) => { const up = await withFile(f, { kind: 'paper', project: d.project_id || '', department: d.department_id || (S.proj ? S.proj.project.department_id : ''), title: d.title }); if (!up) throw new Error('Choose a file to upload.'); after('Paper uploaded'); },
   'upload-document': async (f, d) => { const up = await withFile(f, { kind: 'document', department: d.department, title: d.title }); if (!up) throw new Error('Choose a file to upload.'); f.reset(); toast('Document shared'); reload(); },
 });
-document.addEventListener('input', (ev) => { if (ev.target.matches('[data-filter=projects]')) projFilter(); });
+document.addEventListener('input', (ev) => { if (ev.target.matches('[data-filter=projects]')) projFilter();
+  if (ev.target.matches('[data-log-q]')) { const dep = ev.target.dataset.dept; LQ[dep] = ev.target.value; clearTimeout(logTimer); logTimer = setTimeout(() => logSearch(dep, ev.target.value.trim()), 250); } });

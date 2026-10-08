@@ -17,4 +17,7 @@
 .live { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line-strong); margin-right: var(--sp-8); vertical-align: middle; }
 .live.on { background: var(--st-done-fg); }
 #login-table td.ev::first-letter { text-transform: capitalize; } /* "wrong current password (My account)" starts with a capital on screen; the text itself stays as written */
+.log-edited { color: var(--muted); }
+.log-search .input { width: 100%; max-width: 360px; }
+@media (max-width: 960px) { .log-search .input { max-width: none; flex: 1; } }
 .log-kind { font-size: var(--fs-12); color: var(--st-brief-fg); background: var(--st-brief-bg); border-radius: var(--radius); padding: 2px var(--sp-8) /* off-scale: a compact label */; white-space: nowrap; }

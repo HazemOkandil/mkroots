@@ -306,6 +306,7 @@ CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, department_id INTEGER N
   contact TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', subject TEXT NOT NULL, notes TEXT NOT NULL DEFAULT '',
   created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
 `);
+addCol('logs', 'edited_at', 'TEXT'); addCol('logs', 'edited_by', 'INTEGER REFERENCES users(id)'); // 1.2: Calls & visits can be edited; both stay NULL for an entry nobody changed (1.1 ignores them)
 const getSet = (k, d = '') => { const r = q.get(`SELECT value FROM settings WHERE key=?`, k); return r ? r.value : d; };
 const putSet = (k, v) => q.run(`INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, String(v));
 // Who accepted a request that is already done or declined, recovered from the activity log on every start (rows written by 1.1 during a rollback).
@@ -717,7 +718,7 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
     department: { ...d, modules: deptMods(id) },
     shots_open: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE assigned_department_id=? AND status IN ('open','reshoot')`, id).n,
     mkt_to_review: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE status='submitted'`).n,
-    logs: q.all(`SELECT l.*, u.name AS created_by_name FROM logs l JOIN users u ON u.id=l.created_by WHERE l.department_id=? ORDER BY l.created_at DESC LIMIT 300`, id),
+    logs: q.all(`SELECT l.*, u.name AS created_by_name, e.name AS edited_by_name FROM logs l JOIN users u ON u.id=l.created_by LEFT JOIN users e ON e.id=l.edited_by WHERE l.department_id=? ORDER BY l.created_at DESC, l.id DESC LIMIT 300`, id),
     projects: projectRows('p.department_id=?', id),
     members: q.all(`SELECT id,name,role,email,COALESCE(phone,'') AS phone FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, id),
     templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, id),
@@ -1311,6 +1312,35 @@ route('POST', '/api/logs', (ctx) => {
   const r = q.run(`INSERT INTO logs (department_id,kind,contact,phone,subject,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`, did, kind, str(b.contact, 120), str(b.phone, 40), subject, str(b.notes), ctx.user.id, now());
   log(ctx.user, 'log_added', { entity_type: 'log', entity_id: r.lastInsertRowid, department_id: did, detail: `${LOG_KINDS[kind]}: ${subject}${b.contact ? ' — ' + str(b.contact, 120) : ''}` });
   return { id: r.lastInsertRowid };
+});
+// Calls & visits: search (the full history, newest 300 matches) and edit. `%`, `_` and `\` in what the person types are escaped, so they are searched as plain characters.
+const likeEsc = (s) => s.replace(/[\\%_]/g, '\\$&');
+const LOG_FIELDS = ['contact', 'phone', 'subject', 'notes'];
+route('GET', '/api/logs', (ctx) => {
+  const sp = new URL(ctx.req.url, 'http://x').searchParams; const did = int(sp.get('department')) || ctx.user.department_id;
+  if (!did) bad('Choose a department.'); assertDept(ctx.user, did); requireModule(ctx.user, did, 'log'); if (!dept(did)) notFound('Department not found.');
+  const text = str(sp.get('q'), 100); const where = ['l.department_id=?']; const ps = [did];
+  if (text) {
+    const conds = LOG_FIELDS.map((f) => `l.${f} LIKE ? ESCAPE '\\'`); const pat = '%' + likeEsc(text) + '%'; ps.push(...LOG_FIELDS.map(() => pat));
+    // A number typed with spaces, dashes or brackets also finds the same number written another way ("100 000" finds 0100000…, "555 1212" finds 0100-555-1212).
+    // Only a phone-like query of 3+ digits, compared with the phone column alone, so words never match digits and "4 7" does not match "4 7 8"'s digits.
+    const digits = text.replace(/\D/g, '');
+    if (/^[\d\s+()-]+$/.test(text) && digits.length >= 3) { conds.push(`REPLACE(REPLACE(REPLACE(REPLACE(l.phone,' ',''),'-',''),'(',''),')','') LIKE ? ESCAPE '\\'`); ps.push('%' + likeEsc(text.replace(/[\s()-]/g, '')) + '%'); }
+    where.push('(' + conds.join(' OR ') + ')');
+  }
+  return { logs: q.all(`SELECT l.*, u.name AS created_by_name, e.name AS edited_by_name FROM logs l JOIN users u ON u.id=l.created_by LEFT JOIN users e ON e.id=l.edited_by
+    WHERE ${where.join(' AND ')} ORDER BY l.created_at DESC, l.id DESC LIMIT 300`, ...ps) };
+});
+route('PATCH', '/api/logs/:id', (ctx) => {
+  const l = q.get(`SELECT * FROM logs WHERE id=?`, int(ctx.params.id)) || notFound();
+  if (!(isOversight(ctx.user) || l.created_by === ctx.user.id || (ctx.user.role === 'lead' && ctx.user.department_id === l.department_id))) forbid();
+  const b = ctx.body; const has = (k) => b[k] !== undefined;
+  if (has('kind') && !LOG_KINDS[b.kind]) bad('Choose a type.');
+  const subject = has('subject') ? str(b.subject, 200) : l.subject; if (!subject) bad('Subject is required.');
+  const next = { kind: has('kind') ? b.kind : l.kind, contact: has('contact') ? str(b.contact, 120) : l.contact, phone: has('phone') ? str(b.phone, 40) : l.phone, subject, notes: has('notes') ? str(b.notes) : l.notes };
+  q.run(`UPDATE logs SET kind=?, contact=?, phone=?, subject=?, notes=?, edited_at=?, edited_by=? WHERE id=?`, next.kind, next.contact, next.phone, next.subject, next.notes, now(), ctx.user.id, l.id);
+  log(ctx.user, 'log_edited', { entity_type: 'log', entity_id: l.id, department_id: l.department_id, detail: `${LOG_KINDS[next.kind]}: ${next.subject}${next.contact ? ' — ' + next.contact : ''}` });
+  return { ok: true };
 });
 route('DELETE', '/api/logs/:id', (ctx) => {
   const l = q.get(`SELECT * FROM logs WHERE id=?`, int(ctx.params.id)) || notFound();
