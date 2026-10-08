@@ -59,7 +59,7 @@ const SCREEN_CHECK = `(() => {
     return [...s.querySelectorAll('.tab')].filter(vis).filter((t) => { const r = t.getBoundingClientRect(); return r.left < sr.left - 1 || r.right > sr.right + 1 || r.top < sr.top - 1 || r.bottom > sr.bottom + 1; }).map((t) => t.textContent.trim()); });
   const nav = document.querySelector('.nav.active'), tab = document.querySelector('.tabs:not(.sub) .tab.active');
   return { app: prim(document.querySelector('#app')), drawer: prim(document.querySelector('#drawer-root')), goldBg, clipped,
-    navGold: nav ? getComputedStyle(nav).borderLeftColor : null, tabGold: tab ? getComputedStyle(tab).borderBottomColor : null,
+    navGold: nav ? getComputedStyle(nav)[getComputedStyle(nav).direction === 'rtl' ? 'borderRightColor' : 'borderLeftColor'] : null, /* the edge on the reading side (Arabic Finance: the right) */ tabGold: tab ? getComputedStyle(tab).borderBottomColor : null,
     fades: document.querySelectorAll('.fade-r, .fade-l').length, pills: document.querySelectorAll('.pills').length }; })()`;
 
 // Screens with a clear main action carry EXACTLY one gold button (controller ruling, fix round 1); pure list or read screens may
@@ -67,7 +67,9 @@ const SCREEN_CHECK = `(() => {
 const deptActs = (key, tabs) => Object.fromEntries(tabs.map((t) => [`dept-${key}-${t}`, 'app']));
 const drawerActs = (id, tabs) => Object.fromEntries(tabs.map((t) => [`project-${id}-${t}`, 'drawer']));
 const ACC_ACTS = Object.fromEntries(['journal', 'accounts', 'trial', 'pnl'].map((s) => [`dept-accounting-accounting-${s}`, 'app']));
-const OVERSIGHT_ACTS = { documents: 'app', ...deptActs('design', ['projects', 'requests', 'problems', 'papers']), 'dept-reception-log': 'app', ...ACC_ACTS,
+// every Finance page (Task 18): "New entry" is its one gold button
+const FIN_ACTS = Object.fromEntries(['overview', 'projects', 'journal', 'accounts', 'trial', 'pnl'].flatMap((s) => ['ar', 'en'].map((l) => [`finance-${s}-${l}`, 'app'])));
+const OVERSIGHT_ACTS = { documents: 'app', ...FIN_ACTS,...deptActs('design', ['projects', 'requests', 'problems', 'papers']), 'dept-reception-log': 'app', ...ACC_ACTS,
   'dept-marketing-marketing-trading': 'app', 'dept-marketing-marketing-podcast': 'app', ...drawerActs(1, ['tasks', 'papers', 'problems', 'requests']), ...drawerActs(5, ['levels']), 'mkt-project-1': 'app' };
 const EXACT = {
   admin: { ...OVERSIGHT_ACTS, ...Object.fromEntries(['people', 'departments', 'email', 'backup', 'access', 'branding'].map((s) => [`setup-${s}`, 'app'])) },
@@ -77,7 +79,7 @@ const EXACT = {
   smem: { ...deptActs('site', ['requests', 'problems', 'papers']), ...drawerActs(5, ['tasks', 'papers', 'problems', 'requests']) },
   sales: deptActs('sales', ['requests', 'problems', 'papers']),
   mkt: { ...deptActs('marketing', ['requests', 'problems']), 'dept-marketing-marketing-trading': 'app', 'dept-marketing-marketing-podcast': 'app', 'mkt-project-1': 'app' },
-  acc: { ...ACC_ACTS, ...deptActs('accounting', ['requests', 'problems', 'papers']) },
+  acc: { ...ACC_ACTS, ...FIN_ACTS, ...deptActs('accounting', ['requests', 'problems', 'papers']) },
   rec: { 'dept-reception-log': 'app', ...deptActs('reception', ['requests', 'papers']) },
 };
 for (const [who, list] of Object.entries(EXACT)) for (const name of Object.keys(list)) if (!ROLE_SCREENS[who].some((s) => s.name === name)) throw new Error(`EXACT names a screen ${who} does not have: ${name}`);
@@ -95,7 +97,6 @@ for (const who of Object.keys(ROLE_SCREENS)) {
         const where = (EXACT[who] || {})[s.name]; if (where) { exact++; assert.equal(r[where].length, 1, `${who} ${s.name}: exactly one gold button (the main action) in the ${where}: ${J(r[where])}`); }
         assert.deepEqual(r.clipped, [], `${who} ${s.name}: tabs outside their strip`);
         assert.equal(r.fades, 0, `${who} ${s.name}: no .fade-l/.fade-r`); assert.equal(r.pills, 0, `${who} ${s.name}: no .pills`);
-        if (s.name.startsWith('finance-')) continue; // the Finance board is restyled under the gold rule in Task 18
         assert.deepEqual(r.goldBg, [], `${who} ${s.name}: solid gold behind something other than the main button`);
         if (r.navGold) { navSeen++; assert.equal(r.navGold, GOLD, `${who} ${s.name}: the active menu item is marked in gold`); }
         if (r.tabGold) { tabsSeen++; assert.equal(r.tabGold, GOLD, `${who} ${s.name}: the active tab is underlined in gold`); }

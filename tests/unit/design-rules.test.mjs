@@ -1,5 +1,5 @@
 // The visual system as static rules (spec §5, §17.1, §17.5; global constraints "Visual system").
-// Checks every public/css/*.css except signin.css (fixed sign-in artwork) and, until Task 18, finance.css.
+// Checks every public/css/*.css except signin.css (fixed sign-in artwork); finance.css is checked like the rest since Task 18.
 // Run: node --test tests/unit/design-rules.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,7 +12,7 @@ import { icon } from '../../public/js/format.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PUB = path.join(ROOT, 'public'), CSS = path.join(PUB, 'css');
-const EXEMPT = new Set(['signin.css', 'finance.css']); // finance.css joins in Task 18
+const EXEMPT = new Set(['signin.css']);
 const SPLIT = ['tokens.css', 'components.css', 'shell.css', 'projects.css', 'accounting.css', 'finance.css', 'marketing.css', 'setup.css'];
 
 const readCss = (f) => fs.readFileSync(path.join(CSS, f), 'utf8');
@@ -191,8 +191,8 @@ test('the gold rule: var(--gold*) only on the main button, the active tab or men
 });
 
 // Task 17: page code writes no gold and no fixed spacing or type inline. An inline style="" in public/js only carries a value
-// computed from data (a width in %, a department colour, a position), never margin, padding, gap or font. finance.js joins in Task 18.
-const jsFilesChecked = () => fs.readdirSync(path.join(PUB, 'js')).filter((f) => f.endsWith('.js') && !['finance.js', 'format.js'].includes(f));
+// computed from data (a width in %, a department colour, a position), never margin, padding, gap or font. finance.js is checked too (Task 18).
+const jsFilesChecked = () => fs.readdirSync(path.join(PUB, 'js')).filter((f) => f.endsWith('.js') && f !== 'format.js');
 function inlineStyles(src) {
   return [...src.matchAll(/\bstyle=(["'])((?:(?!\1)[^\n])*?)\1/g)].map((m) => m[2]);
 }
@@ -217,7 +217,7 @@ test('inline styles in public/js: data-driven values only; no spacing, type or g
 
 test('every data table sits in its own sideways-scrolling wrapper (U8, ruling F12); money never breaks', () => {
   let n = 0;
-  for (const f of fs.readdirSync(path.join(PUB, 'js')).filter((x) => x.endsWith('.js') && x !== 'finance.js')) {
+  for (const f of fs.readdirSync(path.join(PUB, 'js')).filter((x) => x.endsWith('.js'))) {
     const src = fs.readFileSync(path.join(PUB, 'js', f), 'utf8');
     for (const m of src.matchAll(/<table class="tbl/g)) {
       n++;

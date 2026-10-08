@@ -86,7 +86,7 @@ export function readyExpr(hash) {
   if ((m = /^#\/dept\/(\d+)\/(\w+)/.exec(hash))) return `!!document.querySelector('.shell .tabs .tab.active[href=${esc(`#/dept/${m[1]}/${m[2]}`)}]')`;
   if ((m = /^#\/setup\/(\w+)/.exec(hash)) || (m = /^#\/logins\/(\w+)/.exec(hash))) return `!!document.querySelector('.shell .tabs .tab.active[href=${esc(hash)}]')`;
   if ((m = /^#\/project\/(\d+)\/(\w+)/.exec(hash))) return `!!document.querySelector('#drawer-root .tab.active[href=${esc(hash)}]')`;
-  if ((m = /^#\/finance\/(\w+)/.exec(hash))) return `!!document.querySelector('.fin-link.on[href=${esc(hash)}]') || !!document.querySelector('.fin')`;
+  if ((m = /^#\/finance\/(\w+)/.exec(hash))) return `!!document.querySelector('.fin-nav .nav.active[href=${esc(hash)}]') || !!document.querySelector('.fin')`;
   if (hash === '#/overview') return `!!document.querySelector('.shell .stats .stat')`;
   if (hash === '#/activity') return `!!document.querySelector('#activity-list')`;
   return `!!document.querySelector('.shell h1')`;

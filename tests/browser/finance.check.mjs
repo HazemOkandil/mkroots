@@ -1,0 +1,242 @@
+// Task 18 browser checks: the Finance board in the DentFlow look (spec §4 "Removed", §7.5, §17.17 "Neon").
+// The Neon theme is gone and a stored 'neon' choice is cleared; the credit-card deck, the heatmap and the hatched pill bars are
+// gone; the board uses the shared components (flat panels, status badges, .progress, tables in .tbl-wrap) under the gold rule,
+// the six type sizes and the two weights; the chart keeps its behaviour (ranges, bars/line, tooltips) in Arabic and English.
+// Every check asserts real DOM state: computed styles, rectangles, storage and attributes.
+// Run: node --test --test-concurrency=1 tests/browser/finance.check.mjs
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { startDemo } from '../helpers/demo-server.mjs';
+import { launchEdge } from './cdp.mjs';
+import { signIn, noHorizontalScroll } from './ui.mjs';
+
+const J = JSON.stringify;
+const GOLD = 'rgb(201, 164, 108)', GOLD_TINT = 'rgba(201, 164, 108, 0.14)';
+const PANEL = [27, 26, 24];
+const SUBS = ['overview', 'projects', 'journal', 'accounts', 'trial', 'pnl'];
+const read = (rel) => fs.readFileSync(new URL(rel, import.meta.url), 'utf8');
+
+let edge, demo;
+before(async () => { edge = await launchEdge(); demo = await startDemo({ testCopy: false }); });
+after(async () => { try { await edge.close(); } finally { await demo.stop(); } });
+
+async function openApp(who = 'admin', size = {}) {
+  const page = await edge.newPage({ width: 1440, height: 900, ...size });
+  await page.goto(demo.base + '/');
+  await signIn(page, demo, who);
+  return page;
+}
+const OVERVIEW_READY = (lang) => `document.querySelector('.fin')?.getAttribute('lang') === '${lang}' && document.querySelectorAll('.fchart .fcol').length > 0 && !!document.querySelector('.faccts')`;
+const BOARD_READY = (lang) => `document.querySelector('.fin')?.getAttribute('lang') === '${lang}' && document.querySelectorAll('.fpc').length > 0`;
+async function openFinance(page, lang, sub = 'overview') {
+  await page.eval(`localStorage.setItem('df_fin_lang', '${lang}')`);
+  await page.eval(`location.hash = '#/'`); await page.waitFor(`!!document.querySelector('.shell')`, 10000);
+  await page.eval(`location.hash = '#/finance/${sub}'`);
+  await page.waitFor(sub === 'overview' ? OVERVIEW_READY(lang) : sub === 'projects' ? BOARD_READY(lang) : `document.querySelector('.fin')?.getAttribute('lang') === '${lang}' && !!document.querySelector('.fin-legacy')`, 10000);
+  await page.settle();
+}
+const realErrors = (page) => page.consoleErrors.filter((e) => !/status of 401/.test(e));
+
+// contrast of a computed rgb()/rgba() colour on the panel colour
+function contrastOnPanel(css) {
+  const m = /rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)/.exec(css); assert.ok(m, css);
+  const a = m[4] === undefined ? 1 : +m[4], c = [1, 2, 3].map((i, k) => +m[i] * a + PANEL[k] * (1 - a));
+  const lum = (v) => { const [r, g, b] = v.map((x) => { x /= 255; return x <= 0.03928 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const [x, y] = [lum(c), lum(PANEL)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05);
+}
+
+// Everything inside .fin: sizes, weights, gradients, shadows, glows and solid gold backgrounds.
+const STYLE_AUDIT = `(() => {
+  const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+  const all = [document.querySelector('.fin'), ...document.querySelectorAll('.fin *')].filter((e) => !(e instanceof SVGElement) || e.matches('svg'));
+  const text = all.filter((e) => vis(e) && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim()));
+  const tag = (e) => e.tagName.toLowerCase() + (typeof e.className === 'string' && e.className ? '.' + e.className.trim().split(/\\s+/).join('.') : '');
+  const out = { sizes: [], weights: [], gradients: [], shadows: [], filters: [], goldBg: [], primaries: [] };
+  for (const e of text) { const s = getComputedStyle(e);
+    if (!['12px', '13px', '14px', '16px', '20px', '28px'].includes(s.fontSize)) out.sizes.push(tag(e) + ' ' + s.fontSize);
+    if (!['400', '600'].includes(s.fontWeight)) out.weights.push(tag(e) + ' ' + s.fontWeight); }
+  for (const e of all) { for (const pseudo of [null, '::before', '::after']) { const s = getComputedStyle(e, pseudo), w = tag(e) + (pseudo || '');
+    if (/gradient/.test(s.backgroundImage)) out.gradients.push(w);
+    if (s.boxShadow !== 'none') out.shadows.push(w + ' ' + s.boxShadow);
+    if (s.textShadow !== 'none') out.shadows.push(w + ' text ' + s.textShadow);
+    if (s.filter !== 'none') out.filters.push(w + ' ' + s.filter);
+    if (s.backgroundColor === ${J(GOLD)} && !e.matches('.btn.primary')) out.goldBg.push(w); } }
+  out.primaries = [...document.querySelectorAll('.fin .btn.primary')].filter(vis).map((b) => b.textContent.trim());
+  return out; })()`;
+
+// ------------------------------------------------------------------------------------------------ the Neon theme is gone
+test('a stored Neon choice is cleared and Finance draws in the gold colours (Arabic and English)', async () => {
+  const page = await openApp('admin');
+  try {
+    for (const lang of ['ar', 'en']) {
+      await page.eval(`localStorage.setItem('df_fin_theme', 'neon')`);
+      await openFinance(page, lang);
+      assert.equal(await page.eval(`localStorage.getItem('df_fin_theme')`), null, `${lang}: the stored 'neon' is removed`);
+      assert.notEqual(await page.eval(`document.documentElement.dataset.fin`), 'neon', `${lang}: no Neon theme on <html>`);
+      assert.equal(await page.eval(`document.documentElement.dataset.fin`), 'gold', `${lang}: Finance runs in its one look`);
+      const bar = await page.eval(`getComputedStyle(document.querySelector('.fchart .fb.inc')).backgroundColor`);
+      assert.ok([GOLD, GOLD_TINT].includes(bar), `${lang}: the first income bar is gold or the gold tint: ${bar}`);
+      const sw = await page.eval(`getComputedStyle(document.querySelector('.flegend-top .lg.inc')).backgroundColor`);
+      assert.equal(sw, bar, `${lang}: the legend swatch matches the bar`);
+      assert.equal(await page.eval(`document.querySelectorAll('[data-act=fin-theme], .fin-toggle [data-v=neon]').length`), 0, `${lang}: no theme switch`);
+    }
+    // a full page load with 'neon' stored (someone who picked Neon in 1.1 opens 1.2 straight on Finance)
+    await page.eval(`localStorage.setItem('df_fin_theme', 'neon')`);
+    await page.goto(demo.base + '/#/finance');
+    await page.waitFor(OVERVIEW_READY('en'), 15000);
+    assert.equal(await page.eval(`localStorage.getItem('df_fin_theme')`), null, 'cleared on a fresh load too');
+    assert.equal(await page.eval(`document.documentElement.dataset.fin`), 'gold');
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});
+
+test('finance.css and finance.js never mention neon; design-rules checks finance.css and finance.js', () => {
+  assert.doesNotMatch(read('../../public/css/finance.css'), /neon/i);
+  assert.doesNotMatch(read('../../public/js/finance.js'), /neon/i);
+  const rules = read('../unit/design-rules.test.mjs');
+  const exempt = /const EXEMPT = new Set\(\[([^\]]*)\]\)/.exec(rules);
+  assert.ok(exempt, 'design-rules declares its EXEMPT set');
+  assert.deepEqual(exempt[1].split(',').map((s) => s.trim().replace(/'/g, '')).filter(Boolean), ['signin.css'], 'only the sign-in artwork is exempt');
+  assert.doesNotMatch(rules, /'finance\.js'/, 'no design-rules test skips finance.js');
+  assert.doesNotMatch(rules, /x !== 'finance\.js'/, 'the table rule covers finance.js');
+});
+
+// ------------------------------------------------------------------------------------------------ removed pieces, one look
+test('no card deck, heatmap, hatched or pill bars; flat panels, six sizes, two weights, gold only on the main button (every Finance page, both languages)', async () => {
+  const page = await openApp('admin');
+  try {
+    for (const lang of ['ar', 'en']) for (const sub of SUBS) {
+      await openFinance(page, lang, sub);
+      const where = `${lang} ${sub}`;
+      assert.equal(await page.eval(`document.querySelectorAll('[data-act=fin-theme], [data-act=fin-card], .fcards, .fcard, .fdeck, .fdeck-nav, .fh, .fheat, .fheat-key, .fpbar, .fring, .fqa').length`), 0, `${where}: removed pieces are gone`);
+      const a = await page.eval(STYLE_AUDIT);
+      assert.deepEqual(a.sizes, [], `${where}: font sizes outside 12/13/14/16/20/28`);
+      assert.deepEqual(a.weights, [], `${where}: font weights outside 400/600`);
+      assert.deepEqual(a.gradients, [], `${where}: gradients`);
+      assert.deepEqual(a.shadows, [], `${where}: shadows or glows`);
+      assert.deepEqual(a.filters, [], `${where}: filters (drop-shadow glows)`);
+      assert.deepEqual(a.goldBg, [], `${where}: solid gold behind something other than the main button`);
+      assert.deepEqual(a.primaries.length, 1, `${where}: exactly one gold button: ${J(a.primaries)}`);
+      // the active menu item is marked like DentFlow's own menu: a gold edge on the reading side
+      const nav = await page.eval(`(() => { const n = document.querySelector('.fin-nav .nav.active'); if (!n) return null; const s = getComputedStyle(n); return { href: n.getAttribute('href'), start: s.direction === 'rtl' ? s.borderRightColor : s.borderLeftColor, dir: s.direction, n: document.querySelectorAll('.fin-nav .nav.active').length }; })()`);
+      assert.ok(nav, `${where}: an active menu item`);
+      assert.deepEqual([nav.href, nav.start, nav.dir, nav.n], [`#/finance/${sub}`, GOLD, lang === 'ar' ? 'rtl' : 'ltr', 1], `${where}: ${J(nav)}`);
+      // panels are flat: 1px hairline, 8px corners
+      const panels = await page.eval(`[...document.querySelectorAll('.fin .fp')].map((p) => { const s = getComputedStyle(p); return [s.borderTopWidth, s.borderTopColor, s.borderTopLeftRadius].join(' '); })`);
+      for (const p of panels) assert.equal(p, '1px rgb(44, 41, 37) 8px', `${where}: panel border and corners`);
+    }
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});
+
+// ------------------------------------------------------------------------------------------------ the new pieces
+test('accounts are a plain table (number, name, balance); budgets use .progress; the board uses status badges', async () => {
+  const page = await openApp('admin');
+  try {
+    for (const lang of ['ar', 'en']) {
+      await openFinance(page, lang);
+      const t = await page.eval(`(() => { const w = document.querySelector('.faccts .tbl-wrap'), tb = w && w.querySelector(':scope > table.tbl'); if (!tb) return null;
+        return { head: [...tb.querySelectorAll('thead th')].map((th) => th.textContent.trim()), rows: [...tb.querySelectorAll('tbody tr')].map((r) => [...r.cells].map((c) => c.textContent.trim())),
+          money: [...tb.querySelectorAll('tbody tr')].every((r) => !!r.cells[2].querySelector('.num') || r.cells[2].classList.contains('num')) }; })()`);
+      assert.ok(t, `${lang}: the accounts table sits in .tbl-wrap`);
+      assert.deepEqual(t.head, lang === 'ar' ? ['الرقم', 'الحساب', 'الرصيد'] : ['No.', 'Account', 'Balance']);
+      assert.equal(t.rows.length, 4, J(t.rows));
+      assert.deepEqual(t.rows.map((r) => r[0]), ['1232', '1231', '1221 · 1222', '2111 · 2112']);
+      assert.deepEqual(t.rows.map((r) => r[1]), lang === 'ar' ? ['البنوك', 'الخزينة', 'مستحق من العملاء', 'مستحق للموردين'] : ['Bank', 'Cash box', 'Customers owe you', 'You owe suppliers']);
+      for (const r of t.rows) assert.match(r[2], /^-?[\d,]+(\.\d+)?$/, `a plain balance, no masked card number: ${J(r)}`);
+      assert.ok(t.money, 'balances are .num');
+      assert.ok(!(await page.eval(`/····/.test(document.querySelector('.fin').innerText)`)), 'no masked card numbers');
+      const bud = await page.eval(`[...document.querySelectorAll('.fbud .progress')].map((p) => { const i = p.querySelector(':scope > i'); return { fill: i ? getComputedStyle(i).backgroundColor : null, w: i ? i.getBoundingClientRect().width : 0, h: p.getBoundingClientRect().height }; })`);
+      assert.ok(bud.length > 0, `${lang}: budget rows use .progress`);
+      for (const b of bud) { assert.ok(b.fill && b.fill !== GOLD && b.fill !== 'rgba(0, 0, 0, 0)', J(b)); assert.ok(b.h >= 4 && b.h <= 8, J(b)); }
+      assert.ok(bud.some((b) => b.w > 0), 'a used budget shows a visible fill');
+      // "483,600 of 780,000" reads in order in both directions (each number is its own left-to-right island)
+      const of = await page.eval(`(() => { const n = [...document.querySelector('.fbud .fbrow-bot > span').querySelectorAll('.num')].map((e) => e.getBoundingClientRect().left); return n; })()`);
+      assert.equal(of.length, 2);
+      assert.ok(lang === 'ar' ? of[0] > of[1] : of[0] < of[1], `${lang}: costs come first in reading order: ${J(of)}`);
+      const chip = await page.eval(`(() => { const c = document.querySelector('.fhero .badge'); return c && { cls: c.className, text: c.textContent.trim() }; })()`);
+      assert.ok(chip && /\bst-(done|problem)\b/.test(chip.cls) && chip.text.length > 1, `${lang}: profit / loss is a status badge with a word: ${J(chip)}`);
+
+      await openFinance(page, lang, 'projects');
+      const board = await page.eval(`[...document.querySelectorAll('.fpc')].map((c) => ({ badge: c.querySelector('.badge')?.className || '', word: c.querySelector('.badge')?.textContent.trim() || '', progress: c.querySelectorAll('.progress > i').length }))`);
+      assert.ok(board.length >= 3, J(board));
+      for (const b of board) { assert.match(b.badge, /\bbadge st-(brief|progress|waiting|done|problem)\b/, J(b)); assert.ok(b.word.length > 1, J(b)); assert.equal(b.progress, 1, J(b)); }
+      assert.equal(await page.eval(`document.querySelectorAll('.fwarn, .fphase').length`), 0, 'no warning triangles or coloured phase dots');
+    }
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});
+
+// ------------------------------------------------------------------------------------------------ the chart still works
+test('chart: readable axes (F27 .fxaxis), bars and line in the gold colours, tooltips hide on leave and on scroll, ranges reload', async () => {
+  const page = await openApp('admin');
+  try {
+    for (const lang of ['ar', 'en']) {
+      await openFinance(page, lang);
+      const axis = await page.eval(`[...document.querySelectorAll('.fxaxis span:not(.off) i, .fyaxis span')].map((e) => getComputedStyle(e).color)`);
+      assert.ok(axis.length > 4, J(axis));
+      for (const c of axis) assert.ok(contrastOnPanel(c) >= 4.5, `${lang}: axis text ${c} reads on the panel (${contrastOnPanel(c).toFixed(2)}:1)`);
+      if (lang === 'ar') for (const t of await page.eval(`[...document.querySelectorAll('.fxaxis i')].map((i) => i.textContent)`)) assert.match(t, /^\d{1,2}\/\d{1,2}$/, `U6 label ${J(t)}`);
+      const exp = await page.eval(`getComputedStyle(document.querySelector('.fchart .fb.exp')).backgroundColor`);
+      assert.notEqual(exp, GOLD); assert.ok(!/gradient/.test(await page.eval(`getComputedStyle(document.querySelector('.fchart .fb.exp')).backgroundImage`)), 'expenses are not hatched');
+      // tooltip: shows on hover, hides when the pointer leaves the chart and when the page scrolls
+      const col = `document.querySelectorAll('.fchart .fcol')[3]`;
+      await page.eval(`${col}.dispatchEvent(new MouseEvent('mouseenter'))`);
+      assert.equal(await page.eval(`!!document.querySelector('.ftip.on')`), true, `${lang}: the tooltip shows`);
+      const tip = await page.eval(`(() => { const s = getComputedStyle(document.querySelector('.ftip')); return { bg: s.backgroundColor, shadow: s.boxShadow, size: s.fontSize }; })()`);
+      assert.deepEqual(tip, { bg: 'rgb(33, 31, 28)', shadow: 'none', size: '13px' }, `${lang}: a flat, raised tooltip`);
+      await page.eval(`document.querySelector('.fchart').dispatchEvent(new MouseEvent('mouseleave'))`);
+      assert.equal(await page.eval(`!!document.querySelector('.ftip.on')`), false, `${lang}: hidden on leave`);
+      await page.eval(`${col}.dispatchEvent(new MouseEvent('mouseenter'))`);
+      await page.eval(`window.dispatchEvent(new Event('scroll'))`);
+      assert.equal(await page.eval(`!!document.querySelector('.ftip.on')`), false, `${lang}: hidden on scroll`);
+      // line chart: gold-coloured income line, muted expenses, no gradient fill, no glow
+      await page.eval(`document.querySelector('[data-act=fin-chart][data-t=line]').click()`);
+      await page.waitFor(`document.querySelector('.fchart').dataset.type === 'line' && !!document.querySelector('.fsvg path.ln.inc')`);
+      const ln = await page.eval(`(() => { const p = document.querySelector('.fsvg path.ln.inc'), e = document.querySelector('.fsvg path.ln.exp'); return { inc: getComputedStyle(p).stroke, exp: getComputedStyle(e).stroke, glow: getComputedStyle(p).filter, grad: document.querySelectorAll('.fsvg linearGradient, .fsvg [fill^="url("]').length, on: document.querySelector('[data-act=fin-chart].on')?.dataset.t }; })()`);
+      assert.deepEqual(ln, { inc: GOLD, exp: 'rgb(163, 154, 140)', glow: 'none', grad: 0, on: 'line' }, `${lang}: ${J(ln)}`);
+      await page.eval(`document.querySelector('[data-act=fin-chart][data-t=bar]').click()`);
+      assert.equal(await page.eval(`document.querySelector('.fchart').dataset.type`), 'bar');
+      // a range change reloads the chart (4 weekly bars)
+      await page.eval(`(() => { const s = document.querySelector('[data-fin-range]'); s.value = '4w'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await page.waitFor(`document.querySelectorAll('.fchart .fcol').length === 4`, 10000);
+      await page.eval(`(() => { const s = document.querySelector('[data-fin-range]'); s.value = '12w'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await page.waitFor(`document.querySelectorAll('.fchart .fcol').length === 12`, 10000);
+    }
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});
+
+// ------------------------------------------------------------------------------------------------ storage guarded, phones
+test('Finance still opens when the browser refuses its stored settings (every localStorage access is guarded)', async () => {
+  const page = await openApp('admin');
+  try {
+    await page.eval(`(() => { for (const k of ['getItem', 'setItem', 'removeItem']) { const real = Storage.prototype[k]; Storage.prototype[k] = function (key, ...rest) { if (String(key).startsWith('df_fin_')) throw new DOMException('blocked', 'SecurityError'); return real.call(this, key, ...rest); }; } })()`);
+    await page.eval(`location.hash = '#/finance'`);
+    await page.waitFor(`!!document.querySelector('.fin') && document.querySelectorAll('.fchart .fcol').length > 0`, 10000);
+    assert.equal(await page.eval(`document.documentElement.dataset.fin`), 'gold');
+    await page.eval(`document.querySelector('[data-act=fin-lang][data-v=ar]').click()`);
+    await page.settle();
+    assert.equal(await page.eval(`!!document.querySelector('.fin')`), true, 'the language buttons do not break the page');
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});
+
+test('phones (390): no sideways scroll; the menu shows its words; stat tiles in two even columns', async () => {
+  const page = await openApp('admin', { width: 390, height: 844, mobile: true });
+  try {
+    for (const lang of ['ar', 'en']) for (const sub of ['overview', 'projects', 'journal']) {
+      await openFinance(page, lang, sub);
+      assert.equal(await noHorizontalScroll(page), true, `${lang} ${sub}: scrollWidth=${await page.eval('document.documentElement.scrollWidth')}`);
+      const labels = await page.eval(`[...document.querySelectorAll('.fin-nav .nav')].map((n) => { const r = n.getBoundingClientRect(); return { t: n.textContent.trim(), w: r.width, inside: r.left >= -1 && r.right <= innerWidth + 1 }; })`);
+      assert.equal(labels.length, 6);
+      for (const l of labels) assert.ok(l.t.length > 1 && l.w > 0 && l.inside, `${lang} ${sub}: ${J(l)}`);
+      if (sub === 'projects') {
+        const tiles = await page.eval(`[...document.querySelectorAll('.fboard-top .fstat')].map((t) => Math.round(t.getBoundingClientRect().width))`);
+        assert.equal(tiles.length, 4); assert.ok(Math.abs(tiles[0] - tiles[1]) <= 1 && tiles[0] < 200, J(tiles));
+      }
+    }
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});

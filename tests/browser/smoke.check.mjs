@@ -62,7 +62,7 @@ test('Finance in Arabic and in English renders the board and its chart for the a
         assert.equal(await page.eval(`document.querySelector('.fin').getAttribute('dir')`), lang === 'ar' ? 'rtl' : 'ltr', `${who} ${lang}: direction`);
         assert.equal(await page.eval(`document.documentElement.dataset.fin`), 'gold', `${who} ${lang}: the Finance theme is set`);
         assert.ok(await page.eval(`document.querySelectorAll('.fstat').length >= 3`), `${who} ${lang}: the totals are shown`);
-        const nav = await page.eval(`document.querySelector('.fin-link.on span').textContent`);
+        const nav = await page.eval(`document.querySelector('.fin-nav .nav.active span').textContent`);
         assert.equal(nav, lang === 'ar' ? 'نظرة عامة' : 'Overview');
         // the journal inside Finance follows the language, and leaving Finance puts DentFlow's own accounting back in Arabic
         await page.eval(`location.hash = '#/finance/journal'`);
