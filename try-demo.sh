@@ -5,6 +5,6 @@ if ! command -v node >/dev/null 2>&1 || ! node -e 'const [a,b]=process.versions.
 fi
 echo "Running DentFlow with sample data in a separate 'data-demo' folder (your real data is untouched)."
 echo "The demo uses port 8090, so it can run next to your real DentFlow (port 8080)."
-echo "Open http://localhost:8090 and sign in as ceo@dentflow.local / demo1234"
+echo "Open http://127.0.0.1:8090 and sign in as ceo@dentflow.local / demo1234"
 DATA_DIR=data-demo; PORT=8090; HOST=127.0.0.1; export DATA_DIR PORT HOST
 exec node --disable-warning=ExperimentalWarning server.js --demo

@@ -76,3 +76,10 @@ test('a failed nightly backup alerts the coordinator, once a day (BACKUP_CHECK_M
   } finally { await d.stop(); fs.rmSync(base, { recursive: true, force: true }); }
   assert.deepEqual(d.errors(), []);
 });
+
+test('BACKUP_CHECK_MS out of range is clamped: 1e12 does not overflow the timer (review M2)', async () => {
+  const d = await startDemo({ testCopy: false, env: { BACKUP_CHECK_MS: '1e12' } });
+  try { await wait(500); } finally { await d.stop(); }
+  assert.ok(!d.logs.some((l) => /TimeoutOverflowWarning/.test(l)), d.logs.join('\n'));
+  assert.deepEqual(d.errors(), []);
+});

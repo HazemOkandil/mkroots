@@ -258,6 +258,7 @@ const requireModule = (u, deptId, m) => { if (!isOversight(u) && !deptMods(deptI
 // LAST entry is the one it saw; 'cloudflare' = CF-Connecting-IP only (X-Forwarded-For can be forged through Cloudflare). A header that
 // is missing or is not an IP address falls back to the socket address.
 const TRUST_PROXY_MODE = process.env.TRUST_PROXY === '1' ? '1' : process.env.TRUST_PROXY === 'cloudflare' ? 'cloudflare' : '';
+if (!TRUST_PROXY_MODE && (process.env.TRUST_PROXY || '') !== '') console.error(`  TRUST_PROXY: "${process.env.TRUST_PROXY}" is not a known value. Use 1 or cloudflare, written exactly like that. Client addresses are taken from the connection.`);
 const TRUST_PROXY = TRUST_PROXY_MODE === '1'; // the one mode that also honours X-Forwarded-Host
 const normIp = (ip) => { ip = String(ip || '').trim().replace(/^::ffff:/i, ''); return ip === '::1' ? '127.0.0.1' : ip; };
 const clientIp = (req) => {
@@ -561,7 +562,7 @@ function saveUpload(ctx, dest, limit, tooBig) {
 // server then closes the connection (see the dispatcher). Task 33's pieces use the same rule for the announced total and each piece.
 const declaredSize = (req) => int(req.headers['content-length']);
 function assertUploadSize(bytes, limitMB) {
-  if (bytes != null && bytes > limitMB * 1048576) throw new HttpError(413, `This file is ${(bytes / 1048576).toFixed(0)} MB; the limit is ${limitMB} MB. Export a smaller version and try again.`);
+  if (bytes != null && bytes > limitMB * 1048576) throw new HttpError(413, `This file is ${Math.ceil(bytes / 1048576)} MB; the limit is ${limitMB} MB. Export a smaller version and try again.`);
 }
 
 const routes = [];
@@ -1473,21 +1474,35 @@ async function copyDirNew(src, dst) { // async so the server keeps answering whi
     if (st.isDirectory()) n += await copyDirNew(a, b); else { const ex = await fsp.stat(b).catch(() => null); if (!ex || ex.size !== st.size) { await fsp.copyFile(a, b); n++; } } }
   return n;
 }
+// >>> backup-schedule (pure, no server state: tests/unit/backup-schedule.test.mjs runs this block from the source with a fake clock)
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const hhmm = (d = new Date()) => `${String(d.getHours()).padStart(2, '0')}-${String(d.getMinutes()).padStart(2, '0')}`;
+// The local day a scheduled check is due for, or null. A run belongs to the day it STARTED on: that day is what it records as done
+// (backup_last_day) and as alerted (backup_alert_day), so a run that ends after midnight never makes the next night skip or stay quiet.
+function nightlyDueDay(d, s) {
+  const hs = String(s.backup_hour == null ? '' : s.backup_hour).trim(); const n = hs === '' ? NaN : Number(hs); // '' (Off) must not mean midnight
+  if (!Number.isFinite(n) || !s.backup_dir || d.getHours() !== Math.trunc(n)) return null;
+  const day = localDay(d); return s.backup_last_day === day ? null : day;
+}
+// A failure on `day` is told to people only when that day has not been alerted yet (pre-flight F20: once a day, not once per check).
+const alertDue = (day, alertedDay) => alertedDay !== day;
+// Plan D11: tests shorten the scheduler's check. Missing, non-finite or <= 0 means the default; the rest is kept within 100 ms .. 1 h
+// (a larger value would overflow Node's timer and fire every millisecond).
+const backupCheckMs = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(3600000, Math.max(100, n)) : 300000; };
+// <<< backup-schedule
 let backupRunning = false;
-// Starts a backup and returns the promise of its result. Everything that can be refused at once (test copy, already running, no
-// folder) throws here, synchronously, so "Run backup now" can still answer 400 or 409. The copying itself starts on the next turn of
-// the event loop, after the 202 has gone out (spec 17.19).
-function startBackup() {
+// Starts a backup for `day` (the local day it belongs to) and returns the promise of its result. Everything that can be refused at once
+// (test copy, already running, no folder) throws here, synchronously, so "Run backup now" can still answer 400 or 409. The copying itself
+// starts on the next turn of the event loop, after the 202 has gone out (spec 17.19).
+function startBackup(day = localDay()) {
   if (TEST_COPY) throw new HttpError(400, TEST_COPY_NO_BACKUP);
   if (backupRunning) throw new HttpError(409, 'A backup is already running. Try again in a minute.');
   const dir = getSet('backup_dir', '').trim(); if (!dir) throw new HttpError(400, 'Choose a backup folder first.');
   if (!fs.existsSync(dir)) throw new HttpError(400, 'That backup folder does not exist on the server computer.');
   backupRunning = true;
-  return new Promise((r) => setImmediate(r)).then(() => runBackup(dir)).finally(() => { backupRunning = false; });
+  return new Promise((r) => setImmediate(r)).then(() => runBackup(dir, day)).finally(() => { backupRunning = false; });
 }
-async function runBackup(dir) {
+async function runBackup(dir, day) {
   const target = path.join(dir, 'DentFlow-backup'); fs.mkdirSync(path.join(target, 'database'), { recursive: true });
   const d = new Date(), stamp = `${localDay(d)}-${hhmm(d)}`; // local time, as the owner reads the clock
   const dbOut = path.join(target, 'database', `dentflow-${stamp}.db`); if (fs.existsSync(dbOut)) fs.rmSync(dbOut);
@@ -1496,24 +1511,26 @@ async function runBackup(dir) {
   const keep = Math.max(1, int(getSet('backup_keep', '30')) || 30);
   const snaps = fs.readdirSync(path.join(target, 'database')).filter((f) => /^dentflow-.*\.db$/.test(f)).sort();
   for (const old of snaps.slice(0, Math.max(0, snaps.length - keep))) fs.rmSync(path.join(target, 'database', old));
-  const msg = `${now()} — database saved, ${files} new file(s) copied`; putSet('backup_last', msg); putSet('backup_last_day', localDay());
+  const msg = `${now()} — database saved, ${files} new file(s) copied`; putSet('backup_last', msg); putSet('backup_last_day', day); // the day it started for
   return msg;
 }
 const backupFailed = (e) => { putSet('backup_last', now() + ' — FAILED: ' + e.message); console.error('  Backup failed:', e.message); };
 // A failed scheduled backup is tried again on every check within the hour, but the coordinator (and the CEO with the Overview) is told
-// at most once a day (pre-flight F20). The day of the last alert is kept in settings, so a restart does not repeat it.
-function nightlyFailed(e) {
+// at most once for that night (F20). The alerted day is kept in settings, so a restart does not repeat it.
+function nightlyFailed(e, day) {
   backupFailed(e);
-  if (getSet('backup_alert_day') === localDay()) return;
-  putSet('backup_alert_day', localDay());
+  if (!alertDue(day, getSet('backup_alert_day'))) return;
+  putSet('backup_alert_day', day);
   notify(overviewIds(), 'security', 'Nightly backup failed', e.message, '#/setup');
 }
-const BACKUP_CHECK_MS = Math.max(100, Number(process.env.BACKUP_CHECK_MS) || 300000); // plan D11: tests shorten the scheduler's check
+const BACKUP_CHECK_MS = backupCheckMs(process.env.BACKUP_CHECK_MS);
 if (!TEST_COPY) setInterval(() => { // a test copy never backs up (it would write into a folder the owner thinks of as the live backup)
-  try { const hs = String(getSet('backup_hour', '')).trim(); const hour = hs === '' ? null : int(hs); // '' (Off) must not mean midnight
-    if (hour == null || backupRunning || !getSet('backup_dir')) return;
-    const d = new Date(); if (d.getHours() === hour && getSet('backup_last_day') !== localDay(d)) startBackup().catch(nightlyFailed);
-  } catch (e) { try { nightlyFailed(e); } catch (e2) { console.error('  Backup failed:', e2.message); } }
+  let day = null;
+  try {
+    if (backupRunning) return;
+    day = nightlyDueDay(new Date(), { backup_hour: getSet('backup_hour', ''), backup_dir: getSet('backup_dir', ''), backup_last_day: getSet('backup_last_day', '') });
+    if (day) startBackup(day).catch((e) => nightlyFailed(e, day));
+  } catch (e) { try { nightlyFailed(e, day || localDay()); } catch (e2) { console.error('  Backup failed:', e2.message); } }
 }, BACKUP_CHECK_MS).unref();
 
 // ---------------------------------------------------------------- settings (coordinator)

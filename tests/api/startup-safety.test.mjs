@@ -8,7 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { startDemo, runServer, buildEnv, REPO_ROOT } from '../helpers/demo-server.mjs';
+import { startDemo, runServer, buildEnv, REPO_ROOT, SCRUB } from '../helpers/demo-server.mjs';
 import { withDb } from '../helpers/db.mjs';
 
 const NOTE = 'dentflow-data.txt';
@@ -191,7 +191,7 @@ test('every shutdown signal checkpoints the WAL and exits 0', async () => {
   const runs = SIGNALS.map(async (sig) => {
     const cfg = await buildEnv(); // a free port, 127.0.0.1 and a temp DATA_DIR, as for every test server
     const logs = [], base = { ...process.env };
-    for (const k of ['DATA_DIR', 'PORT', 'HOST', 'TRUST_PROXY', 'SESSION_COOKIE', 'MAX_MEDIA_MB', 'DENTFLOW_TEST', 'REQUIRE_EXISTING_DB', 'DENTFLOW_ALLOW_AFTER_MOVE']) delete base[k];
+    for (const k of SCRUB) delete base[k]; // the same list as every other test server (COOKIE_SECURE, PUBLIC_ORIGIN, … included)
     const child = spawn(process.execPath, ['--disable-warning=ExperimentalWarning', join(REPO_ROOT, 'tests', 'helpers', 'emit-signal.cjs'), '--demo'], {
       cwd: REPO_ROOT, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       env: { ...base, ...cfg.env, SIG: sig, DELAY: '3000' },

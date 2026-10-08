@@ -23,7 +23,7 @@ test('limits: defaults, NaN-safe parsing and floors', async () => {
   assert.deepEqual(await limits({ MAX_UPLOAD_MB: '300', MAX_MEDIA_MB: '2048' }), [300, 2048]);
 });
 
-// Send only the headers of an upload (Content-Length says 11 MiB) and never the body: the answer must come anyway.
+// Send only the headers of an upload (Content-Length says how big) and never the body: the answer must come anyway.
 function headersOnly(base, path, cookie, length) {
   return new Promise((resolve, reject) => {
     const req = http.request(base + path, { method: 'POST', headers: { cookie, 'x-file-name': encodeURIComponent('big.pdf'), 'content-type': 'application/octet-stream', 'content-length': String(length) } }, (res) => {
@@ -45,6 +45,10 @@ test('MAX_UPLOAD_MB=10: an announced 11 MiB upload gets 413 before any body is r
     const err = JSON.parse(r.text).error;
     assert.ok(err.includes('10 MB'), err);
     assert.equal(r.connection, 'close');
+    // the size is rounded up, so a file just over the limit never reads "10 MB; the limit is 10 MB" (review M3)
+    const near = await headersOnly(d.base, '/api/upload?kind=submission', dmem.cookie, Math.round(10.4 * 1048576));
+    assert.equal(near.status, 413, near.text);
+    assert.equal(JSON.parse(near.text).error, 'This file is 11 MB; the limit is 10 MB. Export a smaller version and try again.');
     // a file under the limit still uploads
     const ok = await dmem.upload('/api/upload?kind=submission', 'small.pdf', Buffer.from('%PDF-1.4\n'));
     assert.equal(ok.status, 200, ok.text);

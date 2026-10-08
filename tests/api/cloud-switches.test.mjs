@@ -180,3 +180,12 @@ test('CSP reports: invented directive names cannot crowd out a real directive', 
     assert.equal(d.logs.filter((l) => l.includes('CSP report: style-src-elem ')).length, 1);
   });
 });
+
+test('an unknown TRUST_PROXY value is reported at start-up and treated as unset (review M5)', async () => {
+  await withServer({ env: { TRUST_PROXY: 'Cloudflare' } }, async (d) => {
+    assert.ok(d.logs.some((l) => l.includes('TRUST_PROXY: "Cloudflare" is not a known value. Use 1 or cloudflare, written exactly like that. Client addresses are taken from the connection.')), d.logs.join('\n'));
+    const admin = await as(d, 'admin');
+    assert.equal(await loginIp(d, admin, 'dlead', { 'cf-connecting-ip': '3.3.3.3', 'x-forwarded-for': '9.9.9.9' }), '127.0.0.1');
+  });
+  for (const v of ['1', 'cloudflare']) await withServer({ env: { TRUST_PROXY: v } }, async (d) => assert.ok(!d.logs.some((l) => l.includes('TRUST_PROXY:')), v));
+});

@@ -462,7 +462,7 @@ test('an email link /?go=<hash> opens that screen and cleans the address (Task 3
     assert.equal(await page.eval('location.search'), '');
     assert.equal(await page.eval(`document.querySelector('.tabs .tab.active')?.getAttribute('href')`), '#/dept/1/papers');
     // only an in-app screen is followed: anything else is dropped and the person lands on their usual page
-    for (const bad of ['javascript%3Aalert(1)', '%2F%2Fevil.example%2F', 'https%3A%2F%2Fevil.example%2F%23%2Fx', '']) {
+    for (const bad of ['javascript%3Aalert(1)', '%2F%2Fevil.example%2F', 'https%3A%2F%2Fevil.example%2F%23%2Fx', '', '%23%2Fdept%2F1%2Fpapers%0Ajavascript%3A', '%23%2Fdept%2F1%2Fpapers%09x']) {
       await page.goto(demo.base + '/?go=' + bad);
       await page.waitFor(`!!document.querySelector('#app .shell') && location.hash !== ''`);
       assert.equal(await page.eval('location.search'), '', bad);
