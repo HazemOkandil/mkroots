@@ -4,6 +4,25 @@ import { esc, ago, ROLE, icon } from './format.js';
 import { deptOptions } from './dept.js';
 import { dropzone } from './upload.js';
 
+// "Run backup now" (spec 17.19): the server answers 202 at once and copies in the background. While the Backup page is open,
+// /api/settings is asked every 5 s until backup_last changes; then the result is shown in place (no redraw, so typing in the form
+// is kept). Leaving the page stops the asking.
+const BACKUP_POLL_MS = 5000;
+let backupPoll = null;
+const onBackupPage = () => /^#\/setup\/backup(\?|$)/.test(location.hash);
+function stopBackupPoll() { if (backupPoll) { clearTimeout(backupPoll); backupPoll = null; } }
+async function pollBackup(before) {
+  backupPoll = null; if (!onBackupPage()) return;
+  let last = null; try { last = (await api.get('/api/settings')).backup_last || ''; } catch { /* offline for a moment: ask again */ }
+  if (!onBackupPage() || backupPoll) return;
+  if (last === null || last === before) { backupPoll = setTimeout(() => pollBackup(before), BACKUP_POLL_MS); return; }
+  const hint = document.getElementById('backup-last'); if (hint) hint.textContent = 'Last backup: ' + last;
+  const btn = document.querySelector('[data-act=run-backup]'); if (btn) { btn.disabled = false; btn.dataset.last = last; }
+  const failed = / — FAILED: /.exec(last);
+  if (failed) toast('Backup failed: ' + last.slice(failed.index + failed[0].length), 'err'); else toast('Backup done');
+}
+window.addEventListener('hashchange', () => { if (!onBackupPage()) stopBackupPoll(); });
+
 async function viewSetup(section) {
   const admin = S.me.role === 'admin';
   const tabs = [...(admin ? [['people', 'People']] : []), ['tasks', 'Checklist items'], ...(admin ? [['departments', 'Departments & tools'], ['email', 'Email'], ['backup', 'Backup'], ['access', 'Access'], ['branding', 'Branding']] : [])];
@@ -57,8 +76,8 @@ async function viewSetup(section) {
         <p class="hint under">Use a OneDrive, Google Drive or Dropbox folder and every backup is copied to the cloud automatically. An external drive or network drive works too.</p>
         <div class="two"><label class="field"><span>Every day at</span><select class="select" name="backup_hour"><option value="">Off</option>${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${String(st.backup_hour) === String(h) ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></label>
         <label class="field"><span>Keep database copies for</span><select class="select" name="backup_keep">${[7, 14, 30, 60, 90, 365].map((n) => `<option value="${n}" ${String(st.backup_keep) === String(n) ? 'selected' : ''}>${n} days</option>`).join('')}</select></label></div>
-        <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="run-backup">Back up now</button><button class="btn primary" type="submit">Save</button></div>
-        <p class="hint">${st.backup_last ? 'Last backup: ' + esc(st.backup_last) : 'No backup has run yet.'}</p></div></form>
+        <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="run-backup" data-last="${esc(st.backup_last || '')}" ${backupPoll ? 'disabled' : ''}>Run backup now</button><button class="btn primary" type="submit">Save</button></div>
+        <p class="hint" id="backup-last">${st.backup_last ? 'Last backup: ' + esc(st.backup_last) : 'No backup has run yet.'}</p></div></form>
       <div class="panel"><div class="panel-head"><h3>What is saved</h3></div><div class="panel-body stack small">
         <p>Each run saves a complete copy of the database (projects, submissions, signatures, requests, people, history) and copies every new uploaded file.</p>
         <p class="muted">Live data folder: <b>${esc(st.data_dir)}</b></p>
@@ -140,7 +159,12 @@ Object.assign(ACT, {
     if (unsavedDepts()) { confirmLeave(async () => { discardEdits(); await restore(); }, 'Discard changes and restore'); return; }
     try { await restore(); reload(); } catch (e) { toast(e.message, 'err'); } },
   'test-email': async (el) => { el.disabled = true; try { const r = await api.post('/api/settings/test-email', {}); toast('Test email sent to ' + r.to); } catch (e) { toast(e.message, 'err'); } finally { el.disabled = false; } }, // no reload: it would wipe SMTP fields typed but not saved yet
-  'run-backup': async (el) => { el.disabled = true; try { const r = await api.post('/api/backup/run'); toast('Backup done'); reload(); } catch (e) { toast(e.message, 'err'); el.disabled = false; } },
+  'run-backup': async (el) => {
+    const before = el.dataset.last || ''; el.disabled = true;
+    try { await api.post('/api/backup/run'); } catch (e) { toast(e.message, 'err'); el.disabled = false; return; }
+    toast('Backup started');
+    stopBackupPoll(); backupPoll = setTimeout(() => pollBackup(before), BACKUP_POLL_MS);
+  },
   'email-login': (el) => confirmModal(S.test ? `Make a new password for ${esc(el.dataset.name)}?` : `Email a new password to ${esc(el.dataset.name)}?`,
     S.test ? 'This is a test copy, so no email is sent. A new temporary password is made and shown on screen. Their old password stops working and they will choose a new one at sign-in.' : `A new temporary password is generated and sent to ${esc(el.dataset.email)}. Their old password stops working and they will choose a new one at sign-in.`,
     S.test ? 'Make password' : 'Send', async () => { const r = await api.post(`/api/users/${el.dataset.id}/send-login`, {});

@@ -453,3 +453,41 @@ test('a failing handler is logged to the console and shown as an error toast', {
     assert.ok(page.consoleErrors.some((e) => e.includes('[act]') && e.includes('shell-boom')), 'logged: ' + JSON.stringify(page.consoleErrors));
   } finally { await page.close(); }
 });
+
+test('an email link /?go=<hash> opens that screen and cleans the address (Task 31, spec 17.19)', { timeout: 120000 }, async () => {
+  const page = await open('dlead');
+  try {
+    await page.goto(demo.base + '/?go=%23%2Fdept%2F1%2Fpapers');
+    await page.waitFor(`!!document.querySelector('#app .shell') && location.hash === '#/dept/1/papers'`);
+    assert.equal(await page.eval('location.search'), '');
+    assert.equal(await page.eval(`document.querySelector('.tabs .tab.active')?.getAttribute('href')`), '#/dept/1/papers');
+    // only an in-app screen is followed: anything else is dropped and the person lands on their usual page
+    for (const bad of ['javascript%3Aalert(1)', '%2F%2Fevil.example%2F', 'https%3A%2F%2Fevil.example%2F%23%2Fx', '']) {
+      await page.goto(demo.base + '/?go=' + bad);
+      await page.waitFor(`!!document.querySelector('#app .shell') && location.hash !== ''`);
+      assert.equal(await page.eval('location.search'), '', bad);
+      assert.equal(await page.eval('location.hash'), '#/dept/1/projects', bad);
+      assert.equal(await page.eval('location.pathname'), '/', bad);
+    }
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('a file over the upload limit is refused before sending, with a toast (Task 31, spec 17.18)', { timeout: 60000 }, async () => {
+  const page = await open('dmem');
+  try {
+    assert.equal(await page.eval(`import('/js/core.js').then((m) => m.S.uploadLimitMB)`), 200, 'the limit comes from /api/me');
+    const r = await page.eval(`(async () => {
+      const core = await import('/js/core.js'); await import('/js/upload.js');
+      let sent = 0; const o = XMLHttpRequest.prototype.send; XMLHttpRequest.prototype.send = function (...a) { sent++; return o.apply(this, a); };
+      core.S.uploadLimitMB = 1; // a small limit, so the test file can stay small
+      const file = new File([new Uint8Array(1048576 + 1)], 'big.pdf', { type: 'application/pdf' });
+      let err = null; try { await core.api.upload(file, { kind: 'submission' }); } catch (e) { err = { message: e.message, toasted: !!e.toasted }; }
+      XMLHttpRequest.prototype.send = o;
+      return { sent, err, toasts: [...document.querySelectorAll('#toast-root .toast.err')].map((t) => t.textContent.trim()) };
+    })()`);
+    assert.equal(r.sent, 0, 'nothing was sent');
+    assert.deepEqual(r.err, { message: 'This file is larger than 1 MB.', toasted: true });
+    assert.deepEqual(r.toasts, ['This file is larger than 1 MB.']);
+  } finally { await page.close(); }
+});

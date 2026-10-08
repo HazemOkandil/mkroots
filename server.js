@@ -8,6 +8,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const net = require('net');
 const { pipeline } = require('stream');
 const { DatabaseSync } = require('node:sqlite');
 
@@ -18,9 +19,12 @@ const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const PORT = Number(process.env.PORT || 8080);
 const HOST = process.env.HOST || '0.0.0.0';
-const MAX_UPLOAD = 200 * 1024 * 1024; // 200 MB per file (papers, documents, submissions)
-const MAX_MEDIA_MB = Math.max(50, Number(process.env.MAX_MEDIA_MB || 1024));
-const MAX_MEDIA = MAX_MEDIA_MB * 1024 * 1024; // marketing photos, videos, audio
+// Upload limits in MB (spec 17.18). A missing, mistyped or negative value keeps the default; a small one is raised to the floor.
+const envMB = (k, d, min) => { const n = Number(process.env[k]); return Number.isFinite(n) && n > 0 ? Math.max(min, n) : d; };
+const MAX_UPLOAD_MB = envMB('MAX_UPLOAD_MB', 200, 10); // papers, documents, submissions
+const MAX_UPLOAD = MAX_UPLOAD_MB * 1024 * 1024;
+const MAX_MEDIA_MB = envMB('MAX_MEDIA_MB', 1024, 50); // marketing photos, videos, audio
+const MAX_MEDIA = MAX_MEDIA_MB * 1024 * 1024;
 const SESSION_DAYS = 14;
 const DEMO = process.argv.includes('--demo');
 // The session cookie's name. Live keeps `dfsession`; a --demo instance has its own name so it cannot sign the owner out of live in the same browser.
@@ -250,8 +254,21 @@ const seesOverview = (u) => u.role === 'admin' || (u.role === 'ceo' && getSet('c
 const overviewIds = () => q.all(`SELECT id, role FROM users WHERE active=1 AND role IN ('admin','ceo')`).filter(seesOverview).map((r) => r.id);
 const deptMods = (id) => { const d = q.get(`SELECT modules FROM departments WHERE id=?`, id); return d ? (d.modules || DEFAULT_MODULES).split(',').filter(Boolean) : []; };
 const requireModule = (u, deptId, m) => { if (!isOversight(u) && !deptMods(deptId).includes(m)) forbid('This tool is not switched on for your department.'); };
-const TRUST_PROXY = process.env.TRUST_PROXY === '1';
-const clientIp = (req) => { let ip = (TRUST_PROXY && String(req.headers['x-forwarded-for'] || '').split(',')[0].trim()) || req.socket.remoteAddress || ''; ip = ip.replace(/^::ffff:/, ''); return ip === '::1' ? '127.0.0.1' : ip; };
+// TRUST_PROXY (spec 17.19): '' (the laptop) = the socket address only; '1' = behind one proxy that appends to X-Forwarded-For, so the
+// LAST entry is the one it saw; 'cloudflare' = CF-Connecting-IP only (X-Forwarded-For can be forged through Cloudflare). A header that
+// is missing or is not an IP address falls back to the socket address.
+const TRUST_PROXY_MODE = process.env.TRUST_PROXY === '1' ? '1' : process.env.TRUST_PROXY === 'cloudflare' ? 'cloudflare' : '';
+const TRUST_PROXY = TRUST_PROXY_MODE === '1'; // the one mode that also honours X-Forwarded-Host
+const normIp = (ip) => { ip = String(ip || '').trim().replace(/^::ffff:/i, ''); return ip === '::1' ? '127.0.0.1' : ip; };
+const clientIp = (req) => {
+  let fwd = '';
+  if (TRUST_PROXY_MODE === '1') fwd = String(req.headers['x-forwarded-for'] || '').split(',').pop();
+  else if (TRUST_PROXY_MODE === 'cloudflare') fwd = String(req.headers['cf-connecting-ip'] || '');
+  fwd = normIp(fwd);
+  return fwd && net.isIP(fwd) ? fwd : normIp(req.socket.remoteAddress);
+};
+// The session cookie is Secure with COOKIE_SECURE=1, or behind a trusted proxy that says the visitor used https.
+const secureCookie = (req) => process.env.COOKIE_SECURE === '1' || (TRUST_PROXY_MODE !== '' && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https');
 const deviceOf = (ua = '') => { const b = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
   const o = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'unknown'; return `${b} on ${o}`; };
 const oversightIds = () => q.all(`SELECT id FROM users WHERE active=1 AND role IN ('admin','ceo')`).map(r => r.id);
@@ -481,6 +498,27 @@ async function readJson(req) {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) bad('Request body must be a JSON object.');
   return v;
 }
+// PUBLIC_ORIGIN (17.19): a comma-separated list of the addresses DentFlow is opened at. Unset on the laptop: the Host comparison below.
+const PUBLIC_ORIGINS = String(process.env.PUBLIC_ORIGIN || '').split(',').map((s) => s.trim()).filter(Boolean).map((s) => {
+  try { const u = new URL(s); if (u.protocol === 'http:' || u.protocol === 'https:') return u.origin.toLowerCase(); } catch { /* reported below */ }
+  console.error(`  PUBLIC_ORIGIN: "${s}" is not a web address (like https://dentflow.example.com) and is ignored.`); return null;
+}).filter(Boolean);
+const PUBLIC_ORIGIN_SET = String(process.env.PUBLIC_ORIGIN || '').trim() !== '';
+// May this write go ahead? Two checks, both only about requests that come from another website:
+// - Fetch Metadata (always on): a browser that says Sec-Fetch-Site other than same-origin (or none: the person's own action) is refused.
+//   Tools and tests that send no Sec-Fetch-Site are judged by Origin alone.
+// - Origin, when the request has one: in PUBLIC_ORIGIN when that is set; otherwise the same host as the request (X-Forwarded-Host only
+//   with TRUST_PROXY=1, never in 'cloudflare' mode).
+function sameSiteWrite(req) {
+  const site = String(req.headers['sec-fetch-site'] || '').toLowerCase();
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  if (!req.headers.origin) return true;
+  let o = null; try { o = new URL(req.headers.origin); } catch { /* "null" or garbage */ }
+  if (!o || !o.host) return false;
+  if (PUBLIC_ORIGIN_SET) return PUBLIC_ORIGINS.includes(o.origin.toLowerCase());
+  const host = String((TRUST_PROXY && String(req.headers['x-forwarded-host'] || '').split(',')[0].trim()) || req.headers.host || '').toLowerCase();
+  return o.host.toLowerCase() === host;
+}
 // Only DentFlow's own cookie is ever looked at. A cookie that cannot be decoded (any app's) keeps its raw text instead of failing the request.
 function cookies(req) {
   const out = {};
@@ -501,7 +539,7 @@ function setSession(req, res, userId) {
   const token = crypto.randomBytes(32).toString('hex');
   const exp = new Date(Date.now() + SESSION_DAYS * 864e5).toISOString();
   q.run(`INSERT INTO sessions (token,user_id,expires_at,created_at,ip,device,last_seen) VALUES (?,?,?,?,?,?,?)`, token, userId, exp, now(), clientIp(req), deviceOf(req.headers['user-agent']), now());
-  const secure = process.env.COOKIE_SECURE === '1' || req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : ''; // a __Host- cookie is only accepted by browsers when it is Secure
+  const secure = secureCookie(req) ? '; Secure' : ''; // a __Host- cookie is only accepted by browsers when it is Secure
   res.setHeader('Set-Cookie', `${COOKIE}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_DAYS * 86400}${secure}`);
 }
 function safeName(name) { return String(name || 'file').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').slice(0, 180) || 'file'; }
@@ -518,6 +556,12 @@ function saveUpload(ctx, dest, limit, tooBig) {
     ws.on('finish', () => { if (!done) { done = true; resolve(n); } });
     ctx.req.pipe(ws);
   });
+}
+// An upload's announced size is checked before a single byte is read (17.18): over the limit is a 413 that names the limit, and the
+// server then closes the connection (see the dispatcher). Task 33's pieces use the same rule for the announced total and each piece.
+const declaredSize = (req) => int(req.headers['content-length']);
+function assertUploadSize(bytes, limitMB) {
+  if (bytes != null && bytes > limitMB * 1048576) throw new HttpError(413, `This file is ${(bytes / 1048576).toFixed(0)} MB; the limit is ${limitMB} MB. Export a smaller version and try again.`);
 }
 
 const routes = [];
@@ -594,7 +638,7 @@ route('POST', '/api/logout', (ctx) => {
     if (s) q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, s.user_id, s.email, 'logout', clientIp(ctx.req), deviceOf(ctx.req.headers['user-agent']), now());
     q.run(`DELETE FROM sessions WHERE token=?`, token);
   }
-  ctx.res.setHeader('Set-Cookie', COOKIE + '=; HttpOnly; Path=/; Max-Age=0');
+  ctx.res.setHeader('Set-Cookie', COOKIE + '=; HttpOnly; Path=/; Max-Age=0' + (secureCookie(ctx.req) ? '; Secure' : '')); // browsers ignore a clear of a Secure (__Host-) cookie that is not Secure itself
   return { ok: true };
 }, { public: true });
 
@@ -612,6 +656,7 @@ route('GET', '/api/me', (ctx) => {
     all_departments: depts.map(d => ({ id: d.id, key: d.key, name: d.name, color: d.color, modules: d.modules })),
     templates: q.all(`SELECT * FROM task_templates ORDER BY department_id, sort, id`),
     unread: q.get(`SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read=0`, u.id).n,
+    upload_limit_mb: MAX_UPLOAD_MB, // papers, documents and submissions (the app checks a file's size before sending it)
     media_limit_mb: MAX_MEDIA_MB,
     test: TEST_COPY,
     version: APP_VERSION, // a page left open through an update compares this with its own APP_VERSION (the "New updates" note)
@@ -985,10 +1030,11 @@ route('POST', '/api/upload', async (ctx) => {
   }
   else { const sp = pid ? project(pid) : null; did = sp ? sp.department_id : ctx.user.department_id; if (did != null) assertDept(ctx.user, did); if (sp) assertLive(sp); }
   const original = uploadName(ctx.req, 'file');
+  assertUploadSize(declaredSize(ctx.req), MAX_UPLOAD_MB);
   const mime = mimeOf(original); // never trust the browser's Content-Type
   const stored = crypto.randomBytes(12).toString('hex') + path.extname(original).toLowerCase().slice(0, 12);
   const dest = path.join(UPLOAD_DIR, stored);
-  const size = await saveUpload(ctx, dest, MAX_UPLOAD, 'File is larger than 200 MB.'); if (size === null) return null;
+  const size = await saveUpload(ctx, dest, MAX_UPLOAD, `File is larger than ${MAX_UPLOAD_MB} MB.`); if (size === null) return null;
   if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
   const r = q.run(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
     original, stored, mime, size, kind, title || original, did, kind === 'submission' ? null : pid || null, ctx.user.id, now());
@@ -1368,7 +1414,7 @@ route('DELETE', '/api/sessions/:sid', (ctx) => {
 });
 
 // ---------------------------------------------------------------- email (company mail server, SMTP)
-const net = require('net'); const tls = require('tls');
+const tls = require('tls');
 const EMAIL_CATS = { request: 'requests', problem: 'problems', security: 'problems', submission: 'submissions', verified: 'submissions', returned: 'submissions', file: 'file_access',
   project: 'updates', signed: 'updates', phase: 'updates', level: 'updates', progress: 'updates', paper: 'updates', document: 'updates' };
 const mailCfg = () => ({ host: getSet('smtp_host'), port: int(getSet('smtp_port', '')) || (getSet('smtp_secure', 'starttls') === 'ssl' ? 465 : 587), secure: getSet('smtp_secure', 'starttls'), user: getSet('smtp_user'),
@@ -1415,7 +1461,8 @@ function queueEmail(userIds, type, title, body, link) {
   const rows = q.all(`SELECT email FROM users WHERE active=1 AND email_notify=1 AND id IN (${userIds.map(() => '?').join(',')})`, ...userIds).filter((r) => !/@dentflow\.local$/.test(r.email));
   if (!rows.length) return;
   const base = getSet('public_url', '').replace(/\/+$/, '');
-  const text = `${title}\n${body || ''}\n\n${base ? 'Open DentFlow: ' + base + '/' + (link || '') + '\n\n' : ''}MK Roots · DentFlow`;
+  // The screen travels as ?go=<hash> (17.19): a #fragment never reaches a server, so a sign-in step in front of DentFlow (Stage 2) would lose it.
+  const text = `${title}\n${body || ''}\n\n${base ? 'Open DentFlow: ' + base + (link ? '/?go=' + encodeURIComponent(link) : '/') + '\n\n' : ''}MK Roots · DentFlow`;
   (async () => { for (const r of rows) { try { await smtpSend(cfg, [r.email], 'DentFlow · ' + title, text); putSet('email_last_ok', now()); } catch (e) { putSet('email_last_error', now() + ' — ' + e.message); console.error('  Email failed:', e.message); } } })();
 }
 
@@ -1427,32 +1474,47 @@ async function copyDirNew(src, dst) { // async so the server keeps answering whi
   return n;
 }
 const localDay = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const hhmm = (d = new Date()) => `${String(d.getHours()).padStart(2, '0')}-${String(d.getMinutes()).padStart(2, '0')}`;
 let backupRunning = false;
-async function runBackup() {
+// Starts a backup and returns the promise of its result. Everything that can be refused at once (test copy, already running, no
+// folder) throws here, synchronously, so "Run backup now" can still answer 400 or 409. The copying itself starts on the next turn of
+// the event loop, after the 202 has gone out (spec 17.19).
+function startBackup() {
   if (TEST_COPY) throw new HttpError(400, TEST_COPY_NO_BACKUP);
   if (backupRunning) throw new HttpError(409, 'A backup is already running. Try again in a minute.');
   const dir = getSet('backup_dir', '').trim(); if (!dir) throw new HttpError(400, 'Choose a backup folder first.');
   if (!fs.existsSync(dir)) throw new HttpError(400, 'That backup folder does not exist on the server computer.');
   backupRunning = true;
-  try {
-    const target = path.join(dir, 'DentFlow-backup'); fs.mkdirSync(path.join(target, 'database'), { recursive: true });
-    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
-    const dbOut = path.join(target, 'database', `dentflow-${stamp}.db`); if (fs.existsSync(dbOut)) fs.rmSync(dbOut);
-    db.exec(`VACUUM INTO '${dbOut.replace(/'/g, "''")}'`);
-    const files = await copyDirNew(UPLOAD_DIR, path.join(target, 'uploads')) + await copyDirNew(path.join(DATA_DIR, 'branding'), path.join(target, 'branding'));
-    const keep = Math.max(1, int(getSet('backup_keep', '30')) || 30);
-    const snaps = fs.readdirSync(path.join(target, 'database')).filter((f) => /^dentflow-.*\.db$/.test(f)).sort();
-    for (const old of snaps.slice(0, Math.max(0, snaps.length - keep))) fs.rmSync(path.join(target, 'database', old));
-    const msg = `${now()} — database saved, ${files} new file(s) copied`; putSet('backup_last', msg); putSet('backup_last_day', localDay());
-    return msg;
-  } finally { backupRunning = false; }
+  return new Promise((r) => setImmediate(r)).then(() => runBackup(dir)).finally(() => { backupRunning = false; });
 }
+async function runBackup(dir) {
+  const target = path.join(dir, 'DentFlow-backup'); fs.mkdirSync(path.join(target, 'database'), { recursive: true });
+  const d = new Date(), stamp = `${localDay(d)}-${hhmm(d)}`; // local time, as the owner reads the clock
+  const dbOut = path.join(target, 'database', `dentflow-${stamp}.db`); if (fs.existsSync(dbOut)) fs.rmSync(dbOut);
+  db.exec(`VACUUM INTO '${dbOut.replace(/'/g, "''")}'`); // a consistent copy of the live database, WAL included
+  const files = await copyDirNew(UPLOAD_DIR, path.join(target, 'uploads')) + await copyDirNew(path.join(DATA_DIR, 'branding'), path.join(target, 'branding'));
+  const keep = Math.max(1, int(getSet('backup_keep', '30')) || 30);
+  const snaps = fs.readdirSync(path.join(target, 'database')).filter((f) => /^dentflow-.*\.db$/.test(f)).sort();
+  for (const old of snaps.slice(0, Math.max(0, snaps.length - keep))) fs.rmSync(path.join(target, 'database', old));
+  const msg = `${now()} — database saved, ${files} new file(s) copied`; putSet('backup_last', msg); putSet('backup_last_day', localDay());
+  return msg;
+}
+const backupFailed = (e) => { putSet('backup_last', now() + ' — FAILED: ' + e.message); console.error('  Backup failed:', e.message); };
+// A failed scheduled backup is tried again on every check within the hour, but the coordinator (and the CEO with the Overview) is told
+// at most once a day (pre-flight F20). The day of the last alert is kept in settings, so a restart does not repeat it.
+function nightlyFailed(e) {
+  backupFailed(e);
+  if (getSet('backup_alert_day') === localDay()) return;
+  putSet('backup_alert_day', localDay());
+  notify(overviewIds(), 'security', 'Nightly backup failed', e.message, '#/setup');
+}
+const BACKUP_CHECK_MS = Math.max(100, Number(process.env.BACKUP_CHECK_MS) || 300000); // plan D11: tests shorten the scheduler's check
 if (!TEST_COPY) setInterval(() => { // a test copy never backs up (it would write into a folder the owner thinks of as the live backup)
   try { const hs = String(getSet('backup_hour', '')).trim(); const hour = hs === '' ? null : int(hs); // '' (Off) must not mean midnight
     if (hour == null || backupRunning || !getSet('backup_dir')) return;
-    const d = new Date(); if (d.getHours() === hour && getSet('backup_last_day') !== localDay(d)) runBackup().catch((e) => { putSet('backup_last', now() + ' — FAILED: ' + e.message); console.error('  Backup failed:', e.message); });
-  } catch (e) { putSet('backup_last', now() + ' — FAILED: ' + e.message); console.error('  Backup failed:', e.message); }
-}, 5 * 60000).unref();
+    const d = new Date(); if (d.getHours() === hour && getSet('backup_last_day') !== localDay(d)) startBackup().catch(nightlyFailed);
+  } catch (e) { try { nightlyFailed(e); } catch (e2) { console.error('  Backup failed:', e2.message); } }
+}, BACKUP_CHECK_MS).unref();
 
 // ---------------------------------------------------------------- settings (coordinator)
 const SETTING_KEYS = ['ceo_overview', 'email_domain', 'public_url', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_from', 'smtp_strict', 'email_types', 'backup_dir', 'backup_hour', 'backup_keep'];
@@ -1480,7 +1542,8 @@ route('POST', '/api/settings/test-email', async (ctx) => {
   catch (e) { putSet('email_last_error', now() + ' — ' + e.message); bad(e.message); }
   return { ok: true, to };
 });
-route('POST', '/api/backup/run', async (ctx) => { requireAdmin(ctx.user); return { message: await runBackup() }; });
+// 202 at once; the Setup screen polls /api/settings until backup_last changes (a large uploads folder can take minutes to copy).
+route('POST', '/api/backup/run', (ctx) => { requireAdmin(ctx.user); startBackup().catch(backupFailed); send(ctx.res, 202, { started: true }); return null; });
 
 
 // ================================================================ ACCOUNTING MODULE (Phase 1)
@@ -1932,7 +1995,7 @@ route('POST', '/api/mkt/upload', async (ctx) => {
   const u = new URL(ctx.req.url, 'http://x'); const sp = u.searchParams; const line = ['turnkey', 'trading', 'podcast'].includes(sp.get('line')) ? sp.get('line') : bad('Unknown content line.');
   const original = uploadName(ctx.req, 'file'); const kind = mediaKindOf(original) || bad('Upload a photo, video or audio file (jpg, png, mp4, mov, webm, mp3, wav, m4a…).');
   const ext = path.extname(original).toLowerCase(); let pid = int(sp.get('project')) || null, shot = null, did = int(sp.get('device')) || null, eid = int(sp.get('episode')) || null;
-  const declared = int(ctx.req.headers['content-length']); if (declared && declared > MAX_MEDIA) throw new HttpError(413, `This file is ${(declared / 1048576).toFixed(0)} MB; the limit is ${MAX_MEDIA_MB} MB. Export a smaller version and try again.`);
+  assertUploadSize(declaredSize(ctx.req), MAX_MEDIA_MB);
   if (line === 'turnkey') {
     const sid = int(sp.get('shot')); if (sid) { shot = q.get(`SELECT * FROM mkt_shots WHERE id=?`, sid) || notFound('Shot not found.'); pid = shot.project_id; }
     const p = pid ? project(pid) : bad('Choose a project.');
@@ -2126,6 +2189,10 @@ if (DEMO && !q.get(`SELECT id FROM acc_entries LIMIT 1`) && q.get(`SELECT id FRO
 // one line per directive per minute goes to the window, with a running total, as evidence for Stage 2's enforcing policy.
 const CSP_REPORT_MAX = 8192;
 const cspSeen = new Map(); let cspTotal = 0;
+const CSP_DIRECTIVES = new Set(['default-src', 'script-src', 'script-src-elem', 'script-src-attr', 'style-src', 'style-src-elem', 'style-src-attr', 'img-src',
+  'media-src', 'font-src', 'connect-src', 'manifest-src', 'frame-src', 'child-src', 'worker-src', 'object-src', 'prefetch-src', 'fenced-frame-src', 'base-uri',
+  'form-action', 'frame-ancestors', 'navigate-to', 'sandbox', 'plugin-types', 'require-trusted-types-for', 'trusted-types', 'upgrade-insecure-requests',
+  'block-all-mixed-content', 'require-sri-for', 'webrtc', 'report-uri', 'report-to']);
 const cspClean = (v, n = 200) => String(v == null ? '' : v).replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]+/g, ' ').trim().slice(0, n);
 const cspPath = (v) => { const s = cspClean(v, 2000); try { return cspClean(new URL(s).pathname); } catch { return cspClean(s.split(/[?#]/)[0]); } }; // a path only: queries can carry tokens
 const cspUri = (v) => { const s = cspClean(v, 2000); return /^[a-z][a-z0-9+.-]*:\/\//i.test(s) ? cspClean(s.split(/[?#]/)[0]) : cspClean(s); }; // "inline", "data" or "eval" stay as they are
@@ -2146,13 +2213,17 @@ route('POST', '/api/csp-report', (ctx) => new Promise((resolve) => {
   req.on('end', () => {
     if (over) return;
     try {
-      const rep = cspParse(Buffer.concat(chunks)); const directive = rep && cspClean(rep.directive, 80);
-      if (!rep || !directive) { send(res, 400, { error: 'Not a CSP report.' }); return resolve(null); }
+      const rep = cspParse(Buffer.concat(chunks)); const raw = rep && cspClean(rep.directive, 80);
+      if (!rep || !raw) { send(res, 400, { error: 'Not a CSP report.' }); return resolve(null); }
       cspTotal++;
-      const t = Date.now(), last = cspSeen.get(directive);
-      if (last === undefined ? cspSeen.size < 100 : t - last >= 60e3) { // at most 100 directive names are tracked, so a flood of invented ones cannot grow memory
-        cspSeen.set(directive, t);
-        console.log(`CSP report: ${directive} ${cspUri(rep.blocked) || '-'} ${cspPath(rep.doc) || '-'} (${cspTotal} total)`);
+      // Only real directive names get their own line per minute; anything else (anyone can post here) shares the one "other" bucket,
+      // so invented names can neither grow memory nor crowd out a real directive's first report.
+      const name = raw.split(' ')[0].toLowerCase(); const known = CSP_DIRECTIVES.has(name);
+      const key = known ? name : 'other';
+      const t = Date.now(), last = cspSeen.get(key);
+      if (last === undefined || t - last >= 60e3) {
+        cspSeen.set(key, t);
+        console.log(`CSP report: ${known ? name : `other (${cspClean(raw, 40)})`} ${cspUri(rep.blocked) || '-'} ${cspPath(rep.doc) || '-'} (${cspTotal} total)`);
       }
       res.writeHead(204, { 'Cache-Control': 'no-store' }); res.end();
     } catch (e) { console.error('  CSP report could not be read:', e.message); if (!res.headersSent) send(res, 400, { error: 'Not a CSP report.' }); }
@@ -2189,11 +2260,7 @@ const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://x');
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res);
     // CSRF: a write from another site's page is refused (a CSP report is posted by the browser itself and changes nothing, so it is exempt)
-    if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers.origin && url.pathname !== '/api/csp-report') {
-      let oh = ''; try { oh = new URL(req.headers.origin).host.toLowerCase(); } catch { /* "null" or garbage */ }
-      const host = String((TRUST_PROXY && String(req.headers['x-forwarded-host'] || '').split(',')[0].trim()) || req.headers.host || '').toLowerCase();
-      if (!oh || oh !== host) return send(res, 403, { error: 'This request came from another website and was blocked.' });
-    }
+    if (req.method !== 'GET' && req.method !== 'HEAD' && url.pathname !== '/api/csp-report' && !sameSiteWrite(req)) return send(res, 403, { error: 'This request came from another website and was blocked.' });
     const r = routes.find((rt) => rt.method === req.method && rt.re.test(url.pathname));
     if (!r) return send(res, 404, { error: 'Unknown endpoint.' });
     const params = url.pathname.match(r.re).groups || {};
@@ -2207,7 +2274,12 @@ const server = http.createServer(async (req, res) => {
     if (out !== null) send(res, 200, out);
   } catch (e) {
     if (res.headersSent) { if (!(e instanceof HttpError)) console.error(e); return res.destroy(); }
-    if (e instanceof HttpError) return send(res, e.status, { ...e.extra, error: e.message });
+    if (e instanceof HttpError) {
+      // A 413 refused before the body was read: the connection is closed after the answer. The rest of the body is drained for at most
+      // 5 s first, so the sender reads the 413 instead of a reset connection (as for /api/csp-report).
+      if (e.status === 413 && !req.complete) { res.on('finish', () => { req.resume(); setTimeout(() => req.destroy(), 5000).unref(); }); return send(res, 413, { ...e.extra, error: e.message }, { Connection: 'close' }); }
+      return send(res, e.status, { ...e.extra, error: e.message });
+    }
     console.error(e);
     send(res, 500, { error: 'Something went wrong on the server.' });
   }
@@ -2222,11 +2294,17 @@ server.on('error', (e) => {
   process.exit(1);
 });
 server.requestTimeout = 45 * 60 * 1000; // large videos over mobile data need far longer than Node's 5-minute default
-server.headersTimeout = 60 * 1000;
+// Idle keep-alive connections stay open longer than cloudflared's 90 s (17.19), so the tunnel never reuses one DentFlow has just closed.
+// headersTimeout must stay above keepAliveTimeout and below requestTimeout.
+server.keepAliveTimeout = 95000;
+server.headersTimeout = 100000;
+// HOST=127.0.0.1 (the demo, the test copies, Stage 2 behind the tunnel) cannot be reached from the network, so there is nothing to share.
+const LOOPBACK_HOST = /^(127\.\d+\.\d+\.\d+|localhost|::1|::ffff:127\.\d+\.\d+\.\d+)$/i.test(HOST);
 server.listen(PORT, HOST, () => {
   const nets = require('os').networkInterfaces();
-  const lan = Object.values(nets).flat().find((n) => n && n.family === 'IPv4' && !n.internal);
-  console.log(`  DentFlow is running.`);
+  const lan = !LOOPBACK_HOST && Object.values(nets).flat().find((n) => n && n.family === 'IPv4' && !n.internal);
+  console.log(`  DentFlow ${APP_VERSION} is running.`);
+  console.log(`  Time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`);
   console.log(`  On this computer:  http://localhost:${PORT}`);
   if (lan) console.log(`  On your network:   http://${lan.address}:${PORT}   (share this with your team)`);
   console.log(`  Data folder:       ${DATA_DIR}   (back this folder up)`);

@@ -1,12 +1,19 @@
 /* DentFlow uploads: api.upload, the XHR uploader with its progress panel, the drop zone, picking files and making previews. */
-import { S, api, $, render } from './core.js';
+import { S, api, $, render, toast } from './core.js';
 import { esc, fmtSize } from './format.js';
 
 export const dropzone = (label = 'Drop a file here or click to choose', required = false) => `<label class="dropzone"><input type="file" name="file" ${required ? 'required' : ''}><span class="txt">${label}</span></label>`;
 export const upShow = (t, pct) => { let p = $('#upload-panel'); if (!p) { p = document.createElement('div'); p.id = 'upload-panel'; p.setAttribute('role', 'status'); document.body.appendChild(p); } p.innerHTML = `<div class="up-t">${esc(t)}</div><div class="up-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${pct}%"></i></div>`; };
 export const upHide = () => { const p = $('#upload-panel'); if (p) p.remove(); };
+// The size check before sending (17.18): a file over the server's limit is refused here with a toast, instead of after a long upload.
+// limitMB: the papers/documents/submissions limit by default (Marketing media keep their own check against S.mediaLimitMB, which names
+// the file in a batch). The thrown error is marked as already shown, so the form or button does not show it a second time.
+export function checkSize(file, limitMB = S.uploadLimitMB || 200) {
+  if (file && file.size > limitMB * 1048576) { const msg = `This file is larger than ${limitMB} MB.`; toast(msg, 'err'); throw Object.assign(new Error(msg), { toasted: true }); }
+}
 // every upload goes through XHR so the person sees a progress bar (files can be 200 MB)
 api.upload = async function upload(file, params, url = '/api/upload?' + new URLSearchParams(params)) {
+  checkSize(file);
   try { return await xhrUpload(url, file, (pct) => upShow(`${file.name} · ${pct}%`, pct)); } finally { upHide(); }
 };
 export async function withFile(form, params) { const f = form.querySelector('input[type=file]'); const file = f && f.files[0]; if (!file) return null; return api.upload(file, params); }

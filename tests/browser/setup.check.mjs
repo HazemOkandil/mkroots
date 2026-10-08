@@ -429,3 +429,35 @@ test('Login activity: a pw_change_failed row reads "wrong current password (My a
     assert.ok(typed.includes('pw_change_failed') && typed.every((e) => e === 'failed' || e === 'pw_change_failed'), J(typed));
   } finally { await page.close(); }
 });
+
+test('Backup: "Run backup now" answers at once, asks /api/settings every 5 s until the result is in, and stops when the page is left (Task 31)', { timeout: 120000 }, async () => {
+  const fs = await import('node:fs'); const os = await import('node:os'); const path = await import('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-bk-'));
+  try {
+    const admin = await as(demo, 'admin');
+    assert.equal((await admin.req('PATCH', '/api/settings', { backup_dir: dir })).status, 200);
+    const page = await openApp();
+    try {
+      await goHash(page, '#/setup/backup', `!!document.querySelector('[data-act=run-backup]')`);
+      assert.equal(await text(page, '[data-act=run-backup]'), 'Run backup now');
+      const from = page.requests.length;
+      await page.click('[data-act=run-backup]');
+      await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.trim() === 'Backup started')`, 5000);
+      assert.equal(await page.eval(`document.querySelector('[data-act=run-backup]').disabled`), true, 'off while it runs');
+      await page.waitFor(`(document.getElementById('backup-last')?.textContent || '').includes('database saved')`, 15000);
+      await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.trim() === 'Backup done')`, 3000);
+      assert.equal(await page.eval(`document.querySelector('[data-act=run-backup]').disabled`), false);
+      const polls = page.requests.slice(from).filter((r) => r.method === 'GET' && /\/api\/settings$/.test(r.url));
+      assert.ok(polls.length >= 1 && polls.length <= 2, `asked ${polls.length} time(s)`);
+      assert.equal(writes(page, from, /\/api\/backup\/run$/).length, 1);
+      // a second run, then the page is left at once: no more asking
+      await page.click('[data-act=run-backup]');
+      await page.waitFor(`document.querySelectorAll('#toast-root .toast').length > 0 && [...document.querySelectorAll('#toast-root .toast')].filter((t) => t.textContent.trim() === 'Backup started').length >= 1`, 5000);
+      await goHash(page, '#/setup/tasks', `!!document.querySelector('.tabs .tab.active[href="#/setup/tasks"]')`);
+      const left = page.requests.length;
+      await sleep(6500);
+      assert.equal(page.requests.slice(left).filter((r) => /\/api\/settings$/.test(r.url)).length, 0, 'leaving the page stops the polling');
+      assert.deepEqual(clean(page), []);
+    } finally { await page.close(); }
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

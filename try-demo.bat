@@ -13,6 +13,7 @@ echo Open  http://localhost:8090  and sign in as  ceo@dentflow.local  /  demo123
 echo.
 set "DATA_DIR=data-demo"
 set "PORT=8090"
+set "HOST=127.0.0.1"
 start "" cmd /c "timeout /t 3 >nul & start "" http://localhost:8090"
 node --disable-warning=ExperimentalWarning server.js --demo
 pause

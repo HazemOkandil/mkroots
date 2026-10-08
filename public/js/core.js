@@ -74,7 +74,7 @@ export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !
 // appears once (Refresh then reloads the whole page, so the new files are fetched).
 function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.staleSeen !== d.version) { S.staleSeen = d.version; S.stale = true; refreshNote(true); } }
 export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator'); render(); } } catch { /* offline, or signed out */ } }
-export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.mediaLimitMB = d.media_limit_mb || 1024; }
+export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; }
 export async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /* ignore */ } }
 
 // ---------------------------------------------------------------- routing
@@ -239,7 +239,7 @@ export async function runAct(name, el, ev) {
   if (el.dataset.busy === '1') return;
   el.dataset.busy = '1'; el.setAttribute('aria-busy', 'true');
   try { await fn(el, ev); }
-  catch (e) { console.error('[act]', name, e); if (S.me) toast((e && e.message) || 'Something went wrong.', 'err'); }
+  catch (e) { console.error('[act]', name, e); if (S.me && !(e && e.toasted)) toast((e && e.message) || 'Something went wrong.', 'err'); } // e.toasted: already shown (e.g. api.upload's size check)
   finally { delete el.dataset.busy; el.removeAttribute('aria-busy'); }
 }
 document.addEventListener('click', (ev) => {
@@ -270,7 +270,7 @@ document.addEventListener('submit', async (ev) => {
       for (const i of f.querySelectorAll('input[required], textarea[required], select[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
       (f.querySelector('[aria-invalid="true"]') || f.querySelector('[name=password], [name=current], [name=next]'))?.focus();
     }
-    if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else toast(e.message, 'err');
+    if (e && e.toasted) { /* already shown as a toast */ } else if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else toast(e.message, 'err');
   } finally { if (btn) { btn.disabled = false; if (name === 'login') btn.textContent = label; } f.removeAttribute('aria-busy'); }
 });
 document.addEventListener('keydown', (ev) => {
@@ -297,8 +297,18 @@ document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches 
 // ---------------------------------------------------------------- boot
 // On a test copy the server says so (test: true). The page then carries a fixed TEST COPY strip and "TEST · " before the title.
 export async function loadBranding() { try { S.branding = await api.get('/api/branding'); S.test = !!S.branding.test; document.title = `${S.test ? 'TEST · ' : ''}${S.branding.name} · DentFlow`; document.body.classList.toggle('has-test-strip', S.test); } catch { /* keep defaults */ } }
+// An email link opens /?go=<encoded hash> (spec 17.19). Only an in-app screen ('#/…') is followed; anything else (javascript:, //elsewhere)
+// is ignored. Either way the address loses its ?go=, so Reload and Back show the plain screen address.
+export function takeGo() {
+  try {
+    const p = new URLSearchParams(location.search); if (!p.has('go')) return;
+    const h = p.get('go') || '';
+    history.replaceState(null, '', location.pathname + (/^#\/[^\s]*$/.test(h) ? h : location.hash));
+  } catch { /* leave the address as it is */ }
+}
 export async function boot() {
   window.DF_BOOTED = true; // every module loaded; /js/boot-guard.js stays quiet
+  takeGo();
   await loadBranding();
   try { setMe(await api.get('/api/me')); S.lastUnread = S.unread; } catch { S.me = null; }
   tagEntry(); render();
