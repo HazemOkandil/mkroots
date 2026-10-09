@@ -67,6 +67,22 @@ body.has-test-strip .topbar { top: 24px; }
 body.has-test-strip .rail-back, body.has-test-strip .drawer-back, body.has-test-strip .modal-back { top: 24px; }
 body.has-test-strip .drawer { top: 24px; }
 
+/* ---------- under the sign-in banner (access.js sets body.has-access-banner, and .access-banner-help while its second line shows) ----------
+   Like the TEST COPY strip, the banner moves the page, the rail, the topbar, the drawer and dialogs down by its height (--ab-h; --ab-top
+   adds the strip), so it covers no page title, drawer title or close button. Its height is fixed: one row on wider screens, stacked lines on phones. */
+body.has-access-banner { --ab-h: 44px; --ab-top: var(--ab-h); padding-top: var(--ab-top) /* off-scale: the banner's height */; }
+body.has-test-strip.has-access-banner { --ab-top: calc(24px + var(--ab-h)); }
+body.has-access-banner .shell, body.has-access-banner .fin { min-height: calc(100vh - var(--ab-top)); }
+body.has-access-banner .signin-page { --si-vh: calc(100svh - var(--ab-top)); }
+body.has-access-banner .rail, body.has-access-banner .fin-side { top: var(--ab-top); height: calc(100vh - var(--ab-top)); }
+body.has-access-banner .topbar { top: var(--ab-top); }
+body.has-access-banner .rail-back, body.has-access-banner .drawer-back, body.has-access-banner .modal-back, body.has-access-banner .drawer { top: var(--ab-top); }
+body.has-access-banner .modal { max-height: calc(100vh - var(--ab-top) - 40px); }
+@media (max-width: 760px) {
+  body.has-access-banner { --ab-h: 68px; }
+  body.has-access-banner.access-banner-help { --ab-h: 88px; }
+}
+
 @media (max-width: 960px) {
   .shell { grid-template-columns: 1fr; }
   .rail { position: fixed; inset: 0 auto 0 0; width: min(300px, 86vw); transform: translateX(-100%); transition: transform var(--dur) var(--ease); z-index: 25; }
@@ -93,7 +109,7 @@ body.has-test-strip .drawer { top: 24px; }
    Menu, the page's button and the bell share the first line, the title (two lines at most) and its small line sit under it, and the label above the title is left out. */
 @media (max-width: 600px) {
   .topbar.compact { position: relative; padding-top: var(--sp-4); padding-bottom: var(--sp-4); gap: var(--sp-4) var(--sp-8); }
-  body.has-test-strip .topbar.compact { top: 0; } /* it is not sticky, so the strip's offset for sticky headers must not push it down */
+  body.has-test-strip .topbar.compact, body.has-access-banner .topbar.compact { top: 0; } /* it is not sticky, so the strip's (or the banner's) offset for sticky headers must not push it down */
   .topbar.compact .menu-btn { order: 0; }
   .topbar.compact .top-actions > .row { order: 1; flex: 1 1 0; width: auto; min-width: 0; justify-content: flex-start; }
   .topbar.compact .bell { order: 2; margin-left: auto; }

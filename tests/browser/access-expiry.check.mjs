@@ -31,16 +31,18 @@ let edge, demo, admin;
 before(async () => { edge = await launchEdge(); demo = await startDemo({ testCopy: false }); admin = await as(demo, 'admin'); });
 after(async () => { try { await edge.close(); } finally { await demo.stop(); } });
 
-async function openApp(base, { fastPoll = true } = {}) {
+async function openApp(base, { fastPoll = true, init = [] } = {}) {
   const page = await edge.newPage({ width: 1440, height: 900 });
-  for (const source of [LOADS, ...(fastPoll ? [FAST_POLL] : [])]) await page.send('Page.addScriptToEvaluateOnNewDocument', { source });
+  for (const source of [LOADS, ...(fastPoll ? [FAST_POLL] : []), ...init]) await page.send('Page.addScriptToEvaluateOnNewDocument', { source });
   await page.goto(base + '/');
   await signIn(page, demo, 'dlead');
   return page;
 }
 const loads = (page) => page.eval(`Number(sessionStorage.getItem('__loads'))`);
 const banner = (page) => page.eval(`(() => { const b = document.querySelector('#access-banner'); if (!b) return null; const btn = b.querySelector('[data-act=access-signin]');
-  return { text: b.textContent.replace(/\\s+/g, ' ').trim(), role: b.getAttribute('role'), button: btn ? btn.textContent.trim() : null, gold: btn ? getComputedStyle(btn).backgroundColor === 'rgb(201, 164, 108)' : null, inlineStyle: !!b.querySelector('[style]') || b.hasAttribute('style') }; })()`);
+  return { text: b.textContent.replace(/\\s+/g, ' ').trim(), role: b.getAttribute('role'), button: btn ? btn.textContent.trim() : null, gold: btn ? getComputedStyle(btn).backgroundColor === 'rgb(201, 164, 108)' : null, inlineStyle: !!b.querySelector('[style]') || b.hasAttribute('style'),
+    help: !b.querySelector('.ab-help').hidden, bodyClass: document.body.classList.contains('has-access-banner') }; })()`);
+const HELP = 'What you typed is still here.';
 const notifRequests = (page, since) => page.requests.filter((r) => r.t >= since && /\/api\/notifications(\?|$)/.test(r.url)).length;
 async function openNewRequest(page, title) {
   await page.eval(`location.hash = '#/dept/${DESIGN}/requests'`);
@@ -103,6 +105,7 @@ test('cloud expiry while idle: the next poll reloads the page once; a second exp
     assert.ok(b.text.includes(CLOUD), b.text);
     assert.equal(b.button, BUTTON);
     assert.equal(b.inlineStyle, false, 'no inline style (CSP)');
+    assert.equal(b.help, false, `nothing was typed here, so no "${HELP}"`);
     await sleep(4 * POLL_MS);
     assert.equal(await loads(page), 2, 'no second reload');
     assert.equal(Number(await page.eval(`sessionStorage.getItem('df_expiry_reload_at')`)), at, 'the guard keeps the first time');
@@ -124,6 +127,10 @@ test('cloud expiry while typing: the banner shows, the dialog keeps its text, po
     assert.equal(b.role, 'alert');
     assert.equal(b.button, BUTTON);
     assert.equal(b.gold, false, 'the banner button is not gold (the dialog owns the one gold button)');
+    assert.equal(b.help, true, `a dialog is open: "${HELP}" shows`);
+    assert.ok(b.text.includes(HELP), b.text);
+    assert.equal(b.bodyClass, true, 'body.has-access-banner moves the page and dialogs below the banner');
+    assert.equal(await page.eval(`(() => { const b = document.querySelector('#access-banner').getBoundingClientRect(), m = document.querySelector('#modal-root .modal').getBoundingClientRect(), t = document.querySelector('.topbar').getBoundingClientRect(); return m.top >= b.bottom && t.top >= b.bottom - 1; })()`), true, 'the banner covers neither the dialog nor the page header');
     assert.equal(await page.eval('window.__marker'), 1, 'no reload while a dialog is open');
     assert.deepEqual(await typed(page), { title, details: 'Typed before the sign-in ran out' }, 'what was typed is still there');
     assert.equal(await page.eval(`!!document.querySelector('.signin-page')`), false);
@@ -148,7 +155,7 @@ test('cloud expiry while typing: the banner shows, the dialog keeps its text, po
     assert.equal(await page.eval(`!!document.querySelector('#modal-root form[data-form=add-request]')`), true, 'the click did not close the dialog');
     // signed in again in the other tab: coming back to this one finds out, the banner goes and polling resumes
     proxy.restore();
-    assert.equal(await page.eval(`import('/js/access.js').then((m) => m.isCloudExpiry(null, new TypeError('Failed to fetch')))`), false, 'a real network failure is not an expiry');
+    assert.equal(await page.eval(`import('/js/access.js').then((m) => m.isCloudExpiry(null, new TypeError('Failed to fetch')))`), false, 'with the cloud sign-in back, a failed connection is not an expiry (the probe answers as DentFlow)');
     const t1 = Date.now();
     await page.eval(`window.dispatchEvent(new Event('focus')); true`);
     await page.waitFor(`!document.querySelector('#access-banner')`, 5000);
@@ -183,6 +190,20 @@ test('session ended during a form (Review Focus 3): "You were signed out." banne
     assert.equal(await page.eval('window.__marker'), 1, 'no reload');
     assert.equal(await page.eval(`[...document.querySelectorAll('#toast-root .toast.err')].length`), 0, 'the banner says it; no second error toast');
     assert.equal(await saved(title), 0, 'nothing was saved while signed out');
+    // keyboard: the dialog is not aria-modal while the banner shows, Tab reaches "Sign in again", and Escape keeps the dialog and its text
+    assert.equal(await page.eval(`document.querySelector('#modal-root .modal').getAttribute('aria-modal')`), 'false', 'the banner is not hidden from assistive tech');
+    let reached = false;
+    for (let i = 0; i < 30 && !reached; i++) { await page.press('Tab'); reached = await page.eval(`document.activeElement === document.querySelector('#access-banner [data-act=access-signin]')`); }
+    assert.equal(reached, true, 'Tab reaches the banner button');
+    await page.press('shift+Tab');
+    assert.equal(await page.eval(`document.querySelector('#modal-root .modal').contains(document.activeElement)`), true, 'Shift+Tab from the banner goes back into the dialog');
+    await page.press('Tab');
+    assert.equal(await page.eval(`document.activeElement.dataset.act`), 'access-signin');
+    await page.press('Escape');
+    await sleep(200);
+    assert.deepEqual(await typed(page), { title, details: 'Typed before the sign-in ran out' }, 'Escape keeps the dialog and its text while the banner shows');
+    await page.eval(`document.querySelector('#modal-root .modal-back').dispatchEvent(new MouseEvent('click', { bubbles: true })); true`);
+    assert.deepEqual(await typed(page), { title, details: 'Typed before the sign-in ran out' }, 'a click beside the dialog keeps it too');
     // the button opens a new tab to sign in again; once signed in there (same browser, so the same cookie), coming back here finds out
     await page.eval(`window.__opened = []; window.open = (...a) => { window.__opened.push(a); return null; }; true`);
     await page.click('#access-banner [data-act=access-signin]');
@@ -191,12 +212,47 @@ test('session ended during a form (Review Focus 3): "You were signed out." banne
     assert.equal(await page.eval(`fetch('/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: ${JSON.stringify(DEMO.dlead)}, password: ${JSON.stringify(DEMO_PW)} }) }).then((r) => r.status)`), 200);
     await page.eval(`document.dispatchEvent(new Event('visibilitychange')); true`);
     await page.waitFor(`!document.querySelector('#access-banner')`, 5000);
+    assert.equal(await page.eval(`document.querySelector('#modal-root .modal').getAttribute('aria-modal') + ' ' + document.body.classList.contains('has-access-banner')`), 'true false', 'the dialog is modal again and the page offset is gone');
     await page.click('#modal-root [type=submit]');
     await page.waitFor(`!document.querySelector('#modal-root form') && [...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.includes('Request sent'))`, 8000);
     assert.equal(await saved(title), 1, 'sent once, after signing in again');
     assert.equal(await page.eval('window.__marker'), 1, 'never reloaded');
     assert.deepEqual(realErrors(page), []);
   } finally { await page.close(); }
+});
+
+test('a real network loss (the laptop Wi-Fi drops) is not an expiry: no reload, no banner, no sign-in page', async () => {
+  const page = await openApp(demo.base);
+  try {
+    await page.eval(`document.activeElement && document.activeElement.blur(); window.__marker = 1; true`);
+    await page.block(['*/api/*']); // every /api request fails as a network error, the probe too
+    const t0 = Date.now();
+    await sleep(5 * POLL_MS + 500);
+    assert.ok(page.requests.filter((r) => r.t >= t0 && /\/api\//.test(r.url)).length >= 3, 'the app kept trying (polls and probes)');
+    assert.equal(await page.eval(`import('/js/access.js').then((m) => m.isCloudExpiry(null, new TypeError('Failed to fetch')))`), false, 'the probe gets no answer: offline, not expired');
+    assert.equal(await page.eval('window.__marker'), 1, 'no reload');
+    assert.equal(await loads(page), 1);
+    assert.equal(await page.eval(`!!document.querySelector('#access-banner')`), false, 'no banner');
+    assert.equal(await page.eval(`!!document.querySelector('.signin-page')`), false, 'no sign-in page');
+    assert.equal(await page.eval(`sessionStorage.getItem('df_expiry_reload_at')`), null);
+    await page.block([]);
+  } finally { await page.close(); }
+});
+
+test('sessionStorage that throws (private mode, storage off): a cloud expiry at rest shows the banner and never reloads', async () => {
+  const NO_STORAGE = `(() => { Object.defineProperty(window, 'sessionStorage', { configurable: true, get() { throw new DOMException('The operation is insecure.', 'SecurityError'); } }); })()`;
+  const proxy = await startExpiryProxy(demo.base);
+  const page = await openApp(proxy.base, { init: [NO_STORAGE] });
+  try {
+    assert.equal(await page.eval(`(() => { try { sessionStorage.length; return 'readable'; } catch (e) { return e.name; } })()`), 'SecurityError');
+    await page.eval(`document.activeElement && document.activeElement.blur(); window.__marker = 1; true`);
+    proxy.expire();
+    await page.waitFor(`!!document.querySelector('#access-banner')`, 3 * POLL_MS + 5000);
+    assert.ok((await banner(page)).text.includes(CLOUD));
+    await sleep(4 * POLL_MS);
+    assert.equal(await page.eval('window.__marker'), 1, 'no reload (and so no reload loop)');
+    assert.deepEqual(realErrors(page).filter((e) => !/login\.example/.test(e)), []);
+  } finally { await page.close(); await proxy.close(); }
 });
 
 test('session ended with no dialog open: the sign-in page comes back as in 1.1, with no banner', async () => {

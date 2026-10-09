@@ -1,5 +1,5 @@
 /* DentFlow requests and problems: their rows, and accept, done, decline, report, escalate, resolve and reopen. */
-import { S, ACT, FORM, api, $, $$, modal, toast, reload, after, isOversight } from './core.js';
+import { S, ACT, FORM, api, $, $$, modal, toast, errToast, reload, after, isOversight } from './core.js';
 import { esc, ago, fmtDate, fmtTime, urgencyMeter, URGENCY, STATUS, ROLE, projectLink, icon } from './format.js';
 import { dropzone } from './upload.js';
 
@@ -46,7 +46,7 @@ Object.assign(ACT, {
     <label class="field"><span>What do you need?</span><input class="input" name="title" placeholder="e.g. Updated chair layout for floor 2" required></label>
     <label class="field"><span>Details</span><textarea class="textarea" name="details"></textarea></label><div class="field"><span>Urgency</span>${urgencyPicker(2)}</div>
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Send request</button></div></form>`, true); loadTagUsers(); },
-  'req-status': async (el) => { try { await api.patch(`/api/requests/${el.dataset.id}`, { status: el.dataset.status }); toast('Request ' + el.dataset.status); reload(); } catch (e) { toast(e.message, 'err'); } },
+  'req-status': async (el) => { try { await api.patch(`/api/requests/${el.dataset.id}`, { status: el.dataset.status }); toast('Request ' + el.dataset.status); reload(); } catch (e) { errToast(e); } },
   'req-done': (el) => modal(`<h2>Mark this request done</h2><p class="lead">The asking department is told. You can add a note and a file they can open.</p><form data-form="req-done"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Done note (optional)</span><textarea class="textarea" name="response" maxlength="1000"></textarea></label><div class="field"><span>Attach a file (optional)</span>${dropzone('Drop a file here or click to choose')}</div><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Mark done</button></div></form>`),
   'req-decline': (el) => modal(`<h2>Decline this request</h2><form data-form="req-decline"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Why?</span><textarea class="textarea" name="response" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Decline</button></div></form>`),
   'new-problem': (el) => { const pid = el.dataset.project, did = el.dataset.dept; modal(`<h2>Report a problem</h2><p class="lead">The coordinator, the CEO and your lead are notified immediately. Set how urgent it is.</p><form data-form="add-problem">${pid ? `<input type="hidden" name="project_id" value="${pid}">` : `<input type="hidden" name="department_id" value="${did}"><label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions()}</select></label>`}
@@ -54,7 +54,7 @@ Object.assign(ACT, {
     <div class="field"><span>Urgency</span>${urgencyPicker(3)}</div><label class="field"><span>Escalate to another department (optional)</span><select class="select" name="escalated_to_department_id"><option value="">No</option>${S.allDepts.filter((x) => String(x.id) !== String(did)).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Report</button></div></form>`); },
   'esc-resolve': (el) => modal(`<h2>Resolve this problem</h2><form data-form="esc-resolve"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>How was it resolved?</span><textarea class="textarea" name="resolution" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Mark resolved</button></div></form>`),
-  'esc-reopen': async (el) => { try { await api.patch(`/api/escalations/${el.dataset.id}`, { status: 'open' }); toast('Problem reopened'); reload(); } catch (e) { toast(e.message, 'err'); } },
+  'esc-reopen': async (el) => { try { await api.patch(`/api/escalations/${el.dataset.id}`, { status: 'open' }); toast('Problem reopened'); reload(); } catch (e) { errToast(e); } },
 });
 Object.assign(FORM, {
   'add-request': async (f, d) => { await api.post('/api/requests', d); after('Request sent'); },

@@ -1,5 +1,5 @@
 /* DentFlow notifications: the bell, the panel (Unread / All, mark one, mark all), and the 15-second polling. */
-import { S, ACT, api, $, toast, reload, refreshNote, busyEditing, syncMe, go } from './core.js';
+import { S, ACT, api, $, toast, errToast, reload, refreshNote, busyEditing, syncMe, go } from './core.js';
 import { esc, safeHref, ago } from './format.js';
 
 const OTHER_DEPT = 'This project belongs to another department';
@@ -61,7 +61,7 @@ async function openOne(el, ev) {
 async function readAll() {
   if (busy) return; busy = true;
   try { await api.post('/api/notifications/read', { all: true }); S.unread = 0; S.lastUnread = 0; setBell(0); await loadPanel({ refocus: true }); }
-  catch (e) { toast(e.message, 'err'); }
+  catch (e) { errToast(e); }
   finally { busy = false; }
 }
 // Polls only while someone is signed in with their own password and the page is visible (U14), and never while the sign-in banner

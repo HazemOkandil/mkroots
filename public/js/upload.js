@@ -1,5 +1,5 @@
 /* DentFlow uploads: api.upload, the XHR uploader with its progress panel, the drop zone, picking files and making previews. */
-import { S, api, $, toast, expiredError, sessionEnded } from './core.js';
+import { S, api, $, toast, expiredError, sessionEnded, otherUserBlock } from './core.js';
 import { probe, isCloudExpiry } from './access.js';
 import { esc, fmtSize } from './format.js';
 
@@ -34,6 +34,7 @@ export async function makeThumb(file) {
 // session. Throws the already-shown error then; with no answer at all (offline) the upload goes ahead and fails the usual way.
 // The one place for this: Task 33's chunked upload calls it before each chunk.
 export async function gateUpload() {
+  const blocked = otherUserBlock(); if (blocked) throw blocked; // another person signed in in another tab: this page sends nothing
   const p = await probe();
   if (p.state === 'cloud') throw expiredError('cloud');
   if (p.state === 'signed-out') throw sessionEnded();

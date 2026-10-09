@@ -1,5 +1,5 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
-import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
+import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
 import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow } from './requests.js';
@@ -35,7 +35,7 @@ export async function openProject(id, tab, silent) {
       if (canMktUI()) { history.replaceState(null, '', `#/mkt/${id}`); return render(); }
       if (tab === 'shots' && modsOf(S.me.department_id).includes('shots')) { toast('That project belongs to another department — your photo requests are here.'); history.replaceState(null, '', `#/dept/${S.me.department_id}/shots`); return render(); }
     }
-    toast(e.message, 'err'); go(basePath()); return;
+    errToast(e); go(basePath()); return;
   }
   const wasOpen = !!$('#drawer-root').firstChild; if (!wasOpen) S.drawerOpener = document.activeElement;
   // no tab in the address: the coordinator and CEO open on Overview; a department with the Levels tool (Site, Installation, or one added later) on Levels (spec 7.2)
@@ -50,7 +50,7 @@ export async function openProject(id, tab, silent) {
   const phaseIdx = PHASES.findIndex((x) => x[0] === p.phase);
   const root = $('#drawer-root'); const prevScroll = silent && root.querySelector('.drawer-body') ? root.querySelector('.drawer-body').scrollTop : 0;
   const opening = wasOpen ? '' : ' is-opening'; // the drawer slides in once, when it opens; a tab change or a refresh redraws it in place
-  root.innerHTML = `<div class="drawer-back${opening}" data-act="drawer-close"></div><aside class="drawer${opening}" role="dialog" aria-modal="true" aria-labelledby="drawer-title" tabindex="-1">
+  root.innerHTML = `<div class="drawer-back${opening}" data-act="drawer-close"></div><aside class="drawer${opening}" role="dialog" aria-modal="${S.expired ? 'false' : 'true'}" aria-labelledby="drawer-title" tabindex="-1">
     <button class="btn quiet close" data-act="drawer-close" aria-label="Close">${icon('x')}</button>
     <div class="drawer-head"><div class="row"><i class="dot" style="background:${esc(p.department_color)}"></i><span class="muted small" dir="auto">${esc(p.department_name)}</span></div>
       <h1 id="drawer-title" dir="auto">${esc(p.name)}</h1><div class="doctor" dir="auto">${esc(p.doctor)}</div>
@@ -177,7 +177,7 @@ Object.assign(ACT, {
       const open = S.proj.templates.filter((t) => (latest(t) || {}).status !== 'verified').map((t) => esc(t.name));
       return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away${S.proj.project.job_type === 'lab' ? '.' : ' and a walkthrough video is requested for this project.'}`, 'Mark delivered', save);
     }
-    try { await save(); } catch (e) { toast(e.message, 'err'); } },
+    try { await save(); } catch (e) { errToast(e); } },
   sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign">${sigPad()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
   unsign: () => confirmModal('Remove your signature?', 'You will no longer be listed as working on this project.', 'Remove', async () => { await api.del(`/api/projects/${S.proj.project.id}/sign`); toast('Signature removed'); reload(); }),
   'submit-task': (el) => { const name = el.dataset.name, tid = el.dataset.template;

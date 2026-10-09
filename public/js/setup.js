@@ -1,5 +1,5 @@
 /* DentFlow Setup (people, checklist items, departments and tools, email, backup, access, branding) and My account. */
-import { S, VIEWS, ACT, FORM, api, modal, confirmModal, confirmLeave, discardEdits, formDirty, toast, reload, renderView, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
+import { S, VIEWS, ACT, FORM, api, modal, confirmModal, confirmLeave, discardEdits, formDirty, toast, errToast, reload, renderView, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
 import { esc, ago, ROLE, icon } from './format.js';
 import { deptOptions } from './dept.js';
 import { dropzone } from './upload.js';
@@ -13,6 +13,8 @@ const onBackupPage = () => /^#\/setup\/backup(\?|$)/.test(location.hash);
 function stopBackupPoll() { if (backupPoll) { clearTimeout(backupPoll); backupPoll = null; } }
 async function pollBackup(before) {
   backupPoll = null; if (!onBackupPage()) return;
+  // signed out, or the sign-in banner shows (access.js): nothing is asked, the next turn looks again (polling pauses, spec 17.19)
+  if (S.expired || !S.me) { backupPoll = setTimeout(() => pollBackup(before), BACKUP_POLL_MS); return; }
   let last = null; try { last = (await api.get('/api/settings')).backup_last || ''; } catch { /* offline for a moment: ask again */ }
   if (!onBackupPage() || backupPoll) return;
   if (last === null || last === before) { backupPoll = setTimeout(() => pollBackup(before), BACKUP_POLL_MS); return; }
@@ -157,11 +159,11 @@ Object.assign(ACT, {
     if (unsavedDepts()) confirmLeave(() => { discardEdits(); setTimeout(ask, 0); }, 'Discard changes'); else ask(); }, // the Remove question opens after this one has closed
   'restore-department': async (el) => { const restore = async () => { await api.patch(`/api/departments/${el.dataset.id}`, { active: 1 }); await refreshMe(); toast('Department restored'); };
     if (unsavedDepts()) { confirmLeave(async () => { discardEdits(); await restore(); }, 'Discard changes and restore'); return; }
-    try { await restore(); reload(); } catch (e) { toast(e.message, 'err'); } },
-  'test-email': async (el) => { el.disabled = true; try { const r = await api.post('/api/settings/test-email', {}); toast('Test email sent to ' + r.to); } catch (e) { toast(e.message, 'err'); } finally { el.disabled = false; } }, // no reload: it would wipe SMTP fields typed but not saved yet
+    try { await restore(); reload(); } catch (e) { errToast(e); } },
+  'test-email': async (el) => { el.disabled = true; try { const r = await api.post('/api/settings/test-email', {}); toast('Test email sent to ' + r.to); } catch (e) { errToast(e); } finally { el.disabled = false; } }, // no reload: it would wipe SMTP fields typed but not saved yet
   'run-backup': async (el) => {
     const before = el.dataset.last || ''; el.disabled = true;
-    try { await api.post('/api/backup/run'); } catch (e) { toast(e.message, 'err'); el.disabled = false; return; }
+    try { await api.post('/api/backup/run'); } catch (e) { errToast(e); el.disabled = false; return; }
     toast('Backup started');
     stopBackupPoll(); backupPoll = setTimeout(() => pollBackup(before), BACKUP_POLL_MS);
   },

@@ -21,7 +21,7 @@ export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="emp
 
 // ---------------------------------------------------------------- state
 // Shared mutable state lives here and only here (modules never reassign an imported binding).
-export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0, expired: null }; // expired: 'cloud' | 'session' while the sign-in banner shows (polling pauses)
+export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0, expired: null, otherUser: false }; // expired: 'cloud' | 'session' while the sign-in banner shows (polling pauses); otherUser: see otherUserBlock
 export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
@@ -67,8 +67,12 @@ export function sessionEnded() {
   if (S.me && HOOKS.handleExpiry && (busyEditing() || $('#modal-root').firstChild)) return expiredError('session');
   HOOKS.clearExpiry?.(); S.me = null; render(); return new Error('Please sign in.');
 }
+// Another person signed in in another tab while the banner showed (access.js): until this page reloads, nothing is sent, so this screen
+// never saves under their sign-in. Returns the error to throw, or null.
+export const otherUserBlock = () => (S.otherUser ? Object.assign(new Error(EXPIRED_TEXT.session), { toasted: true, expired: 'session' }) : null);
 export const api = {
   async req(method, url, body) {
+    const blocked = otherUserBlock(); if (blocked) throw blocked;
     // redirect:'manual': a redirect (Access sending the request to its sign-in page) comes back as an opaqueredirect instead of being followed
     const opt = { method, headers: { 'X-Requested-With': 'XMLHttpRequest' }, redirect: 'manual' };
     if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
@@ -200,7 +204,7 @@ const FOCUSABLE = 'a[href],button:not([disabled]),input:not([type=hidden]):not([
 const focusBack = (el) => { if (el && el.isConnected && el.focus) try { el.focus(); } catch { /* gone */ } };
 export function modal(html, wide) {
   const root = $('#modal-root'); if (!root.firstChild) S.modalOpener = document.activeElement;
-  root.innerHTML = `<div class="modal-back" data-act="modal-back"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" tabindex="-1">${html}</div></div>`;
+  root.innerHTML = `<div class="modal-back" data-act="modal-back"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="${S.expired ? 'false' : 'true'}" tabindex="-1">${html}</div></div>`; // not modal to assistive tech while the sign-in banner shows (access.js), so the banner stays reachable
   const m = $('.modal', root), h = $('h2', m); if (h) { h.id = 'modal-title'; m.setAttribute('aria-labelledby', 'modal-title'); }
   UI.initSigPads?.(root); setTimeout(() => ($('input:not([type=hidden]),textarea,select', m) || $(FOCUSABLE, m) || m).focus(), 30);
 }
@@ -220,15 +224,26 @@ export function toast(msg, kind = 'ok') {
   for (let n = shown.length; n > TOAST_MAX && oks.length; n--) oks.shift().remove();
   return el;
 }
-// keep Tab inside the open dialog (modal first, then the project drawer)
-function trapTab(ev) { const box = $('#modal-root .modal') || $('#drawer-root .drawer'); if (!box) return; const f = $$(FOCUSABLE, box).filter((x) => x.offsetParent !== null); if (!f.length) { ev.preventDefault(); box.focus(); return; }
+// The error toast for a caught error. An error already shown (e.toasted: the sign-in banner, api.upload's size check) is not shown twice.
+export function errToast(e) { if (e && e.toasted) return; toast((e && e.message) || 'Something went wrong.', 'err'); }
+// keep Tab inside the open dialog (modal first, then the project drawer). While the sign-in banner shows (access.js), its button joins
+// the cycle (the banner first, then the dialog), so a keyboard user reaches "Sign in again" without closing the dialog.
+function trapTab(ev) { const box = $('#modal-root .modal') || $('#drawer-root .drawer'); if (!box) return;
+  const ban = $('#access-banner');
+  if (ban) {
+    const f = [...$$(FOCUSABLE, ban), ...$$(FOCUSABLE, box)].filter((x) => x.offsetParent !== null), a = document.activeElement; if (!f.length) return;
+    const i = f.indexOf(a); ev.preventDefault();
+    (i < 0 ? (ev.shiftKey ? f[f.length - 1] : f[0]) : f[(i + (ev.shiftKey ? -1 : 1) + f.length) % f.length]).focus();
+    return;
+  }
+  const f = $$(FOCUSABLE, box).filter((x) => x.offsetParent !== null); if (!f.length) { ev.preventDefault(); box.focus(); return; }
   const first = f[0], last = f[f.length - 1], a = document.activeElement;
   if (!box.contains(a)) { ev.preventDefault(); first.focus(); } else if (ev.shiftKey && (a === first || a === box)) { ev.preventDefault(); last.focus(); } else if (!ev.shiftKey && a === last) { ev.preventDefault(); first.focus(); } }
 // title and lead are HTML: callers esc() anything a person typed. opts: { cancel: label, wrap: (html) => html } (accounting passes its rtl wrapper)
 export function confirmModal(title, lead, okLabel, onOk, danger, opts = {}) {
   const body = `<h2>${title}</h2><p class="lead">${lead}</p><div class="form-actions"><button class="btn" data-act="modal-close">${opts.cancel || 'Cancel'}</button><button class="btn ${danger ? 'danger' : 'primary'}" id="confirm-ok">${okLabel}</button></div>`;
   modal(opts.wrap ? opts.wrap(body) : body);
-  $('#confirm-ok').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await onOk(); closeModal(); reload(); } catch (e) { toast(e.message, 'err'); const b = $('#confirm-ok'); if (b) b.disabled = false; } }; // reload after closing: reload() is a no-op while a modal is open
+  $('#confirm-ok').onclick = async (ev) => { ev.currentTarget.disabled = true; try { await onOk(); closeModal(); reload(); } catch (e) { errToast(e); const b = $('#confirm-ok'); if (b) b.disabled = false; } }; // reload after closing: reload() is a no-op while a modal is open
 }
 // after a form: close the dialog, say what happened, then refresh (or run `extra` instead)
 export const after = (msg, extra) => { closeModal(); if (msg) toast(msg); return extra ? extra() : reload(); };
@@ -240,8 +255,8 @@ Object.assign(ACT, {
   'apply-refresh': () => { const go = () => { discardEdits(); if (S.stale) { location.reload(); return; } refreshNote(false); reload(); }; if (leaveGuarded()) confirmLeave(go); else go(); },
   'dismiss-refresh': () => { S.stale = false; refreshNote(false); },
   'modal-close': () => closeModal(),
-  'modal-back': (el, ev) => { if (ev.target === el) closeModal(); },
-  'drawer-close': () => go(basePath()),
+  'modal-back': (el, ev) => { if (ev.target === el && !S.expired) closeModal(); }, // a stray click beside the dialog never drops it while the sign-in banner shows
+  'drawer-close': (el) => { if (S.expired && el.classList.contains('drawer-back')) return; go(basePath()); }, // the backdrop is inert while the sign-in banner shows
   'toast-close': (el) => { const t = el.closest('.toast'); if (!t) return; const back = t._back; t.remove();
     const main = $('#app .content') || $('#app'); if (back && back.isConnected && back !== document.body) focusBack(back); else if (main) { if (!main.hasAttribute('tabindex')) main.setAttribute('tabindex', '-1'); main.focus(); } },
 });
@@ -255,7 +270,7 @@ export async function runAct(name, el, ev) {
   if (el.dataset.busy === '1') return;
   el.dataset.busy = '1'; el.setAttribute('aria-busy', 'true');
   try { await fn(el, ev); }
-  catch (e) { console.error('[act]', name, e); if (S.me && !(e && e.toasted)) toast((e && e.message) || 'Something went wrong.', 'err'); } // e.toasted: already shown (e.g. api.upload's size check)
+  catch (e) { console.error('[act]', name, e); if (S.me) errToast(e); } // e.toasted: already shown (e.g. api.upload's size check, the sign-in banner)
   finally { delete el.dataset.busy; el.removeAttribute('aria-busy'); }
 }
 document.addEventListener('click', (ev) => {
@@ -286,13 +301,15 @@ document.addEventListener('submit', async (ev) => {
       for (const i of f.querySelectorAll('input[required], textarea[required], select[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
       (f.querySelector('[aria-invalid="true"]') || f.querySelector('[name=password], [name=current], [name=next]'))?.focus();
     }
-    if (e && e.toasted) { /* already shown as a toast */ } else if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else toast(e.message, 'err');
+    if (e && e.toasted) { /* already shown as a toast */ } else if (err) { err.textContent = e.message; err.classList.remove('shake'); void err.offsetWidth; err.classList.add('shake'); err.scrollIntoView({ block: 'center', behavior: 'smooth' }); } else errToast(e);
   } finally { if (btn) { btn.disabled = false; if (name === 'login') btn.textContent = label; } f.removeAttribute('aria-busy'); }
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Tab') return trapTab(ev);
   // clickable cards and rows (role=link) open with Enter or Space, like a link
   if ((ev.key === 'Enter' || ev.key === ' ') && ev.target.matches && ev.target.matches('[data-act][role=link]')) { ev.preventDefault(); runAct(ev.target.dataset.act, ev.target, ev); return; }
+  // While the sign-in banner shows, Escape never closes a dialog or the drawer: what was typed in it is the work the banner protects.
+  if (ev.key === 'Escape' && S.expired && ($('#modal-root').firstChild || $('#drawer-root').firstChild)) return;
   if (ev.key === 'Escape') { if ($('#modal-root').firstChild) closeModal(); else if ($('#notif-panel') && !$('#notif-panel').classList.contains('hide')) { ACT['notif-close'](); $('.bell')?.focus(); } else if (S.railOpen) { ACT['rail-close'](); $('.menu-btn')?.focus(); } else if ($('#drawer-root').firstChild) go(basePath()); }
 });
 // edits not yet saved: auto-refresh waits (see startPolling) instead of wiping them

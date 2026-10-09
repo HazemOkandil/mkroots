@@ -243,17 +243,15 @@ body:has(#upload-panel) #toast-root { bottom: 96px; } /* above the upload progre
 
 /* ---------- sign-in banner (access.js): sticky at the top, above an open dialog, so what was typed stays in view ----------
    The button is a plain one: the dialog underneath may own the screen's one gold button. */
-#access-banner { position: fixed; top: 0; left: 0; right: 0; z-index: 50; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: var(--sp-8) var(--sp-16); padding: var(--sp-8) var(--sp-16); background: var(--raised); color: var(--text); border-bottom: 1px solid var(--st-problem-fg); font-size: var(--fs-14); animation: fade var(--dur-fast) both; }
-#access-banner .ab-text { min-width: 0; overflow-wrap: anywhere; }
+/* Its height is --ab-h (shell.css), and the page, the drawer and dialogs move down by it. */
+#access-banner { position: fixed; top: 0; left: 0; right: 0; z-index: 50; box-sizing: border-box; height: var(--ab-h, auto); display: flex; align-items: center; justify-content: center; gap: var(--sp-16); padding: 0 var(--sp-16); overflow: hidden; white-space: nowrap; background: var(--raised); color: var(--text); border-bottom: 1px solid var(--st-problem-fg); font-size: var(--fs-14); animation: fade var(--dur-fast) both; }
+#access-banner .ab-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #access-banner .ab-msg { font-weight: var(--fw-strong); }
 #access-banner .ab-help { color: var(--muted); font-size: var(--fs-13); }
 body.has-test-strip #access-banner { top: 24px; }
-/* an open dialog moves down below the banner (one line on a computer, up to three on a phone) and stays inside the window */
-body:has(#access-banner) .modal-back { padding-top: 64px /* off-scale: below the one-line banner */; }
-body:has(#access-banner) .modal { max-height: calc(100vh - 104px /* off-scale: the banner, the TEST COPY strip and the dialog's margins */); }
-@media (max-width: 600px) {
-  body:has(#access-banner) .modal-back { padding-top: 112px /* off-scale: below the banner's lines on a phone */; }
-  body:has(#access-banner) .modal { max-height: calc(100vh - 152px /* off-scale: the banner, the TEST COPY strip and the dialog's margins */); }
+@media (max-width: 760px) {
+  #access-banner { flex-direction: column; gap: var(--sp-4); }
+  #access-banner .ab-text { display: flex; flex-direction: column; align-items: center; }
 }
 
 /* ---------- TEST COPY strip (shown only when the server runs with DENTFLOW_TEST=1) ---------- */

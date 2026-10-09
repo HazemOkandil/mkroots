@@ -10,10 +10,10 @@
    or the tab becoming visible) asks /api/me again: once the person is signed in again the banner goes and polling resumes, and the
    dialog is still there to send.
    Wired into core.js through HOOKS (core.js never imports this module); upload.js and marketing.js import it directly. */
-import { S, ACT, HOOKS, $, busyEditing, render, setMe, EXPIRED_TEXT, expiredError, sessionEnded } from './core.js';
+import { S, ACT, HOOKS, $, busyEditing, render, setMe, EXPIRED_TEXT, expiredError, sessionEnded, otherUserBlock } from './core.js';
 
 const RELOAD_KEY = 'df_expiry_reload_at', RELOAD_GAP_MS = 60000;
-const HELP = 'After signing in there, come back to this tab — what you typed is still here.';
+const HELP = 'What you typed is still here.';
 
 const ours = (res) => res.headers.get('X-DentFlow') === '1';
 // Access answered, not DentFlow: a redirect (fetch with redirect:'manual' sees an opaqueredirect), or a 401/403 DentFlow did not mark.
@@ -53,18 +53,38 @@ export function handleExpiry(kind) {
   showBanner(kind);
 }
 
+// While the banner shows:
+//  - body.has-access-banner moves the page, the rail, the topbar, the drawer and dialogs below it (shell.css), so it covers no title;
+//  - an open dialog or drawer is not aria-modal, so assistive tech can reach the banner (core.js keeps Tab cycling through the banner's
+//    button and the dialog, and Escape or a click beside the dialog does not close it);
+//  - the line "What you typed is still here." shows only when something typed is there: a dialog is open or a form holds unsaved changes
+//    (body.access-banner-help gives the banner its taller phone layout).
+const setModal = (on) => { for (const d of document.querySelectorAll('#modal-root [role=dialog], #drawer-root [role=dialog]')) d.setAttribute('aria-modal', String(on)); };
+function syncHelp() {
+  const b = $('#access-banner'); if (!b) return;
+  const show = !!($('#modal-root').firstChild || S.dirty);
+  b.querySelector('.ab-help').hidden = !show; document.body.classList.toggle('access-banner-help', show);
+}
 function showBanner(kind) {
-  S.expired = kind; // notifications.js polls nothing while this is set
+  S.expired = kind; // notifications.js and the Setup backup poll ask nothing while this is set
   let b = $('#access-banner');
   if (!b) {
     b = document.createElement('div'); b.id = 'access-banner'; b.setAttribute('role', 'alert');
     b.innerHTML = '<div class="ab-text"><span class="ab-msg"></span> <span class="ab-help"></span></div><button type="button" class="btn sm" data-act="access-signin">Sign in again (opens a new tab)</button>';
     b.querySelector('.ab-help').textContent = HELP;
-    document.body.appendChild(b);
+    document.body.appendChild(b); document.body.classList.add('has-access-banner'); setModal(false);
   }
   if (b.dataset.kind !== kind) { b.dataset.kind = kind; b.querySelector('.ab-msg').textContent = EXPIRED_TEXT[kind]; } // unchanged text is not announced again
+  syncHelp();
 }
-function clearExpiry() { S.expired = null; $('#access-banner')?.remove(); }
+function clearExpiry() {
+  S.expired = null; S.otherUser = false;
+  const b = $('#access-banner'); if (!b) return;
+  b.remove(); document.body.classList.remove('has-access-banner', 'access-banner-help'); setModal(true);
+}
+// a dialog opened or closed, or typing started, while the banner shows: the second line follows
+new MutationObserver(syncHelp).observe($('#modal-root'), { childList: true });
+document.addEventListener('input', syncHelp);
 
 // Back in this tab: has the person signed in again (in the tab the button opened)?
 let checking = false;
@@ -79,7 +99,10 @@ async function recheck() {
       if (S.expired === 'cloud') { clearExpiry(); sessionEnded(); }
     } else if (p.state === 'ok') {
       const was = S.me;
-      if (was && p.data.user.id !== was.id) { clearExpiry(); location.reload(); return; } // someone else signed in: nothing typed here may be sent as them
+      // Someone else signed in: nothing typed here may be sent as them. The page reloads. The banner stays and every request stays
+      // blocked (S.otherUser, core.js) until it does, so a reload cancelled at the browser's "Leave site?" never leaves this person's
+      // screen saving under the other person's sign-in.
+      if (was && p.data.user.id !== was.id) { S.otherUser = true; showBanner('session'); location.reload(); return; }
       clearExpiry(); setMe(p.data); // polling resumes on its next tick; an open dialog can now be sent
       if (!was) render(); // the sign-in page was showing: the app opens
     }
@@ -93,6 +116,7 @@ Object.assign(ACT, { 'access-signin': () => { window.open('/'); } });
 
 // For a fetch that cannot go through api.req (a raw body, such as a thumbnail): no redirects followed, and Access answering is handled.
 export async function guardedFetch(url, opt = {}) {
+  const blocked = otherUserBlock(); if (blocked) throw blocked;
   const o = { ...opt, redirect: 'manual', headers: { 'X-Requested-With': 'XMLHttpRequest', ...(opt.headers || {}) } };
   let r;
   try { r = await fetch(url, o); } catch (e) { if (await isCloudExpiry(null, e)) throw expiredError('cloud'); throw e; }

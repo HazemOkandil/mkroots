@@ -1,5 +1,5 @@
 /* DentFlow marketing: the content pipeline, the marketing project page, the media library, trading devices, the podcast and photo requests. */
-import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, canMktUI } from './core.js';
+import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, errToast, reload, after, empty, isOversight, canMktUI } from './core.js';
 import { esc, ago, fmtDate, fmtSize, icon, progressBar } from './format.js';
 import { goAttrs, projSearch } from './dept.js'; // import cycle with dept.js, accepted: neither module uses the other's exports at load time
 import { pickFiles, makeThumb, xhrUpload, upShow, upHide } from './upload.js';
@@ -146,7 +146,7 @@ Object.assign(ACT, {
     const player = m.kind === 'video' ? `<video controls autoplay preload="metadata" src="${src}" class="lb"></video>` : `<img src="${src}" class="lb" alt="">`;
     modal(`<div class="lbbox">${player}</div><div class="row between wrap mt-12"><div><div dir="auto">${esc(m.title || m.original_name)}</div><div class="muted small"><bdi>${esc(m.uploaded_by_name)}</bdi> · ${ago(m.created_at)} · ${fmtSize(m.size)}</div></div><div class="row"><a class="btn sm" href="/api/mkt/media/${m.id}/download">Download</a>${canMktUI() || m.uploaded_by === S.me.id ? `<button class="btn sm quiet danger" data-act="media-del" data-id="${m.id}">Delete</button>` : ''}<button class="btn sm" data-act="modal-close">Close</button></div></div>`, true); $('#modal-root .modal').classList.add('lbmodal'); },
   'media-del': (el) => confirmModal('Delete this file?', 'It is removed for everyone. If it was the only file for a requested shot, the shot goes back to waiting.', 'Delete', async () => { await api.del(`/api/mkt/media/${el.dataset.id}`); toast('File deleted'); reload(); }, true),
-  'shot-approve': async (el) => { try { await api.post(`/api/mkt/shots/${el.dataset.id}/review`, { decision: 'approve' }); toast('Approved'); reload(); } catch (e) { toast(e.message, 'err'); } },
+  'shot-approve': async (el) => { try { await api.post(`/api/mkt/shots/${el.dataset.id}/review`, { decision: 'approve' }); toast('Approved'); reload(); } catch (e) { errToast(e); } },
   'shot-reshoot': (el) => modal(`<h2>Ask for a reshoot</h2><p class="lead">The uploader and their department are told what to fix.</p><form data-form="shot-reshoot"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>What should change?</span><textarea class="textarea" name="note" placeholder="e.g. Too dark; shoot from the doorway so the whole wall is in frame" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Send request</button></div></form>`),
   'shot-del': (el) => confirmModal('Remove this shot?', 'Anything already uploaded for it moves to the project library.', 'Remove', async () => { await api.del(`/api/mkt/shots/${el.dataset.id}`); toast('Shot removed'); reload(); }, true),
   'shot-add': async (el) => { const d = await api.get(`/api/mkt/projects/${el.dataset.project}`); modal(`<h2>Add a shot</h2><p class="lead">Ask a department to capture something specific for ${esc(d.project.name)}.</p><form data-form="shot-add"><input type="hidden" name="project" value="${d.project.id}">
@@ -169,7 +169,7 @@ Object.assign(FORM, {
 });
 document.addEventListener('change', (ev) => {
   const t = ev.target;
-  if (t.matches('[data-mkt-status]')) { (async () => { try { await api.patch(`/api/mkt/${t.dataset.mktStatus === 'dev' ? 'devices' : 'episodes'}/${t.dataset.id}`, { status: t.value }); toast('Status updated'); } catch (e) { toast(e.message, 'err'); reload(); } })(); }
+  if (t.matches('[data-mkt-status]')) { (async () => { try { await api.patch(`/api/mkt/${t.dataset.mktStatus === 'dev' ? 'devices' : 'episodes'}/${t.dataset.id}`, { status: t.value }); toast('Status updated'); } catch (e) { errToast(e); reload(); } })(); }
   if (t.matches('.seg input')) { $$('.seg label').forEach((l) => l.classList.toggle('on', l.contains(t) && t.checked)); }
   if (t.matches('select[data-filter=shots-project]')) { // the project filter of Photo requests: hides the other projects' groups, and a section left with none
     S.shotsProject = t.value;
