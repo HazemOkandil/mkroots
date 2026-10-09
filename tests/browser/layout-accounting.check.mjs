@@ -72,10 +72,13 @@ test('U2: on a phone the Marketing project title keeps most of the width', async
     await page.eval(`location.hash = '#/mkt/${id}'`);
     await page.waitFor(`!!document.querySelector('.top-title') && /Smile Clinic/.test(document.querySelector('.top-title').textContent)`);
     await page.waitFor(`!!document.querySelector('.top-actions > .row a.btn')`);
-    const m = await page.eval(`(() => { const t = document.querySelector('.top-title').getBoundingClientRect(), r = document.querySelector('.top-actions > .row'), rb = r.getBoundingClientRect(); return { w: t.width, iw: innerWidth, rowW: rb.width, rowTop: rb.top, titleBottom: t.bottom, link: r.querySelector('a.btn').textContent.trim() }; })()`);
+    // Since Task 30 (spec 7.7) the Marketing phone header is compact: menu, the Pipeline link and the bell share the first line and
+    // the title has a full-width line of its own under it. U2's point stays: the link never sits beside the title and squeezes it.
+    const m = await page.eval(`(() => { const t = document.querySelector('.top-title').getBoundingClientRect(), r = document.querySelector('.top-actions > .row'), rb = r.getBoundingClientRect(), a = r.querySelector('a.btn'), ab = a.getBoundingClientRect();
+      return { w: t.width, iw: innerWidth, cw: document.documentElement.clientWidth, titleTop: t.top, titleBottom: t.bottom, rowTop: rb.top, rowBottom: rb.bottom, linkLeft: ab.left, linkRight: ab.right, linkW: ab.width, link: a.textContent.trim() }; })()`);
     assert.ok(m.w >= 0.6 * m.iw, `the title is ${m.w}px wide on a ${m.iw}px screen`);
-    assert.ok(m.rowW >= 0.6 * m.iw, 'the Pipeline link sits in its own full-width row: ' + m.rowW);
-    assert.ok(m.rowTop >= m.titleBottom - 1, 'the row sits below the title, not beside it');
+    assert.ok(m.rowBottom <= m.titleTop + 1 || m.rowTop >= m.titleBottom - 1, 'the Pipeline row is on a line of its own, not beside the title: ' + JSON.stringify(m));
+    assert.ok(m.linkW > 0 && m.linkLeft >= 0 && m.linkRight <= m.cw, 'the Pipeline link is whole and on screen: ' + JSON.stringify(m));
     assert.ok(m.link.includes('Pipeline'), m.link);
     assert.equal(await noHorizontalScroll(page), true);
     // on a desktop the link still sits on the right of the header
