@@ -28,15 +28,19 @@ const SIGNED_OUT_ME = /^Failed to load resource: the server responded with a sta
 const isPhone = (w) => w <= 430;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Tabs pushed outside their strip while the strip shows no arrow. A strip that overflows on a narrow screen is wrapped in
-// .tabs-bar.overflows with two visible .tabs-arrow buttons (shell.js tabArrows); anything else must fit.
+// Tabs cut off. Sideways: a tab pushed outside its strip while the strip shows no arrow (a strip that overflows on a narrow
+// screen is wrapped in .tabs-bar.overflows with two visible .tabs-arrow buttons, shell.js tabArrows; anything else must fit).
+// Up or down: a tab whose top or bottom is outside a strip that clips (overflow other than visible) is cut whatever the
+// arrows show, since they only move the strip sideways (for example a wrapped second row under a fixed-height strip).
 const CUT_TABS = `(() => {
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
   const out = [];
   for (const s of document.querySelectorAll('.tabs')) {
     if (!vis(s)) continue;
-    const sr = s.getBoundingClientRect();
-    const cut = [...s.querySelectorAll('.tab')].filter(vis).filter((t) => { const r = t.getBoundingClientRect(); return r.left < sr.left - 1 || r.right > sr.right + 1; });
+    const sr = s.getBoundingClientRect(), tabs = [...s.querySelectorAll('.tab')].filter(vis);
+    const clipsY = getComputedStyle(s).overflowY !== 'visible';
+    if (clipsY) out.push(...tabs.filter((t) => { const r = t.getBoundingClientRect(); return r.top < sr.top - 1 || r.bottom > sr.bottom + 1; }).map((t) => t.textContent.trim() + ' (top or bottom cut off)'));
+    const cut = tabs.filter((t) => { const r = t.getBoundingClientRect(); return r.left < sr.left - 1 || r.right > sr.right + 1; });
     if (!cut.length) continue;
     const bar = s.parentElement;
     const arrows = bar && bar.classList.contains('tabs-bar') ? [...bar.querySelectorAll(':scope > .tabs-arrow')].filter(vis).length : 0;

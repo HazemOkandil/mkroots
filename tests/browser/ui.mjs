@@ -42,8 +42,9 @@ export async function signOut(page, { timeoutMs = 10000 } = {}) {
   await page.waitFor(`!!document.querySelector('${FORM}')`, timeoutMs);
 }
 
-// True when the page does not scroll sideways: the content fits the window (documentElement.scrollWidth <= innerWidth),
-// and the window is still the size that was asked for (a phone must not silently zoom out to fit wide content).
+// True when the page does not scroll sideways: the content fits the visible width (documentElement.scrollWidth <=
+// documentElement.clientWidth, which leaves out a vertical scrollbar, so a few pixels hidden under it count too), and the
+// window is still the size that was asked for (a phone must not silently zoom out to fit wide content).
 export async function noHorizontalScroll(page) {
-  return page.eval(`document.documentElement.scrollWidth <= innerWidth && innerWidth <= ${Number(page.width)}`);
+  return page.eval(`document.documentElement.scrollWidth <= document.documentElement.clientWidth && innerWidth <= ${Number(page.width)}`);
 }
