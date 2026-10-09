@@ -53,7 +53,19 @@ test('release notes: version, checksum line, behaviour changes and the intention
     // behaviour changes recorded in progress.md
     'no longer marks everything read', 'Clinic fit-out', 'Lab / case job', 'verified backup',
     'Owner review at acceptance');
-  assert.match(n, /^SHA256 /m, 'a line that starts with "SHA256 " (filled in Task 36)');
+  // Task 36 fix round 1 (I1): the notes are inside the package, so they point to the checksum file instead of carrying the SHA
+  assert.ok(n.includes('docs/release/1.2.0-checksum.txt'), 'the release notes point to the checksum file');
+  assert.doesNotMatch(n, /\b[0-9a-f]{64}\b/, 'no SHA256 inside a file that ships in the package');
+});
+
+test('the checksum file, when present, names the SHA256, the zip, the full commit and the date', () => {
+  const f = file('docs/release/1.2.0-checksum.txt');
+  if (!fs.existsSync(f)) return; // written by the last commit of a release round
+  const lines = fs.readFileSync(f, 'utf8').trimEnd().split(/\r?\n/);
+  assert.match(lines.find((l) => l.startsWith('SHA256 ')) || '', /^SHA256 [0-9a-f]{64}$/);
+  assert.ok(lines.includes('FILE dentflow-1.2.0.zip'), lines.join('\n'));
+  assert.match(lines.find((l) => l.startsWith('COMMIT ')) || '', /^COMMIT [0-9a-f]{40}$/);
+  assert.match(lines.find((l) => l.startsWith('DATE ')) || '', /^DATE \d{4}-\d{2}-\d{2}$/);
 });
 
 test('browser checklist: every 12.2 row and the make-test-copy prompt check', () => {
