@@ -134,6 +134,12 @@ test('release rule: the package must leave out the working notes (.superpowers, 
   expectProblem(dir, /make-package\.ps1: the package does not leave out "\.claude"/);
 });
 
+test('release rule: the package must leave out its own checksum file (docs\\release\\1.2.0-checksum.txt)', () => {
+  const dir = fixture();
+  edit(path.join(dir, 'tools', 'dev', 'make-package.ps1'), (t) => t.replace(", 'docs\\release\\1.2.0-checksum.txt'", ''));
+  expectProblem(dir, /make-package\.ps1: the package does not leave out "docs\\release\\1\.2\.0-checksum\.txt"/);
+});
+
 test('release rule: make-package.ps1 is required in a Git checkout, not in an extracted package', () => {
   const dir = fixture();
   fs.rmSync(path.join(dir, 'tools', 'dev'), { recursive: true });

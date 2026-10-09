@@ -2,17 +2,23 @@
 #   powershell -NoProfile -File tools\dev\make-package.ps1
 # 1. It runs server-setup\check-assets.js and stops, making nothing, if that reports a problem.
 # 2. It writes dist\dentflow-<version>.zip (version from APP_VERSION in server.js) with one top folder, dentflow-<major.minor>.
-# 3. It prints "SHA256 <hex>" of the zip and "COMMIT <hash>" (git HEAD), for the release notes.
+# 3. It prints "SHA256 <hex>" of the zip and "COMMIT <hash>" (git HEAD). The SHA is recorded in docs\release\1.2.0-checksum.txt,
+#    the one file left out of the package (a zip cannot contain its own checksum); the release notes point to that file.
+# The zip is deterministic: two builds of the same files give the same SHA256. Entries are in sorted order, every entry
+# carries the same fixed time (the HEAD commit time, not the files' own times), and the compression level is fixed, so
+# a checkout, a copy or a touched file never changes the checksum; only a changed file does.
 # It refuses when `git status --porcelain --ignored` lists a change or an ignored file that would go into the package (anything not left out below),
 # because such a zip matches no commit. -AllowDirty builds it anyway, with a warning, for local trials only:
 #   powershell -NoProfile -File tools\dev\make-package.ps1 -AllowDirty
+# -OutDir <folder> writes the zip there instead of dist\ (the automated tests build into a temp folder).
+# To compare two packages file by file: powershell -NoProfile -File tools\dev\package-manifest.ps1 -Zip <zip> [-Against <zip>]
 # The package is built from the working tree. A path is left out when it, or a folder above it, is -like one of the
 # patterns in $Exclude (relative to the repository, case-insensitive). server-setup\check-assets.js reads this same list
-# and checks that it still leaves out data, data-*, tests, dist, .git, .superpowers, .claude, docs\superpowers, node_modules and tools\dev,
-# so keep it one literal @( ... ) of quoted strings.
-param([switch]$AllowDirty)
+# and checks that it still leaves out data, data-*, tests, dist, .git, .superpowers, .claude, docs\superpowers, node_modules,
+# tools\dev and docs\release\1.2.0-checksum.txt, so keep it one literal @( ... ) of quoted strings.
+param([switch]$AllowDirty, [string]$OutDir = '')
 $ErrorActionPreference = 'Stop'
-$Exclude = @('data*', 'tests', 'dist', 'node_modules', '.*', 'docs\superpowers', 'tools\dev', '*.db', '*.db-wal', '*.db-shm')
+$Exclude = @('data*', 'tests', 'dist', 'node_modules', '.*', 'docs\superpowers', 'tools\dev', '*.db', '*.db-wal', '*.db-shm', 'docs\release\1.2.0-checksum.txt')
 
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).ProviderPath.TrimEnd('\')
 
@@ -74,14 +80,23 @@ try {
   $version = $m.Groups[1].Value + '.' + $m.Groups[2].Value
   $top = 'dentflow-' + $m.Groups[1].Value
 
-  $dist = Join-Path $root 'dist'
+  if ($OutDir) { $dist = [IO.Path]::GetFullPath($OutDir) } else { $dist = Join-Path $root 'dist' }
   New-Item -ItemType Directory -Force -Path $dist | Out-Null
   $zipPath = Join-Path $dist ('dentflow-' + $version + '.zip')
   if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 
   $files = New-Object System.Collections.Generic.List[string]
   Add-Folder $root $files
-  $sorted = @($files | Sort-Object)
+  # ordinal order (not the computer's language rules), so every computer lists the entries the same way
+  $sorted = $files.ToArray()
+  [Array]::Sort($sorted, [StringComparer]::Ordinal)
+
+  # one fixed time for every entry: the HEAD commit time in UTC (or 2026-01-01 without git), never the files' own times
+  $stamp = New-Object DateTimeOffset(2026, 1, 1, 0, 0, 0, [TimeSpan]::Zero)
+  if ($git) {
+    $ct = (& $git -C $root log -1 --format=%ct HEAD).Trim()
+    if ($LASTEXITCODE -eq 0 -and $ct -match '^\d+$') { $u = [DateTimeOffset]::FromUnixTimeSeconds([int64]$ct); $stamp = New-Object DateTimeOffset($u.UtcDateTime.Ticks, [TimeSpan]::Zero) }
+  }
 
   Add-Type -AssemblyName System.IO.Compression
   Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -89,7 +104,10 @@ try {
   try {
     foreach ($rel in $sorted) {
       # entry names always use forward slashes, so the zip opens the same way everywhere
-      [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $root $rel), ($top + '/' + $rel.Replace('\', '/')), [IO.Compression.CompressionLevel]::Optimal)
+      $entry = $zip.CreateEntry(($top + '/' + $rel.Replace('\', '/')), [IO.Compression.CompressionLevel]::Optimal)
+      $entry.LastWriteTime = $stamp
+      $out = $entry.Open()
+      try { $in = [IO.File]::OpenRead((Join-Path $root $rel)); try { $in.CopyTo($out) } finally { $in.Dispose() } } finally { $out.Dispose() }
     }
   } finally { $zip.Dispose() }
 
