@@ -58,19 +58,35 @@ const ALL_DEPTS = Object.keys(DEPTS).flatMap(deptScreens);
 const OVERSIGHT_DRAWERS = [...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots', 'finance']), ...drawerScreens(5, ['levels'])];
 const SITE_DRAWER_TABS = ['overview', 'tasks', 'levels', 'papers', 'problems', 'requests', 'shots'];
 
+// The 1.2 screens that open from a button rather than an address (pre-flight F24): the new-project form with the job-type radios,
+// Mark done on a request, signing onto a project, a submission confirmed with the stored signature (sign once), and the Calls & visits
+// search. They have no 1.1 counterpart, so a comparison with the 1.1 reference set skips them. Each comes last in its role's list.
+// (The Team tab, Setup → Checklist items and the Finance waiting-entries banner are ordinary screens above: the banner shows on
+// Finance → Overview because the demo has draft entries.)
+const formOpen = (form) => `!!document.querySelector('#modal-root form[data-form=${form}]')`;
+const newProjectForm = (key) => ({ name: `dept-${key}-new-project`, hash: `#/dept/${DEPTS[key]}/projects`, setup: click('#app [data-act=new-project]'), ready: `${formOpen('add-project')} && document.querySelectorAll('#modal-root input[name=job_type]').length === 2` });
+const markDoneForm = () => ({ name: 'dept-design-requests-mark-done', hash: '#/dept/1/requests', setup: click('#app [data-act=req-done]'), ready: formOpen('req-done') });
+const signForm = () => ({ name: 'project-1-sign-form', hash: '#/project/1/overview', setup: click('#drawer-root [data-act=sign]'), ready: formOpen('sign') });
+// the designer signed onto project 1 in the demo, so this form offers "Confirm with my signature" (sign once); the lead's draws
+const submitForm = () => ({ name: 'project-1-submit-form', hash: '#/project/1/tasks', setup: click('#drawer-root [data-act=submit-task]'), ready: formOpen('submission') });
+const logSearchScreen = () => ({ name: 'dept-reception-log-search', hash: '#/dept/7/log',
+  setup: `(() => { const i = document.querySelector('#app [data-log-q]'); i.value = 'Mona'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+  ready: `/ found$|^No entries match$/.test((document.querySelector('#app [data-log-count]')?.textContent || '').trim())` });
+
 export const ROLE_SCREENS = {
-  admin: [...overviewScreens(), documentsScreen(), ...financeScreens(), ...setupScreens(SETUP_SECTIONS), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject()],
+  admin: [...overviewScreens(), documentsScreen(), ...financeScreens(), ...setupScreens(SETUP_SECTIONS), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject(),
+    newProjectForm('design'), markDoneForm(), signForm(), logSearchScreen()],
   // the CEO does not see the Overview, Activity or Login activity unless the coordinator allows it, and Setup shows only the standard tasks
-  ceo: [documentsScreen(), ...financeScreens(), ...setupScreens(['tasks']), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject()],
-  dlead: [...deptScreens('design'), documentsScreen(), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots'])],
-  dmem: [...deptScreens('design'), documentsScreen(), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots'])],
-  slead: [...deptScreens('site'), documentsScreen(), ...drawerScreens(5, SITE_DRAWER_TABS)],
+  ceo: [documentsScreen(), ...financeScreens(), ...setupScreens(['tasks']), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject(), newProjectForm('design'), markDoneForm()],
+  dlead: [...deptScreens('design'), documentsScreen(), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), newProjectForm('design'), markDoneForm(), signForm(), submitForm()],
+  dmem: [...deptScreens('design'), documentsScreen(), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), signForm(), submitForm()],
+  slead: [...deptScreens('site'), documentsScreen(), ...drawerScreens(5, SITE_DRAWER_TABS), newProjectForm('site')],
   smem: [...deptScreens('site'), documentsScreen(), ...drawerScreens(5, SITE_DRAWER_TABS)],
-  ilead: [...deptScreens('installation'), documentsScreen(), ...drawerScreens(4, SITE_DRAWER_TABS)],
+  ilead: [...deptScreens('installation'), documentsScreen(), ...drawerScreens(4, SITE_DRAWER_TABS), newProjectForm('installation')],
   sales: [...deptScreens('sales'), documentsScreen()],
   mkt: [...deptScreens('marketing'), documentsScreen(), mktProject()],
   acc: [...deptScreens('accounting'), documentsScreen(), ...financeScreens()],
-  rec: [...deptScreens('reception'), documentsScreen()],
+  rec: [...deptScreens('reception'), documentsScreen(), logSearchScreen()],
 };
 for (const who of Object.keys(DEMO)) if (!ROLE_SCREENS[who]) throw new Error(`ROLE_SCREENS has no entry for ${who}`);
 
@@ -94,6 +110,8 @@ export function readyExpr(hash) {
 export const PROBLEM_EXPR =`!!document.querySelector('.toast.err') || /Could not load|That page does not exist|Not found/.test(document.querySelector('.content, .fin-main, #drawer-root')?.innerText || '')`;
 
 export async function openScreen(page, screen) {
+  // a dialog left open by the screen before (the form screens above) is closed first, the way its Cancel button closes it
+  await page.eval(`(() => { const m = document.querySelector('#modal-root'); if (m && m.firstChild) { m.querySelector('[data-act=modal-close]')?.click(); if (m.firstChild) m.innerHTML = ''; } return true; })()`);
   const here = await page.eval('location.hash');
   // A drawer opens over the home page, never over whatever was shot before; a screen shot again from the same hash starts from home too.
   const fromHome = (screen.hash.startsWith('#/project/') && !here.startsWith('#/project/')) || (here === screen.hash && !screen.setup);
