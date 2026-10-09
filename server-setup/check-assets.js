@@ -16,6 +16,11 @@
 //  * no text file in public/ mentions Google Fonts or the 1.1 fonts (Manrope, Tajawal, Playfair, Cormorant);
 //  * every icon('name') / #i-name used in public/js and public/css is a symbol in public/icons.svg;
 //  * APP_VERSION is the same in public/js/core.js and server.js.
+// Release rules for the whole repository:
+//  * .sh files contain no \r, and every line of a .bat file ends in CRLF;
+//  * .gitattributes (required when .git exists) has "* text=auto eol=lf" and "*.bat text eol=crlf";
+//  * tools/dev/make-package.ps1 leaves out data, data-*, tests, dist, .git, docs\superpowers, node_modules and tools\dev,
+//    and no script that goes into the package imports a file that is left out.
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -143,6 +148,68 @@ const vCore = version('public/js/core.js'), vServer = version('server.js');
 if (!vCore) problem('public/js/core.js', 'has no APP_VERSION');
 if (!vServer) problem('server.js', 'has no APP_VERSION');
 if (vCore && vServer && vCore !== vServer) problem('public/js/core.js', `APP_VERSION ${vCore} differs from server.js (${vServer})`);
+
+// ------------------------------------------------------------------------------------------------ release rules (spec 17.22, pre-flight F25)
+// Every file of the repository except .git, node_modules, dist and the data folders, as paths relative to ROOT ("a\b").
+function walkRepo(dir = ROOT, base = '') {
+  let entries; try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+  return entries.flatMap((e) => {
+    const r = base ? base + '\\' + e.name : e.name;
+    if (!base && /^(\.git|node_modules|dist|data.*)$/i.test(e.name)) return [];
+    return e.isDirectory() ? walkRepo(path.join(dir, e.name), r) : [r];
+  });
+}
+const repoFiles = walkRepo();
+const repoRel = (r) => r.split('\\').join('/');
+
+// Line endings: shell scripts must run on Linux (no \r at all); Windows batch files need CRLF on every line.
+for (const r of repoFiles) {
+  const ext = path.extname(r).toLowerCase();
+  if (ext !== '.sh' && ext !== '.bat') continue;
+  const buf = fs.readFileSync(path.join(ROOT, r));
+  if (ext === '.sh' && buf.includes(0x0d)) problem(repoRel(r), 'contains \\r (CR) characters; .sh files must use LF line endings only');
+  if (ext === '.bat') for (let i = 0; i < buf.length; i++) if (buf[i] === 0x0a && buf[i - 1] !== 0x0d) { problem(repoRel(r), 'has a line that does not end in CRLF; .bat files must use CRLF line endings'); break; }
+}
+
+// .gitattributes keeps those line endings in Git checkouts. It is required wherever Git is used.
+const gaFile = path.join(ROOT, '.gitattributes');
+if (fs.existsSync(gaFile)) {
+  const lines = fs.readFileSync(gaFile, 'utf8').split(/\r?\n/).map((l) => l.trim().replace(/\s+/g, ' '));
+  for (const want of ['* text=auto eol=lf', '*.bat text eol=crlf']) if (!lines.includes(want)) problem('.gitattributes', `is missing the line "${want}"`);
+  for (const l of lines) if (/^\*\.sh\b/.test(l) && !/\beol=lf\b/.test(l)) problem('.gitattributes', `"${l}" would give .sh files other line endings than LF`);
+} else if (fs.existsSync(path.join(ROOT, '.git'))) problem('.gitattributes', 'is missing (it must say "* text=auto eol=lf" and "*.bat text eol=crlf")');
+
+// The package (tools/dev/make-package.ps1): its exclusion list must leave out the data, the tests and the developer tools,
+// and nothing that does go into the package may import a file that is left out (tools/dev/make-icons.mjs imports tests/).
+// (An extracted package has neither .git nor tools/dev, so there this rule has nothing to check.)
+const pkgScript = path.join(ROOT, 'tools', 'dev', 'make-package.ps1');
+if (!fs.existsSync(pkgScript)) { if (fs.existsSync(path.join(ROOT, '.git'))) problem('tools/dev/make-package.ps1', 'is missing'); }
+else {
+  const m = /\$Exclude\s*=\s*@\(([^)]*)\)/.exec(fs.readFileSync(pkgScript, 'utf8'));
+  if (!m) problem('tools/dev/make-package.ps1', 'has no $Exclude = @( … ) list');
+  else {
+    const patterns = [...m[1].matchAll(/'([^']*)'/g)].map((x) => x[1]);
+    // the same rule as make-package.ps1: a path is left out when it, or a folder above it, is -like a pattern (* = anything, case-insensitive)
+    const res = patterns.map((p) => new RegExp('^' + [...p].map((c) => (c === '*' ? '.*' : c === '?' ? '.' : c.replace(/[.+^${}()|[\]\\]/g, '\\$&'))).join('') + '$', 'i'));
+    const excluded = (rel) => { const parts = rel.split(/[\\/]/); for (let i = 1; i <= parts.length; i++) { const pre = parts.slice(0, i).join('\\'); if (res.some((x) => x.test(pre))) return true; } return false; };
+    for (const must of ['data', 'data-demo', 'data-set-aside', 'tests', 'dist', '.git', 'docs\\superpowers', 'node_modules', 'tools\\dev']) {
+      if (!excluded(must)) problem('tools/dev/make-package.ps1', `the package does not leave out "${must}"`);
+    }
+    for (const r of repoFiles) {
+      if (excluded(r) || !/\.(js|mjs|cjs)$/i.test(r) || /^public\\/i.test(r)) continue; // public/ references are checked above
+      const text = fs.readFileSync(path.join(ROOT, r), 'utf8');
+      const specs = [
+        ...[...text.matchAll(/^\s*(?:import|export)\s+(?:[^'"`;]*?\s+from\s+)?(['"])([^'"]+)\1/gm)].map((x) => x[2]),
+        ...[...text.matchAll(/\b(?:import|require)\s*\(\s*(['"])([^'"]+)\1\s*\)/g)].map((x) => x[2]),
+      ];
+      for (const s of specs) {
+        if (!s.startsWith('.')) continue; // node: modules
+        const target = path.relative(ROOT, path.resolve(path.dirname(path.join(ROOT, r)), s));
+        if (target.startsWith('..') || excluded(target)) problem(repoRel(r), `imports "${s}", which is not in the package`);
+      }
+    }
+  }
+}
 
 if (problems.length) { for (const p of problems) console.log(p); process.exit(1); }
 console.log(`check-assets: OK (${files.length} files, ${checked} references, version ${vCore})`);

@@ -1,10 +1,19 @@
 @echo off
+setlocal
 title DentFlow
 cd /d "%~dp0"
 where node >nul 2>nul
 if errorlevel 1 goto nonode
 node -e "const [a,b]=process.versions.node.split('.').map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)" >nul 2>nul
 if errorlevel 1 goto oldnode
+rem Never create a new, empty database here: a missing database means the data folder was lost or moved, and it must be
+rem restored from a backup. (A brand-new installation is started once by install.bat, which creates the database.)
+set "REQUIRE_EXISTING_DB=1"
+if not defined DATA_DIR if not exist "%~dp0data\dentflow.db" (
+  echo There is no DentFlow database in the data folder here, so DentFlow will not start.
+  echo For a brand-new installation, double-click install.bat once instead. If DentFlow was already in use on
+  echo this computer, do not continue: restore the data folder from your backup, or call the builder.
+)
 echo Starting DentFlow... keep this window open while people use the system.
 node --disable-warning=ExperimentalWarning server.js
 pause
