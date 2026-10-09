@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const file = (rel) => fileURLToPath(new URL('../../' + rel, import.meta.url));
@@ -59,6 +60,59 @@ test('browser checklist: every 12.2 row and the make-test-copy prompt check', ()
   const c = read('docs/release/1.2.0-browser-checklist.md');
   has(c, 'browser checklist', 'Sign-in page', 'Sign-in switches off', 'A6', 'A14', 'U2', 'U3', 'U4', 'U5', 'U6', 'U7', 'U8', 'U10', 'U11', 'U13', 'U14', 'U15', '7.1–7.9', 'Whole app',
     '.check.mjs', 'make-test-copy.bat');
+});
+
+// The Guide's own text: word/document.xml read out of the .docx (a zip) with node:zlib, no packages.
+function guideXml() {
+  const z = fs.readFileSync(file('DentFlow Guide.docx'));
+  const eocd = z.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  let p = z.readUInt32LE(eocd + 16); const n = z.readUInt16LE(eocd + 10);
+  for (let i = 0; i < n; i++) {
+    const method = z.readUInt16LE(p + 10), size = z.readUInt32LE(p + 20), nl = z.readUInt16LE(p + 28), xl = z.readUInt16LE(p + 30), cl = z.readUInt16LE(p + 32), off = z.readUInt32LE(p + 42);
+    const name = z.toString('utf8', p + 46, p + 46 + nl);
+    if (name === 'word/document.xml') {
+      const start = off + 30 + z.readUInt16LE(off + 26) + z.readUInt16LE(off + 28), data = z.subarray(start, start + size);
+      return (method === 8 ? zlib.inflateRawSync(data) : data).toString('utf8');
+    }
+    p += 46 + nl + xl + cl;
+  }
+  throw new Error('word/document.xml not found in DentFlow Guide.docx');
+}
+const guideText = () => guideXml().replace(/<w:p[ >]/g, '\n$&').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
+const squash = (s) => s.replace(/\s+/g, ' ');
+
+test('going back to the old version: UPDATE-HOW-TO has the R1 steps, the Guide has them too, README points to them', () => {
+  const u = squash(read('UPDATE-HOW-TO.txt'));
+  has(u, 'UPDATE-HOW-TO.txt', 'IF YOU MUST GO BACK TO THE OLD VERSION', 'before-1.2-<date-time>\\code-1.1', 'Replace the files in the destination',
+    'Double-click start.bat in File Explorer', 'It must show RESULT: OK', 'Differences from the backup are normal here', 'together with the builder',
+    'DentFlow is still running. Close it first (Ctrl+C, Y), then run this again.');
+  const g = squash(guideText());
+  has(g, 'DentFlow Guide.docx', 'If you must go back to the old version', 'code-1.1', 'Replace the files in the destination', 'together with the builder',
+    'DentFlow is still running. Close it first (Ctrl+C, Y), then run this again.');
+  const r = read('README.md');
+  has(r, 'README.md', 'If you must go back to the old version', 'IF YOU MUST GO BACK TO THE OLD VERSION', 'code-1.1');
+});
+
+test('archived projects can be restored, the tool list is complete, and the Finance wording matches the app (README and Guide)', () => {
+  const r = read('README.md'), g = squash(guideText());
+  for (const [doc, name] of [[r, 'README.md'], [g, 'DentFlow Guide.docx']]) {
+    has(doc, name, 'Show archived', 'Restore', 'Photo requests', 'Content', 'Calls & visits', 'Levels & timelines');
+    lacks(doc, name, 'There is no Restore button', 'cPanel');
+  }
+  has(r, 'README.md', '| Accounting |', '| Content |', '| Photo requests |', 'Jump to a project');
+  lacks(r, 'README.md', '"Jump to project"');
+});
+
+test('README and the Guide use the same section numbers (the Guide adds 12, the quick reference card)', () => {
+  const readme = [...read('README.md').matchAll(/^## (\d+b?)\. /gm)].map((m) => m[1]);
+  const guide = [...guideXml().matchAll(/<w:pStyle w:val="Heading1"\/>[\s\S]*?<w:t[^>]*>(\d+b?)\. /g)].map((m) => m[1]);
+  assert.deepEqual(readme, ['1', '2', '3', '4', '5', '6', '7', '7b', '8', '9', '10', '11']);
+  assert.deepEqual(guide, [...readme, '12']);
+});
+
+test('release notes and checklist: the builder-only list is labelled, restore is a change, the A6 row says press Back', () => {
+  has(read('docs/release/1.2.0-release-notes.md'), 'release notes', 'Technical list for the builder', 'Archived projects can be restored');
+  has(read('docs/release/1.2.0-browser-checklist.md'), 'browser checklist', 'archive-restore.check.mjs', "press the browser's **Back** button", 'Show archived');
 });
 
 // The PDF is exported from the .docx after the README is final: newer than the .docx, and newer than the README's last commit

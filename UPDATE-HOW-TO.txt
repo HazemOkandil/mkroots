@@ -41,7 +41,9 @@ UPDATE DAY: GOOD TO KNOW
 ========================
 - Close DentFlow BEFORE tools\backup-before-update.bat. The tool refuses while DentFlow,
   or any other program (OneDrive, antivirus, a database viewer), has the database open.
-  It then says why. Pause OneDrive, wait a minute and run it again.
+  It then says why. If it says "DentFlow is still running. Close it first (Ctrl+C, Y), then
+  run this again.", close the black DentFlow window first and run the tool again. If DentFlow
+  is already closed, pause OneDrive, wait a minute and run it again.
 - Wait for BACKUP VERIFIED. Anything else means: do not update tonight.
 - If you run the backup tool twice, only the last window's result counts. Close the older
   windows so you don't read the wrong one. (Each run sets the older "verified backup" note
@@ -54,11 +56,36 @@ UPDATE DAY: GOOD TO KNOW
   restoring. It blanks the email and backup settings and is only for the test copy;
   make-test-copy.bat runs it for you.
 - tools\check-after-update.bat must say ALL SAME on update evening. The only exception is
-  a rollback to the old version (R1): then staff have worked since the update, so
-  differences are expected, and only RESULT: OK matters.
+  going back to the old version (see "IF YOU MUST GO BACK TO THE OLD VERSION" below): then
+  staff have worked since the update, so differences are expected, and only RESULT: OK matters.
 - At the first start of 1.2, DentFlow removes old notifications that were already read, once
   (unread ones are kept). It does this only after a BACKUP VERIFIED, and never twice.
   The window says "One-time clean-up: N read notifications removed (unread kept)".
+
+IF YOU MUST GO BACK TO THE OLD VERSION
+======================================
+Do this only if, after the update, someone can't sign in and it can't be fixed within an hour,
+numbers or records look missing or wrong, or a department can't do its daily work and there is
+no fix by the next morning. You decide; the builder advises. It takes about 10 minutes and keeps
+all the work done since the update.
+1. Close DentFlow: click the black DentFlow window, press Ctrl+C, answer Y, and close it.
+2. Open the backup folder C:\DentFlow-backups\before-1.2-<date-time>\code-1.1 (the one the
+   backup tool made on update day). Press Ctrl+A, then Ctrl+C. Open your DentFlow folder
+   (for example C:\DentFlow), press Ctrl+V and choose "Replace the files in the destination".
+   Your "data" folder is not in code-1.1, so your data stays as it is. The new 1.2-only
+   files stay behind, unused.
+3. Double-click start.bat in File Explorer. Staff reload the page.
+4. Double-click tools\check-after-update.bat. It must show RESULT: OK (the database is
+   healthy and every file is there). Differences from the backup are normal here, because
+   staff have worked since the update. If it says PROBLEM, call the builder.
+What to expect on the old version: the new screens are gone; read notifications that were
+cleared stay cleared; everyone signs every submission again; lab / case jobs are treated
+like clinic fit-outs. All of this comes back when 1.2 is installed again.
+
+Restoring the database itself from the backup (going back to exactly the state before the
+update) loses everything entered since the update. It is only needed if the database itself
+is damaged, and it is done together with the builder, never alone.
+Never copy dentflow.db on its own.
 
 A brand-new installation (no data yet)
 - start.bat refuses to start when there is no database, so a lost data folder is never
