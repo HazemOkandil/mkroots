@@ -12,10 +12,12 @@ export const upHide = () => { const p = $('#upload-panel'); if (p) p.remove(); }
 export function checkSize(file, limitMB = S.uploadLimitMB || 200) {
   if (file && file.size > limitMB * 1048576) { const msg = `This file is larger than ${limitMB} MB.`; toast(msg, 'err'); throw Object.assign(new Error(msg), { toasted: true }); }
 }
-// every upload goes through XHR so the person sees a progress bar (files can be 200 MB)
-api.upload = async function upload(file, params, url = '/api/upload?' + new URLSearchParams(params)) {
+// every upload goes through XHR so the person sees a progress bar (files can be 200 MB). Papers, documents and submissions go through
+// uploadFile (pieces over 50 MiB); a call with its own url (the logo) is one request.
+api.upload = async function upload(file, params, url) {
   checkSize(file);
-  try { return await xhrUpload(url, file, (pct) => upShow(`${file.name} · ${pct}%`, pct)); } finally { upHide(); }
+  const show = (pct, note) => upShow(`${file.name} · ${note || pct + '%'}`, pct);
+  try { return await (url ? xhrUpload(url, file, show) : uploadFile(file, 'file', params, show)); } finally { upHide(); }
 };
 export async function withFile(form, params) { const f = form.querySelector('input[type=file]'); const file = f && f.files[0]; if (!file) return null; return api.upload(file, params); }
 
@@ -32,25 +34,116 @@ export async function makeThumb(file) {
 }
 // Before anything is sent (17.19): one small probe of /api/me, so a large file is never pushed into an expired cloud sign-in or an ended
 // session. Throws the already-shown error then; with no answer at all (offline) the upload goes ahead and fails the usual way.
-// The one place for this: Task 33's chunked upload calls it before each chunk.
+// The one place for this: the upload in pieces calls it before it starts, and asks the same probe after any piece that got no answer.
 export async function gateUpload() {
   const blocked = otherUserBlock(); if (blocked) throw blocked; // another person signed in in another tab: this page sends nothing
   const p = await probe();
   if (p.state === 'cloud') throw expiredError('cloud');
   if (p.state === 'signed-out') throw sessionEnded();
 }
+const LOST = 'Connection lost during the upload — check your signal and try again.';
+// One XHR with upload progress (onSent(bytesSent)). Resolves { status, ours, data } for any answer (ours: DentFlow answered, X-DentFlow),
+// rejects with a TypeError when no answer came at all (XHR follows redirects, so Access's redirect to its sign-in site ends here too).
+function xhrSend(method, url, body, headers, onSent) {
+  return new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open(method, url);
+    for (const [k, v] of Object.entries({ 'X-Requested-With': 'XMLHttpRequest', ...headers })) x.setRequestHeader(k, v);
+    x.upload.onprogress = (e) => { if (e.lengthComputable && onSent) onSent(e.loaded, e.total); };
+    x.onload = () => { let data = {}; try { data = JSON.parse(x.responseText) || {}; } catch { /* not json */ } resolve({ status: x.status, ours: x.getResponseHeader('X-DentFlow') === '1', data }); };
+    x.onerror = () => reject(new TypeError('upload failed'));
+    x.send(body); });
+}
+// The one request of a file up to PIECE (and of the logo).
 export async function xhrUpload(url, file, onProgress) {
   await gateUpload();
-  return new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('POST', url); x.setRequestHeader('x-file-name', encodeURIComponent(file.name)); x.setRequestHeader('content-type', file.type || 'application/octet-stream'); x.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
-    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
-    x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch { /* not json */ }
-      const ours = x.getResponseHeader('X-DentFlow') === '1';
-      if ((x.status === 401 || x.status === 403) && !ours) return reject(expiredError('cloud')); // Access answered, not DentFlow
-      if (x.status === 401) return reject(sessionEnded());
-      x.status >= 200 && x.status < 300 ? resolve(d) : reject(new Error(d.error || `Upload failed (${x.status})`)); };
-    // XHR follows redirects: Access's redirect to its sign-in site ends here as a network error, so the probe decides which it was
-    x.onerror = async () => { if (await isCloudExpiry(null, new TypeError('upload failed'))) reject(expiredError('cloud')); else reject(new Error('Connection lost during the upload — check your signal and try again.')); };
-    x.send(file); });
+  let r;
+  try { r = await xhrSend('POST', url, file, { 'x-file-name': encodeURIComponent(file.name), 'content-type': file.type || 'application/octet-stream' }, (sent, total) => onProgress(Math.round(sent / total * 100))); }
+  catch (e) { if (await isCloudExpiry(null, e)) throw expiredError('cloud'); throw new Error(LOST); } // the probe decides which it was
+  if ((r.status === 401 || r.status === 403) && !r.ours) throw expiredError('cloud'); // Access answered, not DentFlow
+  if (r.status === 401) throw sessionEnded();
+  if (r.status >= 200 && r.status < 300) return r.data;
+  throw new Error(r.data.error || `Upload failed (${r.status})`);
+}
+
+// ---- big files in pieces (decision 18, spec 17.18 "Pieces")
+// A file over PIECE goes up as pieces of PIECE through /api/uploads, so no request is over Cloudflare's 100 MB limit (Stage 2), and a
+// dropped connection costs at most one piece. The same value as PIECE in server.js.
+export const PIECE = 52428800;
+const BACKOFF_MS = [1000, 2000, 4000]; // each piece is retried up to 3 times
+const PAUSED = 'Paused, resuming…';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// uploadFile(file, 'file' | 'media', params, onProgress(pct, note?)): the route's own params (kind/project/department/title for 'file',
+// line/project/shot/device/episode/title for 'media'). Up to PIECE: the single request of /api/upload or /api/mkt/upload. Larger: pieces,
+// with one progress figure for the whole file. Resolves with the same JSON either way.
+export async function uploadFile(file, target, params, onProgress) {
+  const q = new URLSearchParams(params || {});
+  if (file.size <= PIECE) return xhrUpload((target === 'media' ? '/api/mkt/upload?' : '/api/upload?') + q, file, onProgress);
+  return pieceUpload(file, target, Object.fromEntries(q), onProgress); // the params as text, exactly what the direct route would read
+}
+// Uploads that failed for good are cancelled on the server; one that could not be told (offline) is cancelled at the next big upload, so
+// it never holds one of the 3 places for a day. Remembered per browser; storage that throws only loses that convenience.
+const DEAD_KEY = 'df_dead_uploads';
+const deadList = () => { try { const v = JSON.parse(localStorage.getItem(DEAD_KEY) || '[]'); return Array.isArray(v) ? v.filter((x) => /^[0-9a-f]{32}$/.test(x)) : []; } catch { return []; } };
+const setDead = (list) => { try { if (list.length) localStorage.setItem(DEAD_KEY, JSON.stringify(list.slice(-10))); else localStorage.removeItem(DEAD_KEY); } catch { /* no storage */ } };
+async function cancelUpload(id) {
+  try { const r = await fetch(`/api/uploads/${id}`, { method: 'DELETE', redirect: 'manual', headers: { 'X-Requested-With': 'XMLHttpRequest' } }); if (r.headers.get('X-DentFlow') === '1' && (r.ok || r.status === 404)) return true; } catch { /* offline */ }
+  return false;
+}
+async function cancelDead() { const left = []; for (const id of deadList()) if (!(await cancelUpload(id))) left.push(id); setDead(left); }
+async function giveUp(id) { if (!(await cancelUpload(id))) setDead([...deadList(), id]); }
+// The sign-in banner shows (access.js; S.uploading keeps it from reloading the page): the upload waits, without using a retry, until the
+// person has signed in again (the banner goes), then carries on from what the server has. No banner (the sign-in page came back): stop.
+async function pauseForSignIn(err) {
+  if (!S.expired) throw err;
+  while (S.expired) await sleep(1000);
+  const blocked = otherUserBlock(); if (blocked) throw blocked;
+  if (!S.me) throw err;
+}
+// What a failed step means: 'pause' (the sign-in ran out), 'retry' (no answer, a busy or out-of-step piece, a server error), or it throws
+// the server's own message (refused: too big, archived, no access, gone).
+async function pieceFailure(r, step) {
+  if (!r) { // no answer: the probe tells an expired cloud sign-in or an ended session from a dropped connection (the same probe as gateUpload)
+    const p = await probe();
+    if (p.state === 'cloud') return { pause: expiredError('cloud') };
+    if (p.state === 'signed-out') return { pause: sessionEnded() };
+    return 'retry';
+  }
+  if (!r.ours) return { pause: expiredError('cloud') }; // Access answered (a 401, a 403 or its sign-in page), not DentFlow
+  if (r.status === 401) return { pause: sessionEnded() };
+  if (r.status >= 500 || r.status === 408 || (r.status === 409 && (step === 'put' || r.data.busy))) return 'retry';
+  throw Object.assign(new Error(r.data.error || `Upload failed (${r.status})`), { status: r.status });
+}
+async function pieceUpload(file, target, params, onProgress) {
+  await gateUpload();
+  await cancelDead();
+  const { id } = await api.post('/api/uploads', { target, name: file.name, size: file.size, params });
+  const base = `/api/uploads/${id}`;
+  let received = 0, known = true, tries = 0, shown = 0;
+  const show = (bytes, note) => { shown = Math.max(shown, Math.floor(bytes / file.size * 100)); onProgress(shown, note); };
+  S.uploading = (S.uploading || 0) + 1;
+  try {
+    for (;;) {
+      const step = !known ? 'ask' : received < file.size ? 'put' : 'complete';
+      let r = null;
+      try {
+        if (step === 'ask') r = await xhrSend('GET', base, null, {});
+        else if (step === 'put') { const at = received; r = await xhrSend('PUT', `${base}?offset=${at}`, file.slice(at, Math.min(file.size, at + PIECE)), { 'content-type': 'application/octet-stream' }, (sent) => show(at + sent)); }
+        else r = await xhrSend('POST', `${base}/complete`, '{}', { 'content-type': 'application/json' });
+      } catch { r = null; }
+      if (r && r.ours && r.status >= 200 && r.status < 300) {
+        if (step === 'complete') { show(file.size); return r.data; }
+        received = Number(r.data.received) || 0; known = true; if (step === 'put') tries = 0;
+        show(received); continue;
+      }
+      const how = await pieceFailure(r, step);
+      if (how === 'retry') {
+        if (tries >= BACKOFF_MS.length) throw new Error(LOST);
+        show(received, PAUSED); // a network drop: wait, then carry on from what the server has (GET received)
+        await sleep(BACKOFF_MS[tries++]);
+      } else { show(received, PAUSED); await pauseForSignIn(how.pause); }
+      known = false;
+    }
+  } catch (e) { giveUp(id); throw e; }
+  finally { S.uploading -= 1; }
 }
 
 // the drop zone shows the chosen file, and accepts a file dropped on it

@@ -20,7 +20,7 @@ const ours = (res) => res.headers.get('X-DentFlow') === '1';
 const cloudReply = (res) => res.type === 'opaqueredirect' || ((res.status === 401 || res.status === 403) && !ours(res));
 
 // The one probe: GET /api/me without following redirects. It passes the same-origin checks (a GET). Every upload asks it first
-// (upload.js gateUpload, which Task 33's chunked upload calls per chunk), and so do a failed connection and a failed XHR upload.
+// (upload.js gateUpload), and so do a failed connection, a failed XHR upload and every piece of a big upload that got no answer.
 // -> { state: 'ok', data } signed in | 'signed-out' DentFlow's 401 | 'cloud' Access answered | 'offline' no answer at all | 'other'
 export async function probe() {
   let r;

@@ -44,6 +44,7 @@ const refused = () => [
   ['admin', 'PATCH', `/api/levels/${lv}`, { progress: 10 }], ['admin', 'PATCH', `/api/levels/${lv}`, { start_date: '2026-10-01' }],
   ['dlead', 'PATCH', `/api/projects/${p}`, { phase: 'review' }], ['dlead', 'PATCH', `/api/projects/${p}`, { name: 'renamed' }],
   ['mkt', 'UPLOAD', `/api/mkt/upload?line=turnkey&project=${p}`],
+  ['admin', 'UPLOAD', `/api/upload?kind=document&project=${p}&title=x`], // Task 33 (Task 10 carry): a document tied to an archived project
 ];
 
 test('every write route of 17.13 is refused with 409', async () => {

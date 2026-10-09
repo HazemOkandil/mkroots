@@ -21,7 +21,7 @@ export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="emp
 
 // ---------------------------------------------------------------- state
 // Shared mutable state lives here and only here (modules never reassign an imported binding).
-export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0, expired: null, otherUser: false }; // expired: 'cloud' | 'session' while the sign-in banner shows (polling pauses); otherUser: see otherUserBlock
+export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0, expired: null, otherUser: false, uploading: 0 }; // expired: 'cloud' | 'session' while the sign-in banner shows (polling pauses); otherUser: see otherUserBlock; uploading: big uploads in progress (upload.js)
 export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
@@ -196,8 +196,9 @@ window.addEventListener('hashchange', (ev) => { if (leaveGuard(ev)) return;
 // "New updates" note shown instead of re-rendering while someone is typing in a form
 export function refreshNote(show) { let el = $('#refresh-note'); if (!show) { if (el) el.remove(); return; } if (el) return; el = document.createElement('div'); el.id = 'refresh-note'; el.className = 'toast action';
   el.innerHTML = '<span>New updates</span><button type="button" class="btn sm" data-act="apply-refresh">Refresh</button><button type="button" class="btn sm quiet" data-act="dismiss-refresh" aria-label="Dismiss">' + icon('x') + '</button>'; $('#toast-root').appendChild(el); }
-// someone is mid-edit: a typed-in form inside the page or the drawer, or the cursor sits in a field
-export const busyEditing = () => S.dirty || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName);
+// someone is mid-edit: a typed-in form inside the page or the drawer, the cursor sits in a field, or a big upload is going up in pieces
+// (so an ended sign-in shows the banner and the upload waits, instead of a reload or the sign-in page dropping it)
+export const busyEditing = () => S.dirty || S.uploading > 0 || /^(INPUT|TEXTAREA|SELECT)$/.test((document.activeElement || {}).tagName);
 
 // ---------------------------------------------------------------- modal, toast, drawer
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';

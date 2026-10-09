@@ -559,7 +559,8 @@ function saveUpload(ctx, dest, limit, tooBig) {
   });
 }
 // An upload's announced size is checked before a single byte is read (17.18): over the limit is a 413 that names the limit, and the
-// server then closes the connection (see the dispatcher). Task 33's pieces use the same rule for the announced total and each piece.
+// server then closes the connection (see the dispatcher). An upload in pieces (/api/uploads) is held to the same rule for its announced
+// total, and each piece's Content-Length is checked against PIECE the same way.
 const declaredSize = (req) => int(req.headers['content-length']);
 function assertUploadSize(bytes, limitMB) {
   if (bytes != null && bytes > limitMB * 1048576) throw new HttpError(413, `This file is ${Math.ceil(bytes / 1048576)} MB; the limit is ${limitMB} MB. Export a smaller version and try again.`);
@@ -1017,26 +1018,45 @@ function fileAccess(user, f) {
   // 17.11: the done file of a request is also open to both departments of that request (and to no one else)
   return f.kind === 'submission' && user.department_id != null && !!q.get(`SELECT id FROM requests WHERE done_file_id=? AND status='done' AND (from_department_id=? OR to_department_id=?)`, f.id, user.department_id, user.department_id);
 }
-route('POST', '/api/upload', async (ctx) => {
-  const u = new URL(ctx.req.url, 'http://x'); const kind = u.searchParams.get('kind');
+// The rules of an upload live in one place each (17.18 "Pieces"): checkFileUpload / checkMediaUpload decide who may upload what and how
+// big, and finishFileUpload / finishMediaUpload record it (row, activity, notifications) and give the reply. The direct routes and the
+// pieces of /api/uploads (at the start and again at complete) both call them, so the two ways can never drift apart.
+// params: the route's own values as text (pickParams); name: the cleaned file name, or a function that gives it (the direct routes read
+// it from a header, at the same point as before); size: the announced size in bytes, or null when unknown.
+const FILE_PARAMS = ['kind', 'project', 'department', 'title'], MEDIA_PARAMS = ['line', 'project', 'shot', 'device', 'episode', 'title'];
+function pickParams(src, keys) {
+  const out = {};
+  for (const k of keys) {
+    const v = src instanceof URLSearchParams ? (src.has(k) ? src.get(k) : undefined) : (src && typeof src === 'object' && Object.prototype.hasOwnProperty.call(src, k) ? src[k] : undefined);
+    if (typeof v === 'string' || typeof v === 'number') out[k] = String(v);
+  }
+  return out;
+}
+// The stored name is always made here, never from the sender's name (only its extension, lower-cased and cut short, is kept).
+const storedName = (plan) => crypto.randomBytes(plan.target === 'media' ? 14 : 12).toString('hex') + plan.ext;
+function checkFileUpload(ctx, params, name, size) {
+  const kind = params.kind;
   if (!['paper', 'document', 'submission'].includes(kind)) bad('Unknown upload kind.');
-  const pid = int(u.searchParams.get('project')); const rawDid = u.searchParams.get('department');
+  const pid = int(params.project); const rawDid = params.department;
   let did = rawDid == null || rawDid === '' || rawDid === 'all' ? null : (/^\d+$/.test(rawDid) ? Number(rawDid) : bad('Unknown department.')); // A15: a typo is refused, never "everyone"
-  const title = str(u.searchParams.get('title'), 200);
-  if (kind === 'document') { if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can upload shared documents.'); if (did != null && !dept(did)) bad('Unknown department.'); }
+  const title = str(params.title, 200);
+  if (kind === 'document') {
+    if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can upload shared documents.'); if (did != null && !dept(did)) bad('Unknown department.');
+    if (pid) liveProject(pid); // A6 (Task 10 carry): a document tied to a project needs that project live too
+  }
   else if (kind === 'paper') {
     if (pid) { const p = project(pid); assertDept(ctx.user, p.department_id); assertLive(p); did = p.department_id; }
     else { if (!did || !dept(did)) bad('Choose a department.'); assertDept(ctx.user, did); }
     requireModule(ctx.user, did, 'papers');
   }
   else { const sp = pid ? project(pid) : null; did = sp ? sp.department_id : ctx.user.department_id; if (did != null) assertDept(ctx.user, did); if (sp) assertLive(sp); }
-  const original = uploadName(ctx.req, 'file');
-  assertUploadSize(declaredSize(ctx.req), MAX_UPLOAD_MB);
-  const mime = mimeOf(original); // never trust the browser's Content-Type
-  const stored = crypto.randomBytes(12).toString('hex') + path.extname(original).toLowerCase().slice(0, 12);
-  const dest = path.join(UPLOAD_DIR, stored);
-  const size = await saveUpload(ctx, dest, MAX_UPLOAD, `File is larger than ${MAX_UPLOAD_MB} MB.`); if (size === null) return null;
-  if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
+  const original = typeof name === 'function' ? name() : name;
+  assertUploadSize(size, MAX_UPLOAD_MB);
+  // the type always comes from the extension (FILE_MIME), never from the browser's Content-Type
+  return { target: 'file', kind, pid, did, title, original, mime: mimeOf(original), ext: path.extname(original).toLowerCase().slice(0, 12) };
+}
+function finishFileUpload(ctx, plan, stored, size) {
+  const { kind, pid, did, title, original, mime } = plan;
   const r = q.run(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
     original, stored, mime, size, kind, title || original, did, kind === 'submission' ? null : pid || null, ctx.user.id, now());
   const fid = r.lastInsertRowid;
@@ -1052,6 +1072,13 @@ route('POST', '/api/upload', async (ctx) => {
     notify(docPeople, 'document', `New document: ${title || original}`, did == null ? 'Shared with all departments' : `Shared with ${deptName(did)}`, `#/documents`, ctx.user.id);
   }
   return { id: fid, name: original, size };
+}
+route('POST', '/api/upload', async (ctx) => {
+  const plan = checkFileUpload(ctx, pickParams(new URL(ctx.req.url, 'http://x').searchParams, FILE_PARAMS), () => uploadName(ctx.req, 'file'), declaredSize(ctx.req));
+  const stored = storedName(plan); const dest = path.join(UPLOAD_DIR, stored);
+  const size = await saveUpload(ctx, dest, MAX_UPLOAD, `File is larger than ${MAX_UPLOAD_MB} MB.`); if (size === null) return null;
+  if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
+  return finishFileUpload(ctx, plan, stored, size);
 }, { raw: true });
 
 const recentAccess = new Map();
@@ -2008,13 +2035,14 @@ function mediaAccess(u, m) {
   return (canMkt(u) && inFeed(p.department_id)) || canAccessDept(u, p.department_id);
 }
 function dropMediaFiles(rows) { for (const m of rows) { fs.rm(path.join(UPLOAD_DIR, m.stored_name), () => {}); if (m.thumb_name) fs.rm(path.join(UPLOAD_DIR, m.thumb_name), () => {}); } }
-route('POST', '/api/mkt/upload', async (ctx) => {
-  const u = new URL(ctx.req.url, 'http://x'); const sp = u.searchParams; const line = ['turnkey', 'trading', 'podcast'].includes(sp.get('line')) ? sp.get('line') : bad('Unknown content line.');
-  const original = uploadName(ctx.req, 'file'); const kind = mediaKindOf(original) || bad('Upload a photo, video or audio file (jpg, png, mp4, mov, webm, mp3, wav, m4a…).');
-  const ext = path.extname(original).toLowerCase(); let pid = int(sp.get('project')) || null, shot = null, did = int(sp.get('device')) || null, eid = int(sp.get('episode')) || null;
-  assertUploadSize(declaredSize(ctx.req), MAX_MEDIA_MB);
+// The media twin of checkFileUpload (same arguments): the photo/video/audio allow-list (mediaKindOf), the size and who may add to what.
+function checkMediaUpload(ctx, params, name, size) {
+  const line = ['turnkey', 'trading', 'podcast'].includes(params.line) ? params.line : bad('Unknown content line.');
+  const original = typeof name === 'function' ? name() : name; const kind = mediaKindOf(original) || bad('Upload a photo, video or audio file (jpg, png, mp4, mov, webm, mp3, wav, m4a…).');
+  const ext = path.extname(original).toLowerCase(); let pid = int(params.project) || null, shot = null, did = int(params.device) || null, eid = int(params.episode) || null;
+  assertUploadSize(size, MAX_MEDIA_MB);
   if (line === 'turnkey') {
-    const sid = int(sp.get('shot')); if (sid) { shot = q.get(`SELECT * FROM mkt_shots WHERE id=?`, sid) || notFound('Shot not found.'); pid = shot.project_id; }
+    const sid = int(params.shot); if (sid) { shot = q.get(`SELECT * FROM mkt_shots WHERE id=?`, sid) || notFound('Shot not found.'); pid = shot.project_id; }
     const p = pid ? project(pid) : bad('Choose a project.');
     if (canMkt(ctx.user) && !canAccessDept(ctx.user, p.department_id)) mktProject(ctx.user, p.id); // A4: Marketing uploads only to content-pipeline projects
     if (!(canMkt(ctx.user) || canAccessDept(ctx.user, p.department_id) || (shot && canAccessDept(ctx.user, shot.assigned_department_id)))) forbid('This project belongs to another department.');
@@ -2022,10 +2050,10 @@ route('POST', '/api/mkt/upload', async (ctx) => {
     if (!canMkt(ctx.user)) requireModule(ctx.user, ctx.user.department_id, 'shots'); // A17: the uploader's own department needs the tool
     if (shot && shot.kind !== kind) bad(`This shot needs a ${shot.kind}, not a ${kind}.`); if (kind === 'audio') bad('Audio belongs to the podcast.');
   } else { requireMkt(ctx.user); if (line === 'trading' && !q.get(`SELECT id FROM mkt_devices WHERE id=?`, did)) bad('Choose a device.'); if (line === 'podcast' && !q.get(`SELECT id FROM mkt_episodes WHERE id=?`, eid)) bad('Choose an episode.'); pid = null; if (line === 'trading') eid = null; else did = null; }
-  const stored = crypto.randomBytes(14).toString('hex') + ext; const dest = path.join(UPLOAD_DIR, stored);
-  const size = await saveUpload(ctx, dest, MAX_MEDIA, `File is larger than ${MAX_MEDIA_MB} MB.`); if (size === null) return null;
-  if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
-  const title = str(sp.get('title'), 200);
+  return { target: 'media', line, kind, ext, pid, shot, did, eid, original, title: str(params.title, 200) };
+}
+function finishMediaUpload(ctx, plan, stored, size) {
+  const { line, kind, ext, pid, shot, did, eid, original, title } = plan;
   const r = q.run(`INSERT INTO mkt_media (kind,line,project_id,shot_id,device_id,episode_id,title,original_name,stored_name,mime,size,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
     kind, line, pid, shot ? shot.id : null, did, eid, title || original, original, stored, MEDIA_MIME[ext] || 'application/octet-stream', size, ctx.user.id, now());
   const mine = canMkt(ctx.user);
@@ -2035,6 +2063,13 @@ route('POST', '/api/mkt/upload', async (ctx) => {
   } else if (pid && !mine) notify(mktIds(), 'shots', `${ctx.user.name} added ${kind === 'video' ? 'a video' : 'a photo'} to ${project(pid).name}`, 'Extra upload — see the library', `#/mkt/${pid}`, ctx.user.id);
   log(ctx.user, 'media_uploaded', { entity_type: 'media', entity_id: r.lastInsertRowid, department_id: pid ? project(pid).department_id : null, project_id: pid, detail: `${original}${shot ? ' → ' + shot.title : ''} (${(size / 1048576).toFixed(1)} MB)` });
   return { id: r.lastInsertRowid, kind, size };
+}
+route('POST', '/api/mkt/upload', async (ctx) => {
+  const plan = checkMediaUpload(ctx, pickParams(new URL(ctx.req.url, 'http://x').searchParams, MEDIA_PARAMS), () => uploadName(ctx.req, 'file'), declaredSize(ctx.req));
+  const stored = storedName(plan); const dest = path.join(UPLOAD_DIR, stored);
+  const size = await saveUpload(ctx, dest, MAX_MEDIA, `File is larger than ${MAX_MEDIA_MB} MB.`); if (size === null) return null;
+  if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
+  return finishMediaUpload(ctx, plan, stored, size);
 }, { raw: true });
 route('POST', '/api/mkt/media/:id/thumb', async (ctx) => {
   const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!(m.uploaded_by === ctx.user.id || (canMkt(ctx.user) && mediaAccess(ctx.user, m)))) forbid(); // the same rule as viewing the file
@@ -2065,6 +2100,128 @@ route('DELETE', '/api/mkt/media/:id', (ctx) => {
   q.run(`DELETE FROM mkt_media WHERE id=?`, m.id); dropMediaFiles([m]);
   if (m.shot_id && !q.get(`SELECT id FROM mkt_media WHERE shot_id=?`, m.shot_id)) q.run(`UPDATE mkt_shots SET status='open' WHERE id=? AND status!='open'`, m.shot_id);
   log(ctx.user, 'media_deleted', { entity_type: 'media', entity_id: m.id, project_id: m.project_id, detail: m.title || m.original_name }); return { ok: true };
+});
+
+// ---------------------------------------------------------------- big files in pieces (decision 18, 17.18 "Pieces")
+// A file over PIECE bytes goes up as pieces of at most PIECE, so no request is ever over Cloudflare's 100 MB limit (Stage 2), and a
+// dropped connection costs one piece, not the whole file. Each open upload is two files in DATA_DIR/upload-partials, beside uploads/
+// and never inside it (backups copy uploads/ and branding/ only, so they never copy a partial):
+//   <id>       the bytes received so far (its size IS "received")
+//   <id>.json  who started it, the target ('file' | 'media'), its params, the cleaned name, the announced size, when
+// Both survive a restart. <id> is 32 random hex characters and is checked before any path is built from it. Another person's id is a
+// 404 everywhere, exactly like an id that does not exist.
+const PIECE = 52428800; // 50 MiB, the same value as PIECE in public/js/upload.js
+const PARTIAL_DIR = path.join(DATA_DIR, 'upload-partials'); fs.mkdirSync(PARTIAL_DIR, { recursive: true });
+const PARTIAL_MAX_AGE_MS = 24 * 3600e3, MAX_OPEN_UPLOADS = 3;
+const UPLOAD_ID = /^[0-9a-f]{32}$/, PARTIAL_NAME = /^([0-9a-f]{32})(\.json)?$/;
+const NOT_NEXT = 'This piece does not continue the upload.', UPLOAD_GONE = 'This upload is no longer there. Start it again.';
+// The uploads a piece is being written to right now (id -> { cancelled }). One piece at a time per upload: a second one is refused with
+// 409, and nothing (DELETE, complete, the sweep) removes or moves a partial while its piece is written.
+const pieceBusy = new Map();
+const partialFile = (id) => path.join(PARTIAL_DIR, id), partialMeta = (id) => path.join(PARTIAL_DIR, id + '.json');
+function readPartialMeta(id) { try { const m = JSON.parse(fs.readFileSync(partialMeta(id), 'utf8')); return m && typeof m === 'object' ? m : null; } catch { return null; } }
+const partialSize = (id) => { try { return fs.statSync(partialFile(id)).size; } catch { return null; } };
+function dropPartial(id) { for (const f of [partialFile(id), partialMeta(id)]) { try { fs.rmSync(f, { force: true }); } catch (e) { console.error('  Could not remove an unfinished upload:', e.message); } } }
+const checkUpload = (ctx, m) => (m.target === 'media' ? checkMediaUpload : checkFileUpload)(ctx, m.params || {}, m.name, m.size);
+// The caller's own open upload, or 404.
+function ownUpload(ctx) {
+  const id = String(ctx.params.uid || '');
+  if (!UPLOAD_ID.test(id)) notFound(UPLOAD_GONE);
+  const meta = readPartialMeta(id); if (!meta || meta.user_id !== ctx.user.id) notFound(UPLOAD_GONE);
+  const received = partialSize(id); if (received == null) notFound(UPLOAD_GONE);
+  return { id, meta, received };
+}
+// Deletes the partials (and their records) last written more than 24 h before nowMs, and any half of a pair whose other half is gone.
+// A partial whose piece is being written is never touched. Files with other names are left alone. Runs at start-up and hourly.
+function sweepPartials(nowMs = Date.now()) {
+  let names; try { names = fs.readdirSync(PARTIAL_DIR); } catch { return 0; }
+  const ids = new Set(); for (const f of names) { const m = PARTIAL_NAME.exec(f); if (m) ids.add(m[1]); }
+  let n = 0;
+  for (const id of ids) {
+    if (pieceBusy.has(id)) continue;
+    let st = null; try { st = fs.statSync(partialFile(id)); } catch { /* the bytes are gone: the record alone is an orphan */ }
+    if (!st || !readPartialMeta(id) || nowMs - st.mtimeMs > PARTIAL_MAX_AGE_MS) { dropPartial(id); n++; }
+  }
+  return n;
+}
+sweepPartials(Date.now());
+setInterval(() => { try { sweepPartials(Date.now()); } catch (e) { console.error('  Clearing unfinished uploads failed:', e.message); } }, 3600e3).unref();
+// Writes one piece at byte `start` of the partial, at most `room` bytes. Resolves with the bytes written. More than `room` (no or a false
+// Content-Length) stops the writing, cuts the partial back to `start` and rejects with 413. A sender that goes away keeps what arrived:
+// those bytes are the start of the piece, so GET received and a resend from there carry on correctly.
+function appendPiece(req, file, start, room) {
+  return new Promise((resolve, reject) => {
+    let n = 0, stop = null; // why writing stopped early: 'over' | 'gone' | an Error
+    const ws = fs.createWriteStream(file, { flags: 'r+', start });
+    const halt = (why) => { if (stop) return; stop = why; req.resume(); ws.end(); };
+    req.on('data', (c) => { if (stop) return; if (n + c.length > room) return halt('over'); n += c.length; if (!ws.write(c)) req.pause(); });
+    ws.on('drain', () => { if (!stop) req.resume(); });
+    req.on('end', () => { if (!stop) ws.end(); });
+    req.on('close', () => { if (!req.complete) halt('gone'); });
+    req.on('error', () => halt('gone'));
+    ws.on('error', (e) => { if (!stop) stop = e; }); // the stream closes itself next
+    ws.on('close', () => { // the file is closed: only now may anything else touch it
+      if (stop === 'over' || stop instanceof Error) { try { fs.truncateSync(file, start); } catch (e) { console.error('  Could not cut back an unfinished upload:', e.message); } }
+      if (!stop) resolve(n);
+      else if (stop === 'over') reject(new HttpError(413, 'This piece goes past the end of the file.'));
+      else if (stop === 'gone') reject(new HttpError(499, 'Upload cancelled.'));
+      else reject(stop);
+    });
+  });
+}
+// Start: the same checks as the direct route (permission, archived project, allow-list, size), then at most 3 open uploads per person.
+route('POST', '/api/uploads', (ctx) => {
+  const b = ctx.body, target = b.target;
+  if (target !== 'file' && target !== 'media') bad('Unknown upload target.');
+  if (!Number.isSafeInteger(b.size) || b.size < 0) bad('Say how big the file is, in bytes.');
+  if (b.size === 0) bad('The file is empty.');
+  const meta = { user_id: ctx.user.id, target, name: safeName(typeof b.name === 'string' ? b.name : ''), size: b.size, params: pickParams(b.params, target === 'media' ? MEDIA_PARAMS : FILE_PARAMS), created_at: now() };
+  checkUpload(ctx, meta);
+  const open = fs.readdirSync(PARTIAL_DIR).filter((f) => /^[0-9a-f]{32}\.json$/.test(f)).map((f) => readPartialMeta(f.slice(0, 32))).filter((m) => m && m.user_id === ctx.user.id).length;
+  if (open >= MAX_OPEN_UPLOADS) throw new HttpError(429, 'You already have 3 uploads in progress. Wait for one to finish.');
+  const id = crypto.randomBytes(16).toString('hex');
+  fs.writeFileSync(partialFile(id), '', { flag: 'wx' });
+  fs.writeFileSync(partialMeta(id), JSON.stringify(meta), { flag: 'wx' });
+  return { id, piece_size: PIECE };
+});
+route('GET', '/api/uploads/:uid', (ctx) => { const { meta, received } = ownUpload(ctx); return { received, size: meta.size }; });
+// One piece, appended at ?offset=N. N must be what has arrived so far, so a piece resent after a lost answer is refused, never doubled.
+route('PUT', '/api/uploads/:uid', async (ctx) => {
+  const { id, meta, received } = ownUpload(ctx);
+  if (pieceBusy.has(id)) throw new HttpError(409, 'Another piece of this upload is still arriving. Try again in a moment.', { busy: true });
+  const raw = new URL(ctx.req.url, 'http://x').searchParams.get('offset');
+  if (raw == null || !/^\d{1,16}$/.test(raw)) bad('Say where this piece starts (offset).');
+  if (Number(raw) !== received) throw new HttpError(409, NOT_NEXT);
+  const room = Math.min(PIECE, meta.size - received), announced = declaredSize(ctx.req);
+  if (announced != null && announced > PIECE) throw new HttpError(413, `A piece can be at most ${PIECE / 1048576} MB.`);
+  if (announced != null && announced > room) throw new HttpError(413, 'This piece goes past the end of the file.');
+  const slot = { cancelled: false }; pieceBusy.set(id, slot);
+  let n;
+  try { n = await appendPiece(ctx.req, partialFile(id), received, room); }
+  finally { pieceBusy.delete(id); if (slot.cancelled) dropPartial(id); }
+  if (slot.cancelled) notFound(UPLOAD_GONE);
+  return { received: received + n };
+}, { raw: true });
+route('DELETE', '/api/uploads/:uid', (ctx) => {
+  const { id } = ownUpload(ctx); const busy = pieceBusy.get(id);
+  if (busy) { busy.cancelled = true; try { fs.rmSync(partialMeta(id), { force: true }); } catch { /* the sweep clears it */ } } // the piece being written removes the bytes when it ends
+  else dropPartial(id);
+  return { ok: true };
+});
+// Finish: every byte is there, the checks are run again (the project may have been archived or the person moved meanwhile), the file
+// is moved into uploads/ under a name made here (one rename on the same disk), and the direct route's own finish code records it.
+route('POST', '/api/uploads/:uid/complete', (ctx) => {
+  const { id, meta, received } = ownUpload(ctx);
+  if (pieceBusy.has(id)) throw new HttpError(409, 'A piece of this upload is still arriving. Try again in a moment.', { busy: true });
+  if (received !== meta.size) throw new HttpError(409, `The upload is not finished: ${received} of ${meta.size} bytes have arrived.`, { busy: true }); // the app asks GET received and carries on
+  const plan = checkUpload(ctx, meta);
+  const stored = storedName(plan), dest = path.join(UPLOAD_DIR, stored);
+  fs.renameSync(partialFile(id), dest);
+  let out;
+  try { out = (plan.target === 'media' ? finishMediaUpload : finishFileUpload)(ctx, plan, stored, received); }
+  catch (e) { try { fs.renameSync(dest, partialFile(id)); } catch { fs.rm(dest, () => {}); } throw e; } // nothing recorded: the partial is put back
+  try { fs.rmSync(partialMeta(id), { force: true }); } catch (e) { console.error('  Could not remove a finished upload record:', e.message); }
+  return out;
 });
 
 // ---- trading devices & podcast

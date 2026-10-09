@@ -149,6 +149,7 @@ Everything is inside the **`data`** folder next to `server.js`:
 
 - `data/dentflow.db` — the database (projects, submissions, signatures, requests, users…)
 - `data/uploads/` — every uploaded file
+- `data/upload-partials/` — big files (over 50 MB) that are still on their way up, in pieces. They are not needed in a backup, and anything left there for a day is cleared by DentFlow itself
 
 **Backup = copy the `data` folder** somewhere safe (an external drive, a network share, OneDrive/Google Drive folder). Do it daily or weekly with a scheduled copy. To restore, put the folder back and start DentFlow.
 
