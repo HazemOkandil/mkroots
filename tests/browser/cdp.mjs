@@ -244,11 +244,29 @@ class Browser {
     if (this.child.exitCode === null && this.child.signalCode === null) killTree(this.child.pid);
     await Promise.race([exited, sleep(3000)]);
     process.removeListener('exit', this.onExit);
+    this.release?.(); // the computer may sleep again
     for (let i = 0; i < 20; i++) { try { fs.rmSync(this.userDataDir, { recursive: true, force: true }); break; } catch { await sleep(250); } }
   }
 }
 
 function killTree(pid) { try { spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* already gone */ } }
+
+// Keeps the computer awake while a browser check runs. A laptop left alone goes into Modern Standby (Task 36: at 20:33:53 the
+// System log shows "The system is entering Modern Standby" and the whole-app sweep froze until 21:01, every DevTools command
+// timing out; the same freeze explains the old smoke "107 s, then every later test failed"). A helper PowerShell asks Windows
+// for ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED, the request a video player makes. It changes no setting and
+// ends with the helper: when the browser closes, or when this test process exits. Closing the lid still sleeps the laptop.
+function keepAwake() {
+  if (process.platform !== 'win32') return () => {};
+  const script = "Add-Type -Name Power -Namespace DentFlowTests -MemberDefinition '[DllImport(\"kernel32.dll\")] public static extern uint SetThreadExecutionState(uint f);'; [void][DentFlowTests.Power]::SetThreadExecutionState([uint32]2147483651); [void][Console]::In.ReadLine()";
+  let helper;
+  try { helper = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', script], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true }); } catch { return () => {}; }
+  helper.on('error', () => {});
+  helper.unref(); helper.stdin.unref?.();
+  const release = () => { try { helper.stdin.end('\n'); } catch { /* gone */ } if (helper.exitCode === null) killTree(helper.pid); process.removeListener('exit', release); };
+  process.on('exit', release);
+  return release;
+}
 
 export async function launchEdge({ edgePath = process.env.EDGE_PATH || DEFAULT_EDGE } = {}) {
   if (!fs.existsSync(edgePath)) throw new Error(`Microsoft Edge was not found at ${edgePath}. Set EDGE_PATH to msedge.exe.`);
@@ -272,6 +290,8 @@ export async function launchEdge({ edgePath = process.env.EDGE_PATH || DEFAULT_E
     }
     const ws = new WebSocket(wsUrl);
     await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', () => reject(new Error('Could not connect to the Edge DevTools socket.')), { once: true }); });
-    return new Browser(child, new Connection(ws), userDataDir, onExit);
+    const browser = new Browser(child, new Connection(ws), userDataDir, onExit);
+    browser.release = keepAwake();
+    return browser;
   } catch (e) { killTree(child.pid); await sleep(300); cleanup(); throw e; }
 }
