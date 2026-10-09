@@ -19,8 +19,28 @@ set "DFT_NOTE=%DFT_LIVE%\data\verified-backup-before-1.2.txt"
 rem ---- 1. DentFlow must be closed: nothing listens on the port, no node.exe runs this folder's server.js,
 rem         and no program has the database open
 echo Checking that DentFlow is closed...
-powershell -NoProfile -Command "$port=[int]$env:DF_LIVE_PORT; $live=$env:DFT_LIVE; $why=@(); try { if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue).Count -gt 0) { $why+=('a program is listening on port '+$port) } } catch { $why+=('the port could not be checked: '+$_.Exception.Message) }; $me=($live+'\server.js').ToLowerInvariant(); try { foreach ($p in @(Get-CimInstance Win32_Process -Filter 'Name=''node.exe''' -ErrorAction Stop)) { $c=[string]$p.CommandLine; if ($c.Replace('/','\').ToLowerInvariant().Contains($me)) { $why+=('node.exe (process '+$p.ProcessId+') runs '+$live+'\server.js') } } } catch { $why+=('the running programs could not be checked: '+$_.Exception.Message) }; $db=$live+'\data\dentflow.db'; if (Test-Path -LiteralPath $db) { try { $f=[IO.File]::Open($db,'Open','Read','None'); $f.Close() } catch { $why+='data\dentflow.db is open in another program' } }; foreach ($w in $why) { Write-Output ('  - '+$w) }; if ($why.Count -gt 0) { exit 1 }; exit 0"
+powershell -NoProfile -Command "$port=[int]$env:DF_LIVE_PORT; $live=$env:DFT_LIVE; $why=@(); try { if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop).Count -gt 0) { $why+=('a program is listening on port '+$port) } } catch { if ([string]$_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { $why+=('port '+$port+' could not be checked, so DentFlow may still be running: '+$_.Exception.Message) } }; $me=($live+'\server.js').ToLowerInvariant(); try { foreach ($p in @(Get-CimInstance Win32_Process -Filter 'Name=''node.exe''' -ErrorAction Stop)) { $c=[string]$p.CommandLine; if ($c.Replace('/','\').ToLowerInvariant().Contains($me)) { $why+=('node.exe (process '+$p.ProcessId+') runs '+$live+'\server.js') } } } catch { $why+=('the running programs could not be checked: '+$_.Exception.Message) }; $db=$live+'\data\dentflow.db'; if (Test-Path -LiteralPath $db) { try { $f=[IO.File]::Open($db,'Open','Read','None'); $f.Close() } catch { $why+='data\dentflow.db is open in another program' } }; foreach ($w in $why) { Write-Output ('  - '+$w) }; if ($why.Count -gt 0) { exit 1 }; exit 0"
 if errorlevel 1 goto running
+
+rem ---- the date and time for the folder name (to the minute) and for a set-aside note (to the second)
+set "DFT_STAMP="
+set "DFT_STAMPS="
+for /f "tokens=1,2" %%T in ('powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM-dd-HHmm yyyy-MM-dd-HHmmss'"') do (
+  set "DFT_STAMP=%%T"
+  set "DFT_STAMPS=%%U"
+)
+if not defined DFT_STAMPS (
+  echo The date and time could not be read.
+  goto notverified
+)
+
+rem An older note must never stand in for this backup. It is set aside before anything else can fail,
+rem so only a fully verified run leaves a note behind.
+if exist "%DFT_NOTE%" ren "%DFT_NOTE%" "verified-backup-before-1.2.replaced-%DFT_STAMPS%.txt"
+if exist "%DFT_NOTE%" (
+  echo The older data\verified-backup-before-1.2.txt could not be renamed. Remove it by hand, then run this again.
+  goto notverified
+)
 
 rem ---- the tools and the data must be where this file expects them
 where node >nul 2>nul
@@ -42,12 +62,6 @@ echo Checking the free space...
 powershell -NoProfile -Command "$data=Join-Path $env:DFT_LIVE 'data'; $need=[int64]1GB; foreach ($n in @('dentflow.db','dentflow.db-wal')) { $p=Join-Path $data $n; if (Test-Path -LiteralPath $p) { $need+=(Get-Item -LiteralPath $p).Length } }; foreach ($d in @('uploads','branding')) { $p=Join-Path $data $d; if (Test-Path -LiteralPath $p) { $s=(Get-ChildItem -LiteralPath $p -Recurse -File -Force | Measure-Object -Property Length -Sum).Sum; if ($s) { $need+=[int64]$s } } }; try { $root=[IO.Path]::GetPathRoot([IO.Path]::GetFullPath($env:DF_BACKUP_ROOT)); $free=(New-Object IO.DriveInfo $root).AvailableFreeSpace } catch { Write-Output ('  The free space for '+$env:DF_BACKUP_ROOT+' could not be measured; continuing.'); exit 0 }; Write-Output ('  Needed: '+[math]::Round($need/1GB,2)+' GB. Free on '+$root+': '+[math]::Round($free/1GB,2)+' GB.'); if ($free -lt $need) { Write-Output '  Not enough free space. Free some space on that drive, then run this again.'; exit 1 }; exit 0"
 if errorlevel 1 goto notverified
 
-set "DFT_STAMP="
-for /f "delims=" %%T in ('powershell -NoProfile -Command "Get-Date -Format yyyy-MM-dd-HHmm"') do set "DFT_STAMP=%%T"
-if not defined DFT_STAMP (
-  echo The date and time could not be read.
-  goto notverified
-)
 set "DFT_DIR=%DF_BACKUP_ROOT%\before-1.2-%DFT_STAMP%"
 if exist "%DFT_DIR%" (
   echo "%DFT_DIR%" already exists. Wait one minute, then run this again.
@@ -59,13 +73,6 @@ if errorlevel 1 (
   goto notverified
 )
 echo Backup folder: "%DFT_DIR%"
-
-rem An older note must not stand in for this backup: only a fully verified run leaves a note behind.
-if exist "%DFT_NOTE%" ren "%DFT_NOTE%" "verified-backup-before-1.2.replaced-%DFT_STAMP%.txt"
-if exist "%DFT_NOTE%" (
-  echo The old data\verified-backup-before-1.2.txt could not be renamed.
-  goto notverified
-)
 
 rem ---- 3. the database: a checked snapshot (the live files are only read) and its report
 echo.
@@ -109,6 +116,8 @@ exit /b 0
 :running
 echo.
 echo DentFlow is still running. Close it first (Ctrl+C, Y), then run this again.
+echo If the reason above is "data\dentflow.db is open in another program" while DentFlow is closed, another program
+echo (OneDrive, antivirus or backup software) may be holding the database: pause OneDrive, wait a minute, then run this again.
 echo.
 pause
 exit /b 1

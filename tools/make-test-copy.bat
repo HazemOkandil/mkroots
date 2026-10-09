@@ -123,6 +123,7 @@ call :writestart 1.2
 call :writestart 1.1
 if not exist "%DF_TEST_ROOT%\start-test-1.2.bat" goto failed
 if not exist "%DF_TEST_ROOT%\start-test-1.1.bat" goto failed
+if not "%DFT_SNAP%"=="0" goto notusable
 
 echo.
 echo TEST COPY READY in "%DF_TEST_ROOT%".
@@ -135,8 +136,22 @@ exit /b 0
 :notneutral
 rem never leave a copy that still has the live email and backup settings where a start file could pick it up
 ren "%DF_TEST_ROOT%\data\dentflow.db" "dentflow.db.not-neutralised" 2>nul
+if exist "%DF_TEST_ROOT%\data\dentflow.db" (
+  echo WARNING: the copy could not be neutralised AND could not be renamed. It may still hold the live email and backup
+  echo settings. Do not start anything from "%DF_TEST_ROOT%". Delete that folder by hand and call the builder.
+  goto failed
+)
 echo The copy could not be neutralised, so it was renamed dentflow.db.not-neutralised and no start files were made.
 goto failed
+
+:notusable
+echo.
+echo TEST COPY NOT USABLE: the check of the live data did not say RESULT: OK (see the lines above).
+echo The files were copied to "%DF_TEST_ROOT%", but its start files will refuse to start DentFlow.
+echo Do not continue with the update. Call the builder.
+echo.
+pause
+exit /b 1
 
 :stopped
 echo Stopped. The test copy in "%DF_TEST_ROOT%" is not finished. Run this again to make a fresh one.

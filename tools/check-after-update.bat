@@ -62,7 +62,10 @@ pause
 exit /b 0
 
 :failed
-echo If this was the go-live evening: close DentFlow, do not let staff in, and call the builder.
+echo Differences found, or the check could not finish (see the lines above).
+echo - On the update evening: close DentFlow, do not let staff in, and call the builder.
+echo - During a rollback to 1.1 (R1): differences are expected, because staff have worked since the update.
+echo   Only "RESULT: OK" in the data check matters then. If it says PROBLEM, call the builder.
 echo.
 pause
 exit /b 1

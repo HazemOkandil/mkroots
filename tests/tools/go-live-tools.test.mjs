@@ -126,6 +126,16 @@ function packageFilter(src) {
 }
 const backupDirs = (root) => (fs.existsSync(root) ? fs.readdirSync(root).filter((n) => n.startsWith('before-1.2-')) : []);
 const noteFile = () => path.join(LIVE, 'data', 'verified-backup-before-1.2.txt');
+const replacedNotes = () => fs.readdirSync(path.join(LIVE, 'data')).filter((n) => /^verified-backup-before-1\.2\.replaced-\d{4}-\d{2}-\d{2}-\d{6}\.txt$/.test(n));
+
+// Holds a file open without any sharing (as an open editor, antivirus or OneDrive can), until release() is called.
+async function holdOpen(file) {
+  assert.ok(underTmp(file));
+  const holder = spawn('powershell', ['-NoProfile', '-Command', `$f=[IO.File]::Open('${file.replace(/'/g, "''")}','Open','Read','None'); Write-Output LOCKED; [void][Console]::In.ReadLine(); $f.Close()`], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+  children.add(holder);
+  await new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('the lock holder did not start')), 30000); holder.stdout.on('data', (b) => { if (String(b).includes('LOCKED')) { clearTimeout(t); resolve(); } }); });
+  return async () => { holder.stdin.end('\n'); await new Promise((r) => holder.once('close', r)); children.delete(holder); };
+}
 
 before(async () => {
   if (!WINDOWS) return;
@@ -205,7 +215,7 @@ test("refuses while node.exe runs this folder's server.js (on another port, othe
     assert.equal(r.code, 1, r.out);
     assert.ok(r.out.includes(STILL_RUNNING), r.out);
     assert.match(r.out, /node\.exe \(process \d+\) runs /);
-    assert.ok(!/data\\dentflow\.db is open/.test(r.out), 'this server uses other data, so only its command line gives it away');
+    assert.ok(!/^\s+- data\\dentflow\.db is open/m.test(r.out), 'this server uses other data, so only its command line gives it away');
     assert.deepEqual(backupDirs(backupRoot), []);
   } finally { await s.stop(); rmrf(other); }
 });
@@ -217,7 +227,8 @@ test('refuses while a DentFlow started as "node server.js" in this folder has th
     const r = await runBat(path.join(LIVE, 'tools', 'backup-before-update.bat'), await envFor({ backupRoot }));
     assert.equal(r.code, 1, r.out);
     assert.ok(r.out.includes(STILL_RUNNING), r.out);
-    assert.ok(r.out.includes('data\\dentflow.db is open in another program'), r.out);
+    assert.match(r.out, /^\s+- data\\dentflow\.db is open in another program\r?$/m);
+    assert.ok(r.out.includes('(OneDrive, antivirus or backup software)'), 'the hint for a database held by another program');
     assert.deepEqual(backupDirs(backupRoot), []);
   } finally { await s.stop(); }
 });
@@ -235,16 +246,90 @@ test('broken data (an uploaded file is missing): BACKUP NOT VERIFIED and no note
     assert.ok(!r.out.includes('BACKUP VERIFIED'), r.out);
     assert.ok(r.out.includes(`MISSING ${UPLOAD}`), r.out);
     assert.ok(!fs.existsSync(noteFile()), 'no note');
-    const replaced = fs.readdirSync(path.join(LIVE, 'data')).filter((n) => /^verified-backup-before-1\.2\.replaced-\d{4}-\d{2}-\d{2}-\d{4}\.txt$/.test(n));
+    const replaced = replacedNotes();
     assert.equal(replaced.length, 1, 'the older note was renamed, not deleted');
     fs.rmSync(path.join(LIVE, 'data', replaced[0]));
   } finally { fs.renameSync(aside, file); }
+});
+
+test('an older note is set aside before anything can fail: a same-minute refusal leaves no valid note', opts, async () => {
+  const backupRoot = path.join(BASE, 'backups-same-minute');
+  // the tool names its folder after the current minute; pre-create this minute and the next two, so it must refuse
+  const p2 = (x) => String(x).padStart(2, '0');
+  const stamp = (d) => `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`;
+  const now = Date.now();
+  for (const k of [0, 1, 2]) fs.mkdirSync(path.join(backupRoot, 'before-1.2-' + stamp(new Date(now + k * 60000))), { recursive: true });
+  fs.writeFileSync(noteFile(), 'an older note from a run that was verified last week');
+  const r = await runBat(path.join(LIVE, 'tools', 'backup-before-update.bat'), await envFor({ backupRoot }));
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes('already exists. Wait one minute, then run this again.'), r.out);
+  assert.ok(r.out.includes(NOT_VERIFIED), r.out);
+  assert.equal(backupDirs(backupRoot).length, 3, 'no new folder');
+  assert.ok(!fs.existsSync(noteFile()), 'the older note no longer authorises anything');
+  const replaced = replacedNotes();
+  assert.equal(replaced.length, 1);
+  assert.equal(fs.readFileSync(path.join(LIVE, 'data', replaced[0]), 'utf8'), 'an older note from a run that was verified last week');
+  fs.rmSync(path.join(LIVE, 'data', replaced[0]));
+});
+
+test('a robocopy failure (an upload held open) gives NOT VERIFIED and no note, although the report says RESULT: OK', opts, async () => {
+  const backupRoot = path.join(BASE, 'backups-copyfail');
+  const release = await holdOpen(path.join(LIVE, 'data', 'uploads', UPLOAD));
+  let r;
+  try { r = await runBat(path.join(LIVE, 'tools', 'backup-before-update.bat'), await envFor({ backupRoot })); } finally { await release(); }
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes(NOT_VERIFIED), r.out);
+  assert.ok(r.out.includes('failed.'), r.out);
+  const [dir] = backupDirs(backupRoot);
+  assert.equal(fs.readFileSync(path.join(backupRoot, dir, 'report.txt'), 'utf8').trimEnd().split('\n').at(-1), 'RESULT: OK', 'only the copy gate stopped it');
+  assert.ok(!fs.existsSync(noteFile()), 'no note');
+});
+
+test('the RESULT: OK, exit-code and SHA256 gates each stop the note on their own (a stub dbcheck in the fixture)', opts, async () => {
+  const real = path.join(LIVE, 'server-setup', 'dbcheck.js'); const saved = path.join(BASE, 'dbcheck.js.real');
+  fs.renameSync(real, saved);
+  // test-only stand-in: writes a report the way dbcheck does (--out), with one gate broken per STUB_MODE
+  fs.writeFileSync(real, [
+    "const fs = require('fs'); const a = process.argv.slice(2); const mode = process.env.STUB_MODE;",
+    "fs.writeFileSync(a[2], 'stub copy');",
+    "const lines = mode === 'no-sha' ? [] : ['SHA256 ' + 'a'.repeat(64)];",
+    "lines.push('INTEGRITY ok', 'FILES present=0 missing=0 bytes=0', mode === 'no-ok' ? 'RESULT: PROBLEM (stub)' : 'RESULT: OK');",
+    "fs.writeFileSync(a[a.indexOf('--out') + 1], lines.join('\\n') + '\\n'); console.log(lines.join('\\n'));",
+    "process.exit(mode === 'exit1' ? 1 : 0);",
+  ].join('\n'));
+  try {
+    // control: with every gate satisfied the same stub gives BACKUP VERIFIED, so each failure below is caused by its one gate
+    const control = await runBat(path.join(LIVE, 'tools', 'backup-before-update.bat'), await envFor({ backupRoot: path.join(BASE, 'backups-stub-ok'), STUB_MODE: 'ok' }));
+    assert.equal(control.code, 0, control.out);
+    assert.ok(control.out.includes('BACKUP VERIFIED') && fs.existsSync(noteFile()), control.out);
+    fs.rmSync(noteFile());
+    for (const mode of ['no-ok', 'exit1', 'no-sha']) {
+      const backupRoot = path.join(BASE, 'backups-stub-' + mode);
+      const r = await runBat(path.join(LIVE, 'tools', 'backup-before-update.bat'), await envFor({ backupRoot, STUB_MODE: mode }));
+      assert.equal(r.code, 1, `${mode}:\n${r.out}`);
+      assert.ok(r.out.includes(NOT_VERIFIED) && !r.out.includes('BACKUP VERIFIED'), `${mode}:\n${r.out}`);
+      assert.ok(!fs.existsSync(noteFile()), `${mode}: no note`);
+      assert.equal(backupDirs(backupRoot).length, 1, `${mode}: it got as far as the copy`);
+    }
+  } finally { fs.rmSync(real, { force: true }); fs.renameSync(saved, real); }
 });
 
 let happyRoot, happyDir;
 test('happy path: BACKUP VERIFIED, a complete dated folder, and the note', opts, async () => {
   happyRoot = path.join(BASE, 'backups');
   const liveDb = path.join(LIVE, 'data', 'dentflow.db');
+  // as on the evening: 1.1 has just written something and was stopped without a clean close, so the newest rows
+  // live only in the -wal file next to the database
+  const s = await startServer(LIVE, { dataDir: path.join(LIVE, 'data') });
+  try {
+    const base = `http://127.0.0.1:${s.port}`;
+    const login = await fetch(base + '/api/login', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: 'ceo@dentflow.local', password: 'demo1234' }) });
+    assert.equal(login.status, 200);
+    const cookie = login.headers.getSetCookie().map((c) => c.split(';')[0]).join('; ');
+    const made = await fetch(base + '/api/projects', { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ name: 'WAL ONLY PROJECT', department_id: 1 }) });
+    assert.ok(made.ok, `create project: ${made.status} ${await made.text()}`);
+  } finally { await s.stop(); }
+  assert.ok(fs.statSync(liveDb + '-wal').size > 0, 'the newest rows are in the -wal');
   const before = sha(liveDb);
   const r = await runBat(path.join(LIVE, 'tools', 'backup-before-update.bat'), await envFor({ backupRoot: happyRoot }));
   assert.equal(r.code, 0, r.out);
@@ -269,6 +354,9 @@ test('happy path: BACKUP VERIFIED, a complete dated folder, and the note', opts,
   assert.match(note, /\b[0-9a-f]{64}\b/);
   assert.ok(note.includes(dbSha), 'the note carries the sha256 of the database copy');
   assert.equal(sha(liveDb), before, 'the live database file was only read');
+  assert.ok(fs.existsSync(liveDb + '-wal'), 'the live -wal is left where it was');
+  const copy = new DatabaseSync(path.join(happyDir, 'dentflow.db'), { readOnly: true });
+  try { assert.equal(copy.prepare(`SELECT COUNT(*) n FROM projects WHERE name='WAL ONLY PROJECT'`).get().n, 1, 'the row that was only in the -wal is in the backup'); } finally { copy.close(); }
 });
 
 test('make-test-copy: a fresh, neutralised test copy with both start files; a second run renames the first', opts, async () => {
@@ -326,6 +414,23 @@ test('make-test-copy: a fresh, neutralised test copy with both start files; a se
   assert.ok(fs.existsSync(path.join(testRoot, 'data', 'dentflow.db')) && fs.existsSync(path.join(testRoot, 'start-test-1.2.bat')), 'a fresh copy was made');
 });
 
+test('make-test-copy: when the live data check says PROBLEM, the copy is reported as not usable and the tool exits 1', opts, async () => {
+  const testRoot = path.join(BASE, 'testcopy-problem');
+  const file = path.join(LIVE, 'data', 'uploads', UPLOAD); const aside = path.join(BASE, UPLOAD);
+  fs.renameSync(file, aside);
+  let r;
+  try { r = await runBat(path.join(PKG, 'tools', 'make-test-copy.bat'), await envFor({ testRoot })); } finally { fs.renameSync(aside, file); }
+  assert.equal(r.code, 1, r.out);
+  assert.ok(r.out.includes('TEST COPY NOT USABLE'), r.out);
+  assert.ok(!r.out.includes('TEST COPY READY'), r.out);
+  // it is still neutralised, and its start file refuses at the data check
+  const conn = new DatabaseSync(path.join(testRoot, 'data', 'dentflow.db'), { readOnly: true });
+  try { assert.equal(conn.prepare(`SELECT value FROM settings WHERE key='smtp_host'`).get().value, ''); } finally { conn.close(); }
+  const c = await runBat(path.join(testRoot, 'start-test-1.2.bat'), { ...(await envFor({ testRoot })), DF_CHECK_ONLY: '1' }, { timeoutMs: 60000 });
+  assert.equal(c.code, 1, c.out);
+  assert.ok(!c.out.includes('DATA CHECK OK') && c.out.includes('DentFlow was not started'), c.out);
+});
+
 test('after the update: 1.2 starts on the data, then check-after-update says RESULT: OK and ALL SAME', opts, async () => {
   assert.ok(happyDir, 'needs the happy-path backup');
   // the update itself (spec 13.2 step 6): copy the package over the live folder
@@ -351,6 +456,23 @@ test('after the update: 1.2 starts on the data, then check-after-update says RES
   const none = await runBat(path.join(LIVE, 'tools', 'check-after-update.bat'), await envFor({ backupRoot: path.join(BASE, 'no-backups-here') }));
   assert.equal(none.code, 1, none.out);
   assert.ok(none.out.includes('No backup report was found'), none.out);
+
+  // several backup folders: it compares with the newest, and a difference there means exit 1 and DIFFERENCES
+  const several = path.join(BASE, 'backups-several');
+  const happyReport = fs.readFileSync(path.join(happyDir, 'report.txt'), 'utf8');
+  const older = path.join(several, 'before-1.2-2000-01-01-0000'); const newer = path.join(several, 'before-1.2-2000-01-01-0001');
+  fs.mkdirSync(older, { recursive: true }); fs.mkdirSync(newer, { recursive: true });
+  fs.writeFileSync(path.join(older, 'report.txt'), happyReport); // identical: comparing with this one would say ALL SAME
+  const tampered = happyReport.replace(/^TABLE projects rows=(\d+) maxrowid=(\d+)$/m, (_, n, m) => `TABLE projects rows=${Number(n) - 1} maxrowid=${Number(m) - 1}`);
+  assert.notEqual(tampered, happyReport);
+  fs.writeFileSync(path.join(newer, 'report.txt'), tampered); // as if one project was added after this backup
+  const diff = await runBat(path.join(LIVE, 'tools', 'check-after-update.bat'), await envFor({ backupRoot: several }));
+  assert.equal(diff.code, 1, diff.out);
+  assert.ok(diff.out.includes(`Compared with the backup "${newer}"`), diff.out);
+  assert.match(diff.out, /^DIFFERENT projects rows \d+ -> \d+/m);
+  assert.equal(diff.out.split(/\r?\n/).find((l) => l.startsWith('DIFFERENCES:')), 'DIFFERENCES: projects', diff.out);
+  assert.ok(!/^ALL SAME$/m.test(diff.out), diff.out);
+  assert.ok(diff.out.includes('Differences found') && diff.out.includes('During a rollback to 1.1 (R1): differences are expected'), diff.out);
 });
 
 test('the live start.bat sets REQUIRE_EXISTING_DB=1, so it refuses a missing database instead of creating an empty one', opts, async () => {

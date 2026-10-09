@@ -19,7 +19,8 @@
 // Release rules for the whole repository:
 //  * .sh files contain no \r, and every line of a .bat file ends in CRLF;
 //  * .gitattributes (required when .git exists) has "* text=auto eol=lf" and "*.bat text eol=crlf";
-//  * tools/dev/make-package.ps1 leaves out data, data-*, tests, dist, .git, docs\superpowers, node_modules and tools\dev,
+//  * tools/dev/make-package.ps1 leaves out data, data-*, tests, dist, .git, .superpowers, .claude, docs\superpowers,
+//    node_modules and tools\dev,
 //    and no script that goes into the package imports a file that is left out.
 const fs = require('node:fs');
 const path = require('node:path');
@@ -192,7 +193,7 @@ else {
     // the same rule as make-package.ps1: a path is left out when it, or a folder above it, is -like a pattern (* = anything, case-insensitive)
     const res = patterns.map((p) => new RegExp('^' + [...p].map((c) => (c === '*' ? '.*' : c === '?' ? '.' : c.replace(/[.+^${}()|[\]\\]/g, '\\$&'))).join('') + '$', 'i'));
     const excluded = (rel) => { const parts = rel.split(/[\\/]/); for (let i = 1; i <= parts.length; i++) { const pre = parts.slice(0, i).join('\\'); if (res.some((x) => x.test(pre))) return true; } return false; };
-    for (const must of ['data', 'data-demo', 'data-set-aside', 'tests', 'dist', '.git', 'docs\\superpowers', 'node_modules', 'tools\\dev']) {
+    for (const must of ['data', 'data-demo', 'data-set-aside', 'tests', 'dist', '.git', '.superpowers', '.claude', 'docs\\superpowers', 'node_modules', 'tools\\dev']) {
       if (!excluded(must)) problem('tools/dev/make-package.ps1', `the package does not leave out "${must}"`);
     }
     for (const r of repoFiles) {

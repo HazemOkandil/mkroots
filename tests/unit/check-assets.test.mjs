@@ -127,6 +127,13 @@ test('release rule: the package must leave out tools\\dev (and the data, tests, 
   expectProblem(dir2, /the package does not leave out "data-demo"/);
 });
 
+test('release rule: the package must leave out the working notes (.superpowers, .claude), not only .git', () => {
+  const dir = fixture();
+  edit(path.join(dir, 'tools', 'dev', 'make-package.ps1'), (t) => t.replace("'.*'", "'.git'"));
+  expectProblem(dir, /make-package\.ps1: the package does not leave out "\.superpowers"/);
+  expectProblem(dir, /make-package\.ps1: the package does not leave out "\.claude"/);
+});
+
 test('release rule: make-package.ps1 is required in a Git checkout, not in an extracted package', () => {
   const dir = fixture();
   fs.rmSync(path.join(dir, 'tools', 'dev'), { recursive: true });
