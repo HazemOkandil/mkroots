@@ -376,6 +376,44 @@ test('partials live in upload-partials, never inside uploads/, and a backup does
   assert.deepEqual(s2.errors(), []);
 });
 
+test('a file left in uploads/ after a failed finish (it could not be put back) is never deleted, and the next complete records it there', async () => {
+  // The state unpark() leaves when the move back keeps failing, set up by hand: the bytes are in uploads/ under the server-made name
+  // and the open record names them. (The failing rename itself would need a fault hook in production code, which is not added.)
+  const buf = Buffer.from('%PDF-1.4\n%parked\n');
+  const s = await begin(dmem, { target: 'file', name: 'parked.pdf', size: buf.length, params: { kind: 'paper', project: proj, title: 'Parked' } }); assert.equal(s.status, 200, s.text);
+  const id = s.json.id;
+  assert.equal((await put(dmem, id, 0, buf)).status, 200);
+  const stored = crypto.randomBytes(12).toString('hex') + '.pdf';
+  fs.renameSync(path.join(d.dataDir, 'upload-partials', id), path.join(d.dataDir, 'uploads', stored));
+  const metaFile = path.join(d.dataDir, 'upload-partials', `${id}.json`);
+  fs.writeFileSync(metaFile, JSON.stringify({ ...JSON.parse(fs.readFileSync(metaFile, 'utf8')), stored }));
+  assert.deepEqual((await dmem.req('GET', `/api/uploads/${id}`)).json, { received: buf.length, size: buf.length });
+  assert.deepEqual(res(await put(dmem, id, buf.length, Buffer.from('x'))), [409, NOT_NEXT]);
+  assert.equal((await dlead.req('POST', `/api/uploads/${id}/complete`, {})).status, 404, 'still only the owner');
+  const done = await dmem.req('POST', `/api/uploads/${id}/complete`, {}); assert.equal(done.status, 200, done.text);
+  const row = (await dmem.req('GET', `/api/projects/${proj}`)).json.papers.filter((f) => f.title === 'Parked');
+  assert.equal(row.length, 1); assert.equal(row[0].stored_name, stored, 'recorded where it is');
+  const dl = await fetch(`${d.base}/api/files/${done.json.id}/download`, { headers: { cookie: dmem.cookie } });
+  assert.equal(sha(Buffer.from(await dl.arrayBuffer())), sha(buf));
+  assert.deepEqual((await dmem.req('POST', `/api/uploads/${id}/complete`, {})).json, done.json, 'and answers again like any finished upload');
+  // a parked upload that is cancelled loses its record, never the file
+  const s2 = await begin(dmem, { target: 'file', name: 'parked2.pdf', size: 3, params: { kind: 'paper', project: proj, title: 'Parked 2' } });
+  assert.equal((await put(dmem, s2.json.id, 0, Buffer.from('abc'))).status, 200);
+  const stored2 = crypto.randomBytes(12).toString('hex') + '.pdf';
+  fs.renameSync(path.join(d.dataDir, 'upload-partials', s2.json.id), path.join(d.dataDir, 'uploads', stored2));
+  const meta2 = path.join(d.dataDir, 'upload-partials', `${s2.json.id}.json`);
+  fs.writeFileSync(meta2, JSON.stringify({ ...JSON.parse(fs.readFileSync(meta2, 'utf8')), stored: stored2 }));
+  assert.deepEqual((await dmem.req('DELETE', `/api/uploads/${s2.json.id}`)).json, { ok: true });
+  assert.ok(fs.existsSync(path.join(d.dataDir, 'uploads', stored2)), 'the file is never deleted');
+  // a record naming something that is not a server-made name in uploads/ is not believed
+  const s3 = await begin(dmem, { target: 'file', name: 'evil.pdf', size: 3, params: { kind: 'paper', project: proj, title: 'Evil' } });
+  const meta3 = path.join(d.dataDir, 'upload-partials', `${s3.json.id}.json`);
+  fs.rmSync(path.join(d.dataDir, 'upload-partials', s3.json.id));
+  fs.writeFileSync(meta3, JSON.stringify({ ...JSON.parse(fs.readFileSync(meta3, 'utf8')), stored: '../dentflow.db' }));
+  assert.equal((await dmem.req('GET', `/api/uploads/${s3.json.id}`)).status, 404);
+  await cancelAll(dmem, [s3.json.id]);
+});
+
 test('a partial whose mtime is 25 h old is gone after a restart; a fresh one stays and resumes', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-t33sw-'));
   let s = null;
@@ -397,9 +435,12 @@ test('a partial whose mtime is 25 h old is gone after a restart; a fresh one sta
     fs.utimesSync(path.join(dir, 'upload-partials', `${doneOld}.done.json`), hourAgo, hourAgo);
     // leftovers that are not partials are never touched; an orphan record without its partial is cleared
     fs.writeFileSync(path.join(dir, 'upload-partials', 'README.txt'), 'not a partial');
+    // a kept reply's temp file left by a crash between its write and its rename (review N4)
+    fs.writeFileSync(path.join(dir, 'upload-partials', `${doneNew}.done.json.tmp`), '{"half":');
     s = await startDemo({ dataDir: dir, args: [] });
     {
       const left = partials(dir);
+      assert.ok(!left.includes(`${doneNew}.done.json.tmp`), 'the leftover temp file is swept');
       assert.deepEqual(left.filter((f) => f.startsWith(old)), [], 'the 25 h old partial and its record are gone');
       assert.ok(left.includes(fresh), 'the fresh partial stays');
       assert.ok(left.includes('README.txt'));

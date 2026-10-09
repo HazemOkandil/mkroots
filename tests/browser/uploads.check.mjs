@@ -5,6 +5,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import http from 'node:http';
 import { startDemo } from '../helpers/demo-server.mjs';
 import { startExpiryProxy } from '../helpers/expiry-proxy.mjs';
 import { as, createProject } from '../helpers/client.mjs';
@@ -144,6 +145,56 @@ test('while a big upload runs, leaving the page asks first (beforeunload)', asyn
     assert.equal(await page.eval(ask), true, 'an upload in pieces running: the browser asks');
     await page.eval(`import('/js/core.js').then(({ S }) => { S.uploading = 0; return true; })`);
   } finally { await page.close(); }
+});
+
+// A stand-in for a weak signal between the browser and DentFlow (127.0.0.1 only): everything passes through, except that the PUTs at
+// offsets 0, step, 2·step … (`cuts` of them, once each) forward only `step` bytes of their body and then go silent. DentFlow cuts the
+// silent piece off after PIECE_IDLE_MS, and the browser's connection is then dropped too, as a phone losing its signal would see it.
+async function startWeakSignal(target, cuts, step) {
+  const t = new URL(target); const done = new Set(); const sockets = new Set();
+  const server = http.createServer((req, res) => {
+    const off = req.method === 'PUT' && req.url.startsWith('/api/uploads/') ? Number(new URL(req.url, 'http://x').searchParams.get('offset')) : -1;
+    const cut = off >= 0 && off % step === 0 && off / step < cuts && !done.has(off); if (cut) done.add(off);
+    let answered = false;
+    const up = http.request({ host: t.hostname, port: t.port, method: req.method, path: req.url, headers: req.headers, agent: false }, (ur) => { answered = true; res.writeHead(ur.statusCode, ur.headers); ur.pipe(res); });
+    const drop = () => { if (!answered) req.socket.destroy(); };
+    up.on('error', () => { if (cut) drop(); else if (!res.headersSent) { res.writeHead(502); res.end(); } });
+    if (cut) { up.on('close', drop); let sent = 0; req.on('data', (c) => { if (sent >= step) return; const part = c.subarray(0, step - sent); sent += part.length; up.write(part); if (sent >= step) req.pause(); }); }
+    else req.pipe(up);
+  });
+  server.on('connection', (s) => { sockets.add(s); s.on('close', () => sockets.delete(s)); });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { base: `http://127.0.0.1:${server.address().port}`, left: () => cuts - done.size, close: () => new Promise((r) => { for (const s of sockets) s.destroy(); server.close(() => r()); }) };
+}
+
+test('weak signal: four pieces cut off inside one piece, each after some progress, never give up; the upload completes (PIECE_IDLE_MS=3000)', async () => {
+  const s = await startDemo({ testCopy: false, env: { PIECE_IDLE_MS: '3000' } });
+  const weak = await startWeakSignal(s.base, 4, 5 * MiB);
+  const page = await edge.newPage({ width: 1440, height: 900 });
+  try {
+    const a = await as(s, 'admin'), lead = await as(s, 'dlead');
+    const pid = (await createProject(a, { name: 'T33 weak signal', department_id: DESIGN })).json.id;
+    await page.send('Network.enable', { maxPostDataSize: 1024 });
+    await page.goto(weak.base + '/');
+    await signIn(page, s, 'dlead');
+    await page.eval(`(() => { const a = new Uint8Array(${SIZE}); for (let i = 0; i < a.length; i++) a[i] = i % 251; window.__res = null; window.__notes = [];
+      import('/js/upload.js').then((m) => m.uploadFile(new File([a], 'site-survey.pdf', { type: 'application/pdf' }), 'file', { kind: 'paper', project: ${pid}, title: 'Survey on a weak signal' }, (pct, note) => { if (note) window.__notes.push(note); }))
+        .then((r) => { window.__res = { ok: r }; }, (e) => { window.__res = { err: e.message }; }); return true; })()`);
+    await page.waitFor('!!window.__res', 90000);
+    const res = await page.eval('window.__res');
+    assert.ok(res.ok && res.ok.size === SIZE, JSON.stringify(res));
+    assert.equal(weak.left(), 0, 'all four cut-offs happened (more than the 3 retries that make no progress)');
+    assert.ok((await page.eval('window.__notes')).includes(PAUSED));
+    const cutOff = page.requests.filter((r) => r.method === 'PUT' && /\/api\/uploads\//.test(r.url) && r.status === 0).length;
+    assert.ok(cutOff >= 4, `the page saw at least 4 pieces fail (${cutOff})`);
+    const gets = page.requests.filter((r) => r.method === 'GET' && /\/api\/uploads\/[0-9a-f]{32}$/.test(r.url)).length;
+    assert.ok(gets >= 4, `resumed from GET received after each cut (${gets}): ${page.requests.filter((r) => /\/api\/uploads/.test(r.url)).map((r) => `${r.method} ${r.url.replace(/^.*\/api/, '')} ${r.status}`).join(' | ')}`);
+    const row = (await lead.req('GET', `/api/projects/${pid}`)).json.papers.filter((f) => f.title === 'Survey on a weak signal');
+    assert.equal(row.length, 1);
+    const dl = await fetch(`${s.base}/api/files/${row[0].id}/download`, { headers: { cookie: lead.cookie } });
+    assert.equal(crypto.createHash('sha256').update(Buffer.from(await dl.arrayBuffer())).digest('hex'), expected, 'the bytes match');
+  } finally { await page.close(); await weak.close(); await s.stop(); }
+  assert.deepEqual(s.errors(), []);
 });
 
 test('the cloud sign-in runs out between pieces (no dialog open): the banner shows instead of a reload, the upload waits, and carries on after signing in again', async () => {

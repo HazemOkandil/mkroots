@@ -68,7 +68,7 @@ export async function xhrUpload(url, file, onProgress) {
 // A file over PIECE goes up as pieces of PIECE through /api/uploads, so no request is over Cloudflare's 100 MB limit (Stage 2), and a
 // dropped connection costs at most one piece. The same value as PIECE in server.js.
 export const PIECE = 52428800;
-const BACKOFF_MS = [1000, 2000, 4000]; // each piece is retried up to 3 times
+const BACKOFF_MS = [1000, 2000, 4000]; // up to 3 retries in a row that make no progress (a retry that moved the upload on starts the count again)
 const PAUSED = 'Paused, resuming…';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // uploadFile(file, 'file' | 'media', params, onProgress(pct, note?)): the route's own params (kind/project/department/title for 'file',
@@ -136,7 +136,9 @@ async function pieceUpload(file, target, params, onProgress) {
       } catch { r = null; }
       if (r && r.ours && r.status >= 200 && r.status < 300) {
         if (step === 'complete') { show(file.size); return r.data; }
-        received = Number(r.data.received) || 0; known = true; if (step === 'put') { tries = 0; busyWaits = 0; busyMs = 0; }
+        const was = received; received = Number(r.data.received) || 0; known = true;
+        if (step === 'put') { tries = 0; busyWaits = 0; busyMs = 0; }
+        else if (step === 'ask' && received > was) tries = 0; // a cut-off piece that still moved the upload on (weak signal): only tries that get nowhere count
         show(received); continue; // (after a complete whose answer was lost, GET says everything arrived and complete answers again)
       }
       let how = await pieceFailure(r, step);

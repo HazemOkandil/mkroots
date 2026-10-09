@@ -2122,7 +2122,7 @@ const DISK_SPARE = 2 * 1024 * 1048576; // POST /api/uploads needs the file's siz
 // a word (a phone changing network) never holds the upload. Missing, non-finite or <= 0: 60 s; otherwise kept within 1 s .. 10 min.
 const pieceIdleMs = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(600000, Math.max(1000, n)) : 60000; };
 const PIECE_IDLE_MS = pieceIdleMs(process.env.PIECE_IDLE_MS);
-const UPLOAD_ID = /^[0-9a-f]{32}$/, PARTIAL_NAME = /^([0-9a-f]{32})(\.json|\.done\.json)?$/;
+const UPLOAD_ID = /^[0-9a-f]{32}$/, PARTIAL_NAME = /^([0-9a-f]{32})(\.json|\.done\.json|\.done\.json\.tmp)?$/;
 const NOT_NEXT = 'This piece does not continue the upload.', UPLOAD_GONE = 'This upload is no longer there. Start it again.';
 const PIECE_BUSY = 'Another piece of this upload is still arriving. Try again in a moment.';
 // The uploads a piece is being written to right now (id -> { cancelled }). One piece at a time per upload: a second one is refused with
@@ -2132,6 +2132,10 @@ const partialFile = (id) => path.join(PARTIAL_DIR, id), partialMeta = (id) => pa
 const readJsonFile = (f) => { try { const m = JSON.parse(fs.readFileSync(f, 'utf8')); return m && typeof m === 'object' ? m : null; } catch { return null; } };
 const readPartialMeta = (id) => readJsonFile(partialMeta(id));
 const partialSize = (id) => { try { return fs.statSync(partialFile(id)).size; } catch { return null; } };
+// "Parked": a finish failed after the file was moved into uploads/ and it could not be moved back. The record then names it (stored),
+// and the next complete records it where it is. The size of that file, or null.
+const PARKED_NAME = /^[0-9a-f]{24,28}(\.[^\\/]{0,12})?$/;
+const parkedSize = (meta) => { if (!meta || typeof meta.stored !== 'string' || !PARKED_NAME.test(meta.stored) || path.basename(meta.stored) !== meta.stored) return null; try { return fs.statSync(path.join(UPLOAD_DIR, meta.stored)).size; } catch { return null; } };
 const mtimeOf = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
 const rmQuiet = (f) => { try { fs.rmSync(f, { force: true }); } catch (e) { console.error('  Could not remove an unfinished upload:', e.message); } };
 function dropPartial(id) { rmQuiet(partialFile(id)); rmQuiet(partialMeta(id)); }
@@ -2143,8 +2147,10 @@ function ownUpload(ctx) {
   const done = readJsonFile(partialDone(id));
   if (done) { if (done.user_id !== ctx.user.id) notFound(UPLOAD_GONE); return { id, done }; }
   const meta = readPartialMeta(id); if (!meta || meta.user_id !== ctx.user.id) notFound(UPLOAD_GONE);
-  const received = partialSize(id); if (received == null) notFound(UPLOAD_GONE);
-  return { id, meta, received };
+  let received = partialSize(id), parked = false;
+  if (received == null) { received = parkedSize(meta); parked = received != null; }
+  if (received == null) notFound(UPLOAD_GONE);
+  return { id, meta, received, parked };
 }
 // Deletes the partials (and their records) last written more than 24 h before nowMs, any half of a pair whose other half is gone, and
 // finished records older than 1 h. A partial whose piece is being written is never touched. Files with other names are left alone.
@@ -2156,9 +2162,16 @@ function sweepPartials(nowMs = Date.now()) {
   for (const id of ids) {
     if (pieceBusy.has(id)) continue;
     const doneAt = mtimeOf(partialDone(id)); if (doneAt != null && nowMs - doneAt > DONE_KEEP_MS) { rmQuiet(partialDone(id)); n++; }
-    const at = mtimeOf(partialFile(id)), hasMeta = !!readPartialMeta(id);
-    if (at == null && !hasMeta) continue; // nothing open under this id (a finished record alone)
-    if (at == null || !hasMeta || nowMs - at > PARTIAL_MAX_AGE_MS) { dropPartial(id); n++; }
+    // a kept reply's temp file exists only inside one synchronous complete, so any the sweep sees is left over from a crash
+    if (mtimeOf(partialDone(id) + '.tmp') != null) { rmQuiet(partialDone(id) + '.tmp'); n++; }
+    const meta = readPartialMeta(id), parked = parkedSize(meta);
+    let at = mtimeOf(partialFile(id));
+    if (at == null && parked != null) at = mtimeOf(partialMeta(id)); // the bytes are parked in uploads/ (see complete): aged by the record
+    if (at == null && !meta) continue; // nothing open under this id (a finished record alone)
+    if (at == null || !meta || nowMs - at > PARTIAL_MAX_AGE_MS) {
+      if (parked != null) console.error(`  An unfinished upload's file was left in uploads as ${meta.stored} (it could not be put back after a failed finish); it is not deleted.`);
+      dropPartial(id); n++;
+    }
   }
   return n;
 }
@@ -2175,7 +2188,7 @@ function appendPiece(req, file, start, room) {
     const idle = setTimeout(() => { halt('gone'); req.destroy(); }, PIECE_IDLE_MS); // restarted by every chunk
     req.on('data', (c) => { if (stop) return; idle.refresh(); if (n + c.length > room) return halt('over'); n += c.length; if (!ws.write(c)) req.pause(); });
     ws.on('drain', () => { if (!stop) { idle.refresh(); req.resume(); } }); // a slow disk is not a silent sender
-    req.on('end', () => { if (!stop) ws.end(); });
+    req.on('end', () => { clearTimeout(idle); if (!stop) ws.end(); }); // all of it arrived: a slow flush to disk is not a silent sender
     req.on('close', () => { if (!req.complete) halt('gone'); });
     req.on('error', () => halt('gone'));
     ws.on('error', (e) => { if (!stop) stop = e; }); // the stream closes itself next
@@ -2202,7 +2215,7 @@ route('POST', '/api/uploads', (ctx) => {
   const mine = fs.readdirSync(PARTIAL_DIR).filter((f) => /^[0-9a-f]{32}\.json$/.test(f)).map((f) => f.slice(0, 32)).filter((id) => { const m = readPartialMeta(id); return m && m.user_id === ctx.user.id; });
   let open = 0;
   for (const id of mine) {
-    const at = mtimeOf(partialFile(id));
+    let at = mtimeOf(partialFile(id)); if (at == null && parkedSize(readPartialMeta(id)) != null) at = mtimeOf(partialMeta(id));
     if (!pieceBusy.has(id) && (at == null || Date.now() - at > ABANDONED_MS)) dropPartial(id); else open++;
   }
   if (open >= MAX_OPEN_UPLOADS) throw new HttpError(429, 'You already have 3 uploads in progress. Wait for one to finish.');
@@ -2219,8 +2232,8 @@ route('GET', '/api/uploads/:uid', (ctx) => {
 });
 // One piece, appended at ?offset=N. N must be what has arrived so far, so a piece resent after a lost answer is refused, never doubled.
 route('PUT', '/api/uploads/:uid', async (ctx) => {
-  const { id, meta, received, done } = ownUpload(ctx);
-  if (done) throw new HttpError(409, NOT_NEXT); // already complete: the app asks GET and sees done
+  const { id, meta, received, done, parked } = ownUpload(ctx);
+  if (done || parked) throw new HttpError(409, NOT_NEXT); // already complete (or every byte is parked): the app asks GET and completes
   if (pieceBusy.has(id)) throw new HttpError(409, PIECE_BUSY, { busy: true });
   const raw = new URL(ctx.req.url, 'http://x').searchParams.get('offset');
   if (raw == null || !/^\d{1,16}$/.test(raw)) bad('This piece does not say where it belongs in the file.');
@@ -2247,17 +2260,33 @@ route('DELETE', '/api/uploads/:uid', (ctx) => {
 // is moved into uploads/ under a name made here (one rename on the same disk), and the direct route's own finish code records it in one
 // transaction. If that fails, nothing is recorded and the file goes back to being the partial, so complete can simply be tried again.
 // The reply is kept for 1 h: the same person asking complete again gets the same reply, never a second row.
-route('POST', '/api/uploads/:uid/complete', (ctx) => {
-  const { id, meta, received, done } = ownUpload(ctx);
+// After a failed finish: move the file back to its partial, trying a few times (Windows can hold a file for a moment). While it tries, the
+// upload counts as busy, so no PUT, complete or sweep touches it. If it still cannot be moved, it is never deleted: it stays in uploads/
+// ("parked") and the record names it, so the next complete records it where it is, and the 24 h sweep clears only the record.
+async function unpark(id, meta, dest, stored) {
+  const slot = { cancelled: false }; pieceBusy.set(id, slot);
+  try {
+    for (const wait of [0, 50, 200, 500]) {
+      if (wait) await new Promise((r) => setTimeout(r, wait));
+      try { fs.renameSync(dest, partialFile(id)); return; } catch (e) { if (wait === 500) console.error(`  Could not put an unfinished upload back (${e.message}); it stays in uploads as ${stored}.`); }
+    }
+    try { fs.writeFileSync(partialMeta(id), JSON.stringify({ ...meta, stored })); } catch (e) { console.error('  Could not note where an unfinished upload is:', e.message); }
+  } finally { pieceBusy.delete(id); if (slot.cancelled) dropPartial(id); } // cancelled meanwhile: the put-back bytes go (a parked file in uploads/ stays)
+}
+route('POST', '/api/uploads/:uid/complete', async (ctx) => {
+  const { id, meta, received, done, parked } = ownUpload(ctx);
   if (done) return done.result;
   if (pieceBusy.has(id)) throw new HttpError(409, PIECE_BUSY, { busy: true });
   if (received !== meta.size) throw new HttpError(409, 'The upload is not finished yet. Try again in a moment.', { busy: true }); // the app asks GET received and carries on
   const plan = checkUpload(ctx, meta);
-  const stored = storedName(plan), dest = path.join(UPLOAD_DIR, stored);
-  fs.renameSync(partialFile(id), dest);
+  const stored = parked ? meta.stored : storedName(plan), dest = path.join(UPLOAD_DIR, stored);
+  if (!parked) fs.renameSync(partialFile(id), dest);
   let out;
   try { out = tx(() => (plan.target === 'media' ? finishMediaUpload : finishFileUpload)(ctx, plan, stored, received)); }
-  catch (e) { try { fs.renameSync(dest, partialFile(id)); } catch { fs.rm(dest, () => {}); } throw e; }
+  catch (e) { // the transaction rolled back, so no row points at the file: put the file back (never delete it), then answer the error
+    if (!parked) await unpark(id, meta, dest, stored);
+    throw e;
+  }
   try { // the finished record is in place (written whole, then renamed) before the open one goes, so the upload is never "gone" in between
     const tmp = partialDone(id) + '.tmp'; fs.writeFileSync(tmp, JSON.stringify({ user_id: ctx.user.id, size: received, result: out, at: now() })); fs.renameSync(tmp, partialDone(id));
   } catch (e) { console.error('  Could not keep the reply of a finished upload:', e.message); }
