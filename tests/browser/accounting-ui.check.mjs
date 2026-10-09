@@ -327,7 +327,8 @@ test('the open list stays open when its scrollbar or padding is pressed (M1); th
     await page.block([`*/api/projects/${pid}/finance*`]);
     await page.eval(`location.hash = '#/'`); await page.waitFor(`!!document.querySelector('.shell')`, 10000);
     await page.eval(`location.hash = '#/project/${pid}/finance'`);
-    await page.waitFor(`!!document.querySelector('#fin-tab .empty-title')`, 10000);
+    // the tab first shows its own "Loading…" placeholder (also an .empty-title), so wait for the answer to replace it
+    await page.waitFor(`(() => { const t = document.querySelector('#fin-tab .empty-title'); return !!t && t.textContent.trim() !== 'Loading…'; })()`, 10000);
     assert.equal(await page.eval(`document.querySelector('#fin-tab .empty-title').textContent.trim()`), 'تعذّر التحميل');
     await page.block([]);
   } finally { await page.close(); }
