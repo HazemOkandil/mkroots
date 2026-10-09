@@ -3,6 +3,7 @@ import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, af
 import { esc, ago, fmtDate, fmtSize, icon, progressBar } from './format.js';
 import { goAttrs, projSearch } from './dept.js'; // import cycle with dept.js, accepted: neither module uses the other's exports at load time
 import { pickFiles, makeThumb, xhrUpload, upShow, upHide } from './upload.js';
+import { guardedFetch } from './access.js';
 
 const regMedia = (list) => { S.media = S.media || {}; (list || []).forEach((m) => { S.media[m.id] = m; }); };
 const mediaCell = (m) => { regMedia([m]); return m.kind === 'audio'
@@ -119,7 +120,8 @@ async function mktUpload(el) {
   let ok = 0;
   for (let i = 0; i < files.length; i++) { const f = files[i], label = `${i + 1} of ${files.length} · ${f.name}`; show(label, 0);
     try { const thumb = await makeThumb(f); const r = await xhrUpload('/api/mkt/upload?' + new URLSearchParams(params), f, (pct) => show(label + ` · ${pct}%`, pct));
-      if (thumb) await fetch(`/api/mkt/media/${r.id}/thumb`, { method: 'POST', headers: { 'content-type': 'image/jpeg' }, body: thumb }); ok++; } catch (e) { toast(`${f.name}: ${e.message}`, 'err'); } }
+      if (thumb) await guardedFetch(`/api/mkt/media/${r.id}/thumb`, { method: 'POST', headers: { 'content-type': 'image/jpeg' }, body: thumb }); ok++; }
+    catch (e) { if (e.expired || !S.me) break; toast(`${f.name}: ${e.message}`, 'err'); } } // signed out: the banner says so, and the rest of the batch waits
   upHide(); if (ok) { toast(`${ok} file${ok > 1 ? 's' : ''} uploaded`); reload(); }
 }
 

@@ -1,5 +1,6 @@
 /* DentFlow uploads: api.upload, the XHR uploader with its progress panel, the drop zone, picking files and making previews. */
-import { S, api, $, render, toast } from './core.js';
+import { S, api, $, toast, expiredError, sessionEnded } from './core.js';
+import { probe, isCloudExpiry } from './access.js';
 import { esc, fmtSize } from './format.js';
 
 export const dropzone = (label = 'Drop a file here or click to choose', required = false) => `<label class="dropzone"><input type="file" name="file" ${required ? 'required' : ''}><span class="txt">${label}</span></label>`;
@@ -29,11 +30,26 @@ export async function makeThumb(file) {
   } catch { /* no preview for this file; the upload still goes ahead */ }
   return null;
 }
-export function xhrUpload(url, file, onProgress) {
-  return new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('POST', url); x.setRequestHeader('x-file-name', encodeURIComponent(file.name)); x.setRequestHeader('content-type', file.type || 'application/octet-stream');
+// Before anything is sent (17.19): one small probe of /api/me, so a large file is never pushed into an expired cloud sign-in or an ended
+// session. Throws the already-shown error then; with no answer at all (offline) the upload goes ahead and fails the usual way.
+// The one place for this: Task 33's chunked upload calls it before each chunk.
+export async function gateUpload() {
+  const p = await probe();
+  if (p.state === 'cloud') throw expiredError('cloud');
+  if (p.state === 'signed-out') throw sessionEnded();
+}
+export async function xhrUpload(url, file, onProgress) {
+  await gateUpload();
+  return new Promise((resolve, reject) => { const x = new XMLHttpRequest(); x.open('POST', url); x.setRequestHeader('x-file-name', encodeURIComponent(file.name)); x.setRequestHeader('content-type', file.type || 'application/octet-stream'); x.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
     x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round(e.loaded / e.total * 100)); };
-    x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch { /* not json */ } if (x.status === 401) { S.me = null; render(); } x.status >= 200 && x.status < 300 ? resolve(d) : reject(new Error(d.error || `Upload failed (${x.status})`)); };
-    x.onerror = () => reject(new Error('Connection lost during the upload — check your signal and try again.')); x.send(file); });
+    x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch { /* not json */ }
+      const ours = x.getResponseHeader('X-DentFlow') === '1';
+      if ((x.status === 401 || x.status === 403) && !ours) return reject(expiredError('cloud')); // Access answered, not DentFlow
+      if (x.status === 401) return reject(sessionEnded());
+      x.status >= 200 && x.status < 300 ? resolve(d) : reject(new Error(d.error || `Upload failed (${x.status})`)); };
+    // XHR follows redirects: Access's redirect to its sign-in site ends here as a network error, so the probe decides which it was
+    x.onerror = async () => { if (await isCloudExpiry(null, new TypeError('upload failed'))) reject(expiredError('cloud')); else reject(new Error('Connection lost during the upload — check your signal and try again.')); };
+    x.send(file); });
 }
 
 // the drop zone shows the chosen file, and accepts a file dropped on it

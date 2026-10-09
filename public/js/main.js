@@ -12,6 +12,7 @@ import './finance.js';
 import './marketing.js';
 import './setup.js';
 import './upload.js';
+import './access.js'; // sign-in loss: registers HOOKS.isCloudExpiry / handleExpiry / clearExpiry (not an area module)
 
 await boot();
 startPolling();

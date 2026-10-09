@@ -10,7 +10,8 @@ export const VIEWS = {}; // VIEWS[name] = async (a, b) => ({ title, html, action
 export const ACT = {}; // ACT[name] = (el, ev) => …   for [data-act=name]
 export const FORM = {}; // FORM[name] = async (form, data) => …   for form[data-form=name]
 export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), passwordView(), tabArrows(root) (shell.js); openProject(id, tab, silent), initSigPads(root) (projects.js)
-export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js), signinUnmount() (signin.js: stops the sign-in page's clock, streak and listeners)
+export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js), signinUnmount() (signin.js: stops the sign-in page's clock, streak and listeners),
+// isCloudExpiry(res, err), handleExpiry(kind), clearExpiry() (access.js: sign-in loss, see sessionEnded)
 
 // ---------------------------------------------------------------- utilities
 export const $ = (s, r = document) => r.querySelector(s);
@@ -20,7 +21,7 @@ export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="emp
 
 // ---------------------------------------------------------------- state
 // Shared mutable state lives here and only here (modules never reassign an imported binding).
-export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0 };
+export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0, expired: null }; // expired: 'cloud' | 'session' while the sign-in banner shows (polling pauses)
 export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
@@ -54,13 +55,28 @@ export const go = (hash) => { if (location.hash === hash) render(); else if (lea
 export const onAccountingScreen = () => parseHash()[0] === 'finance' || !!document.querySelector('.ar, .fin[dir="rtl"]');
 
 // ---------------------------------------------------------------- api (api.upload is added by upload.js)
+// Sign-in loss (17.19 "Access expiry", Review Focus 3). access.js (wired through HOOKS, never imported here) tells an expired cloud sign-in
+// (Cloudflare Access in front answered instead of DentFlow) from DentFlow's own ended session, and shows the banner or reloads.
+// expiredError(kind): runs HOOKS.handleExpiry(kind) and returns the error to throw. It is marked as already shown: the banner says it.
+export const EXPIRED_TEXT = { cloud: 'Your secure sign-in has expired', session: 'You were signed out.' };
+export function expiredError(kind) { HOOKS.handleExpiry?.(kind); return Object.assign(new Error(EXPIRED_TEXT[kind]), { toasted: true, expired: kind }); }
+// A DentFlow 401: the session ended (the 14-day expiry, the coordinator ended it, or the server lost its sessions). Someone with a dialog open
+// or in the middle of typing keeps everything: the sticky "You were signed out." banner shows instead of the sign-in page. Otherwise the
+// 1.1 behaviour: the sign-in page. Returns the error to throw.
+export function sessionEnded() {
+  if (S.me && HOOKS.handleExpiry && (busyEditing() || $('#modal-root').firstChild)) return expiredError('session');
+  HOOKS.clearExpiry?.(); S.me = null; render(); return new Error('Please sign in.');
+}
 export const api = {
   async req(method, url, body) {
-    const opt = { method, headers: {} };
+    // redirect:'manual': a redirect (Access sending the request to its sign-in page) comes back as an opaqueredirect instead of being followed
+    const opt = { method, headers: { 'X-Requested-With': 'XMLHttpRequest' }, redirect: 'manual' };
     if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
-    const r = await fetch(url, opt);
+    let r;
+    try { r = await fetch(url, opt); } catch (e) { if (HOOKS.isCloudExpiry && await HOOKS.isCloudExpiry(null, e)) throw expiredError('cloud'); throw e; }
+    if (HOOKS.isCloudExpiry && await HOOKS.isCloudExpiry(r)) throw expiredError('cloud');
     let data = null; try { data = await r.json(); } catch { /* not json */ }
-    if (r.status === 401 && !url.endsWith('/login')) { S.me = null; render(); throw new Error('Please sign in.'); }
+    if (r.status === 401 && !url.endsWith('/login')) throw sessionEnded();
     if (!r.ok) { const e = new Error(data && data.error ? pickLang(data.error, !S.accEn && onAccountingScreen()) : 'Something went wrong.'); e.status = r.status; e.data = data; throw e; } // e.data: the whole reply (e.g. department_id)
     return data;
   },

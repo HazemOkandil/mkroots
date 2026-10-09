@@ -64,10 +64,11 @@ async function readAll() {
   catch (e) { toast(e.message, 'err'); }
   finally { busy = false; }
 }
-// Polls only while someone is signed in with their own password and the page is visible (U14).
+// Polls only while someone is signed in with their own password and the page is visible (U14), and never while the sign-in banner
+// shows (S.expired, access.js): it resumes on the next tick once the person has signed in again in another tab.
 export function startPolling() {
   setInterval(async () => {
-    if (!S.me || S.me.must_change_password || document.hidden) return;
+    if (!S.me || S.me.must_change_password || document.hidden || S.expired) return;
     try {
       const d = await api.get('/api/notifications'); // the newest one is the news
       if (S.lastUnread !== null && d.unread > S.lastUnread) { const n = d.notifications[0]; if (n) toast(n.title); if (busyEditing() || $('#modal-root').firstChild) refreshNote(true); else reload(); }

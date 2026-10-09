@@ -2276,6 +2276,9 @@ const server = http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');
     if (!url.pathname.startsWith('/api/')) return serveStatic(req, res);
+    // Every /api reply is marked as DentFlow's own (17.19 "Access expiry"): JSON from send(), errors, file and media downloads and thumbnails,
+    // 204/206/416 alike (set here, every later writeHead keeps it). A 401 or 403 without it came from something in front (Cloudflare Access).
+    res.setHeader('X-DentFlow', '1');
     // CSRF: a write from another site's page is refused (a CSP report is posted by the browser itself and changes nothing, so it is exempt)
     if (req.method !== 'GET' && req.method !== 'HEAD' && url.pathname !== '/api/csp-report' && !sameSiteWrite(req)) return send(res, 403, { error: 'This request came from another website and was blocked.' });
     const r = routes.find((rt) => rt.method === req.method && rt.re.test(url.pathname));
