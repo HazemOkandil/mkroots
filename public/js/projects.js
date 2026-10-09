@@ -3,7 +3,7 @@ import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, e
 import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow } from './requests.js';
-import { loadFinance } from './accounting.js';
+import { loadFinance, finTabLoading } from './accounting.js';
 import { loadShots } from './marketing.js';
 import { dropzone, withFile } from './upload.js';
 
@@ -108,7 +108,7 @@ function drawerBody(d, tab, o) {
   if (tab === 'papers') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="upload-paper" data-project="${p.id}">Upload paper</button></div>` : ''}<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f)).join('') : empty('No papers on this project', 'PDFs, photos and site papers uploaded here are visible to your department, the coordinator and the CEO.')}</div>`;
   if (tab === 'problems') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-problem" data-project="${p.id}" data-dept="${p.department_id}">Report a problem</button></div>` : ''}<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems on this project')}</div>`;
   if (tab === 'shots') return `<div id="shots-tab">${empty('Loading…')}</div>`;
-  if (tab === 'finance') return `<div id="fin-tab">${empty('Loading…')}</div>`;
+  if (tab === 'finance') return finTabLoading(); // in the accounting language, marked data-loading until loaded
   if (tab === 'requests') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-request" data-project="${p.id}" data-from="${p.department_id}">New request</button></div>` : ''}<div class="panel list">${d.requests.length ? d.requests.map(reqRow).join('') : empty('No requests on this project')}</div>`;
   return '';
 }

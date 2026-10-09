@@ -326,9 +326,13 @@ test('the open list stays open when its scrollbar or padding is pressed (M1); th
     const pid = A.cost_centers.find((c) => c.kind === 'project').project_id;
     await page.block([`*/api/projects/${pid}/finance*`]);
     await page.eval(`location.hash = '#/'`); await page.waitFor(`!!document.querySelector('.shell')`, 10000);
+    // the finance request is held for 1.5 s, so the placeholder can be read: Arabic too (U10), and marked data-loading
+    await page.eval(`(() => { if (window.__slowFin) return true; window.__slowFin = true; const f = window.fetch; window.fetch = (u, o) => /\\/api\\/projects\\/\\d+\\/finance/.test(String(u)) ? new Promise((r) => setTimeout(r, 1500)).then(() => f.call(window, u, o)) : f.call(window, u, o); return true; })()`);
     await page.eval(`location.hash = '#/project/${pid}/finance'`);
-    // the tab first shows its own "Loading…" placeholder (also an .empty-title), so wait for the answer to replace it
-    await page.waitFor(`(() => { const t = document.querySelector('#fin-tab .empty-title'); return !!t && t.textContent.trim() !== 'Loading…'; })()`, 10000);
+    await page.waitFor(`!!document.querySelector('#fin-tab[data-loading] .empty-title')`, 10000);
+    assert.deepEqual(await page.eval(`(() => { const t = document.querySelector('#fin-tab[data-loading] .empty-title'); return { text: t.textContent.trim(), dir: t.closest('[dir]')?.getAttribute('dir') }; })()`), { text: 'جارٍ التحميل…', dir: 'rtl' });
+    // the answer (here the error) replaces the placeholder and the mark goes
+    await page.waitFor(`!!document.querySelector('#fin-tab:not([data-loading]) .empty-title')`, 10000);
     assert.equal(await page.eval(`document.querySelector('#fin-tab .empty-title').textContent.trim()`), 'تعذّر التحميل');
     await page.block([]);
   } finally { await page.close(); }

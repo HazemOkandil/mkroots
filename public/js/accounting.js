@@ -103,9 +103,14 @@ export async function accountingView(dep, sub) {
   }
   return rtl(nav);
 }
-// the Finance tab of a project drawer
+// the Finance tab of a project drawer: it opens with this placeholder, in the accounting language (spec U10: no English
+// words in Arabic accounting), marked data-loading until the answer or the error replaces it
+export const finTabLoading = () => `<div id="fin-tab" data-loading>${rtl(empty(L('جارٍ التحميل…', 'Loading…')))}</div>`;
 export async function loadFinance(pid) {
   const el = $('#fin-tab'); if (!el) return;
+  try { await loadFinanceInto(el, pid); } finally { el.removeAttribute('data-loading'); }
+}
+async function loadFinanceInto(el, pid) {
   try { const [f, a] = await Promise.all([api.get(`/api/projects/${pid}/finance`), S.acc ? null : api.get('/api/acc/accounts').catch(() => null)]); if (a) S.acc = a; // the accounts name the sector in one language
     el.innerHTML = rtl(`<div class="kv"><div><div class="n num">${fmtMoney(f.revenue)}</div><div class="l">${AR.revenueBooked}</div></div><div><div class="n num">${fmtMoney(f.costs)}</div><div class="l">${AR.costsBooked}</div></div><div><div class="n num ${f.net < 0 ? 'red' : 'positive'}">${fmtMoney(f.net)}</div><div class="l">${AR.netProject}</div></div></div>
       <p class="muted small mb-16">${AR.costCenterNote(f.cost_center_id)}</p>
