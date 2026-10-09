@@ -455,18 +455,26 @@ if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
 // the flag is absent AND the owner has put DATA_DIR/verified-backup-before-1.2.txt there after checking a backup. The flag is stored in
 // settings, so it never runs twice on the same data. Rows written after it (read or not) are never touched.
 const CLEANUP_FLAG = 'cleanup_read_notifications_v12';
+const BACKUP_NOTE = 'verified-backup-before-1.2.txt';
 function cleanupReadNotifications() {
   if (q.get(`SELECT value FROM settings WHERE key=?`, CLEANUP_FLAG)) return { ran: false };
-  if (!fs.existsSync(path.join(DATA_DIR, 'verified-backup-before-1.2.txt'))) { console.log('  One-time clean-up waiting for the go-live backup'); return { ran: false }; }
-  let n;
-  db.exec('BEGIN'); // the removal, the flag and the activity row land together or not at all
-  try {
-    n = Number(q.run(`DELETE FROM notifications WHERE read=1`).changes);
-    putSet(CLEANUP_FLAG, `${now()} · ${n} removed`);
-    log(null, 'settings_changed', { entity_type: 'settings', detail: `one-time clean-up: ${n} read notifications removed` });
-    db.exec('COMMIT');
-  } catch (e) { db.exec('ROLLBACK'); throw e; }
+  const note = path.join(DATA_DIR, BACKUP_NOTE);
+  if (!fs.existsSync(note)) { console.log('  One-time clean-up waiting for the go-live backup'); return { ran: false }; }
+  // the removal, the flag and the activity row land together or not at all
+  const n = tx(() => {
+    const removed = Number(q.run(`DELETE FROM notifications WHERE read=1`).changes);
+    putSet(CLEANUP_FLAG, `${now()} · ${removed} removed`);
+    log(null, 'settings_changed', { entity_type: 'settings', detail: `one-time clean-up: ${removed} read notifications removed` });
+    return removed;
+  });
   console.log(`  One-time clean-up: ${n} read notifications removed (unread kept)`);
+  // The note has now been used. Renaming it means a note left behind after a restore (R2 puts back a database without the flag)
+  // cannot allow a second clean-up: that needs a fresh verified backup, which writes a fresh note. If the rename fails the clean-up
+  // still never repeats on this database (the flag is stored), so only say so.
+  const d = new Date(), p2 = (x) => String(x).padStart(2, '0');
+  const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  try { fs.renameSync(note, path.join(DATA_DIR, `verified-backup-before-1.2.used-${stamp}.txt`)); }
+  catch (e) { console.log(`  One-time clean-up: could not rename ${BACKUP_NOTE} to mark it used (${e.code || e.message}). Rename or remove it by hand; the clean-up will not run again on this database.`); }
   return { ran: true, n };
 }
 cleanupReadNotifications();

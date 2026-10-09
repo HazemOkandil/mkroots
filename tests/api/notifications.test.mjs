@@ -3,7 +3,8 @@
 // Run: node --test tests/api/notifications.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readdirSync, readFileSync, existsSync } from 'node:fs';
+import { spawn } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { startDemo } from '../helpers/demo-server.mjs';
@@ -166,6 +167,63 @@ test('one-time clean-up: needs the note, runs once, keeps unread', async () => {
     assert.equal(activity().filter((a) => a.detail.startsWith('one-time clean-up')).length, 1, 'one activity row, ever');
     assert.deepEqual([d1, d1b, d2, d3].flatMap((d) => d.errors()), []);
   } finally { rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});
+
+test('a used backup note cannot authorise a second clean-up (renamed after use; a restored database waits for a fresh note)', async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dentflow-cleanup-used-'));
+  const NOTE = 'verified-backup-before-1.2.txt';
+  const countRead = () => withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications WHERE read=1`).get().n);
+  const cleanupRows = () => withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM activity WHERE detail LIKE 'one-time clean-up%'`).get().n);
+  try {
+    const d0 = await startDemo({ dataDir }); await d0.stop();
+    const uid = withDb(dataDir, (db) => db.prepare(`SELECT id FROM users WHERE email='designer@dentflow.local'`).get().id);
+    withDb(dataDir, (db) => insertN(db, uid, 3, { read: 1, title: 'OLD READ' }));
+    writeFileSync(join(dataDir, NOTE), 'x');
+    const d1 = await startDemo({ dataDir }); await d1.stop();
+    assert.ok(d1.logs.some((l) => /One-time clean-up: \d+ read notifications removed \(unread kept\)/.test(l)), d1.logs.join('\n'));
+    const names = readdirSync(dataDir);
+    assert.ok(!names.includes(NOTE), 'the note is gone under its old name');
+    const used = names.filter((n) => /^verified-backup-before-1\.2\.used-\d{4}-\d{2}-\d{2}-\d{6}\.txt$/.test(n));
+    assert.equal(used.length, 1, names.join(', '));
+    assert.equal(readFileSync(join(dataDir, used[0]), 'utf8'), 'x', 'renamed, not rewritten');
+    assert.equal(countRead(), 0);
+
+    // R2: the go-live snapshot (no flag) is put back. The used note must not allow the clean-up again.
+    withDb(dataDir, (db) => { db.prepare(`DELETE FROM settings WHERE key='cleanup_read_notifications_v12'`).run(); insertN(db, uid, 4, { read: 1, title: 'READ AFTER RESTORE' }); });
+    const d2 = await startDemo({ dataDir }); await d2.stop();
+    assert.ok(d2.logs.some((l) => l.includes('One-time clean-up waiting for the go-live backup')), d2.logs.join('\n'));
+    assert.equal(countRead(), 4, 'nothing removed without a fresh note');
+    assert.equal(cleanupRows(), 1, 'still one clean-up, ever');
+    assert.deepEqual([d0, d1, d2].flatMap((d) => d.errors()), []);
+  } finally { rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});
+
+test('if the used note cannot be renamed, the clean-up says so and still never repeats', { skip: process.platform !== 'win32' && 'needs a Windows sharing lock' }, async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dentflow-cleanup-lock-'));
+  const NOTE = join(dataDir, 'verified-backup-before-1.2.txt');
+  const countRead = () => withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications WHERE read=1`).get().n);
+  let holder;
+  try {
+    const d0 = await startDemo({ dataDir }); await d0.stop();
+    writeFileSync(NOTE, 'x');
+    // hold the note open without delete sharing, so the rename fails the way a virus scanner or an open editor can make it fail
+    holder = spawn('powershell', ['-NoProfile', '-Command', `$f=[IO.File]::Open('${NOTE.replace(/'/g, "''")}','Open','Read','None'); Write-Output LOCKED; [void][Console]::In.ReadLine(); $f.Close()`], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
+    await new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('the lock holder did not start')), 30000); holder.stdout.on('data', (b) => { if (String(b).includes('LOCKED')) { clearTimeout(t); resolve(); } }); });
+    const d1 = await startDemo({ dataDir }); await d1.stop();
+    assert.ok(d1.logs.some((l) => /One-time clean-up: \d+ read notifications removed/.test(l)), d1.logs.join('\n'));
+    assert.ok(d1.logs.some((l) => l.includes('could not rename verified-backup-before-1.2.txt')), d1.logs.join('\n'));
+    holder.stdin.end('\n'); await new Promise((r) => holder.once('close', r)); holder = null;
+    assert.ok(existsSync(NOTE), 'the note is still there');
+    const uid = withDb(dataDir, (db) => db.prepare(`SELECT id FROM users WHERE email='designer@dentflow.local'`).get().id);
+    withDb(dataDir, (db) => insertN(db, uid, 2, { read: 1, title: 'READ LATER' }));
+    const d2 = await startDemo({ dataDir }); await d2.stop();
+    assert.ok(!d2.logs.some((l) => l.includes('One-time clean-up')), d2.logs.join('\n'));
+    assert.equal(countRead(), 2, 'the clean-up did not run again');
+    assert.deepEqual([d0, d1, d2].flatMap((d) => d.errors()), []);
+  } finally {
+    if (holder) { holder.kill(); }
+    rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  }
 });
 
 test('the clean-up with the note but nothing to remove still stores the flag (0 removed)', async () => {
