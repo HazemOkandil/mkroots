@@ -86,12 +86,21 @@ test('core.js, format.js and accounting.js export the names later tasks build on
   const exported = (f) => new Set([...read(f).matchAll(/^export\s+(?:async\s+)?(?:const|function|let)\s+([\w$]+)/gm)].map((m) => m[1]));
   const want = {
     'core.js': ['APP_VERSION', 'S', 'VIEWS', 'ACT', 'FORM', 'UI', 'HOOKS', 'api', '$', '$$', 'toast', 'modal', 'closeModal', 'closeDrawer', 'confirmModal', 'after', 'reload', 'render', 'renderView', 'go', 'refreshNote', 'busyEditing', 'isOversight', 'seesOv', 'isAdmin', 'modsOf', 'deptOf', 'TAB_ORDER', 'MODULE_INFO', 'boot'],
-    'format.js': ['esc', 'safeHref', 'cssUrl', 'sigSrc', 'localDate', 'fmtDate', 'ago', 'fmtSize', 'ext', 'fmtMoney', 'accDate', 'stripBidi', 'pickLang', 'progressLine', 'PHASES', 'phaseLabel', 'URGENCY', 'ROLE', 'STATUS', 'ACTION', 'urgencyMeter'],
+    'format.js': ['esc', 'safeHref', 'sigSrc', 'localDate', 'fmtDate', 'fmtDayTime', 'ago', 'fmtSize', 'ext', 'fmtMoney', 'accDate', 'stripBidi', 'pickLang', 'progressLine', 'PHASES', 'phaseLabel', 'URGENCY', 'ROLE', 'STATUS', 'ACTION', 'urgencyMeter'],
     'accounting.js': ['AR', 'AR_EN', 'L', 'rtl', 'accLang'],
   };
   for (const [f, names] of Object.entries(want)) { const have = exported(f); for (const n of names) assert.ok(have.has(n), `${f} exports ${n}`); }
   assert.match(read('core.js'), /export const APP_VERSION = '1\.2\.0';/);
   assert.match(read('core.js'), /window\.DF_BOOTED = true/, 'boot() tells the boot guard the modules started');
+});
+
+test('dead code is gone (final review M6): format.js cssUrl (1.1 login.jpg) and the synchronous verifyPassword in server.js', () => {
+  assert.doesNotMatch(read('format.js'), /\bcssUrl\b/, 'format.js no longer has cssUrl');
+  for (const f of jsFiles()) assert.doesNotMatch(read(f), /\bcssUrl\b/, `${f} does not use cssUrl`);
+  const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  assert.equal((server.match(/\bverifyPassword\b(?!Async)/g) || []).length, 0, 'server.js has only verifyPasswordAsync');
+  assert.ok(server.includes('const verifyPasswordAsync = async'), 'the async check the sign-in uses is still there');
+  assert.ok(server.includes('const hashPassword = (pw)'), 'the synchronous hashPassword stays for start-up seeding');
 });
 
 test('main.js imports core.js first, then every area module, and starts the app', () => {

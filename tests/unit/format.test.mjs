@@ -1,7 +1,7 @@
 // The pure helpers in public/js/format.js (no DOM, so they run in Node). Run: node --test tests/unit/format.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accDate, stripBidi, pickLang, progressLine, progressBar, esc, urgencyMeter, phaseLabel, fmtMoney, clockText, fmtTime, LOGIN_EVENT, WRONG_PASSWORD_EVENTS, ACTION } from '../../public/js/format.js';
+import { accDate, stripBidi, pickLang, progressLine, progressBar, esc, urgencyMeter, phaseLabel, fmtMoney, clockText, fmtTime, fmtDate, fmtDayTime, ago, LOGIN_EVENT, WRONG_PASSWORD_EVENTS, ACTION } from '../../public/js/format.js';
 
 test('accDate', () => { assert.equal(accDate('2026-10-06'), '<bdi dir="ltr">06/10/2026</bdi>'); assert.equal(accDate(''), ''); });
 test('stripBidi', () => assert.equal(stripBidi('22\u200F/7\u200E'), '22/7'));
@@ -24,6 +24,44 @@ test('fmtTime: 12-hour hh:mm AM/PM, Western digits, whatever the browser languag
   assert.equal(fmtTime(new Date(2026, 9, 7, 12, 0, 0)), '12:00 PM');
   assert.equal(fmtTime(new Date(2026, 9, 6, 21, 5, 7)), '09:05 PM');
   assert.equal(fmtTime(new Date(2026, 9, 6, 21, 5, 7).toISOString()), '09:05 PM', 'an ISO string is read in local time');
+});
+
+// I1 (final review): dates are built by hand like the clock, so an Arabic phone shows the same "6 Oct 2026" as everyone else
+// (Western digits, English month names). The browser's language is simulated by making every toLocale… and Intl.DateTimeFormat
+// call that names no language (or the default one) use Arabic (Egypt): the helpers must not change.
+function asArabicBrowser(fn) {
+  const D = Date.prototype, saved = { d: D.toLocaleDateString, s: D.toLocaleString, t: D.toLocaleTimeString, I: Intl.DateTimeFormat };
+  const ar = (l) => (l === undefined || l === null || (Array.isArray(l) && !l.length) ? 'ar-EG' : l);
+  D.toLocaleDateString = function (l, o) { return saved.d.call(this, ar(l), o); };
+  D.toLocaleString = function (l, o) { return saved.s.call(this, ar(l), o); };
+  D.toLocaleTimeString = function (l, o) { return saved.t.call(this, ar(l), o); };
+  Intl.DateTimeFormat = function (l, o) { return new saved.I(ar(l), o); };
+  try { assert.equal(new Date(2026, 9, 6).toLocaleDateString(undefined, { day: 'numeric' }), '٦', 'the simulated browser really is Arabic'); fn(); }
+  finally { Object.assign(D, { toLocaleDateString: saved.d, toLocaleString: saved.s, toLocaleTimeString: saved.t }); Intl.DateTimeFormat = saved.I; }
+}
+const WESTERN = /^[\x20-\x7E]*$/; // plain ASCII: Western digits, English letters, no bidi marks
+
+test('fmtDate: "6 Oct 2026", Western digits and English month names, whatever the browser language (I1)', () => {
+  const check = () => {
+    assert.equal(fmtDate('2026-10-06'), '6 Oct 2026', 'a YYYY-MM-DD date is that local day');
+    assert.equal(fmtDate('2026-01-31'), '31 Jan 2026'); assert.equal(fmtDate('2026-05-01'), '1 May 2026'); assert.equal(fmtDate('2025-12-09'), '9 Dec 2025');
+    assert.equal(fmtDate(new Date(2026, 9, 6, 23, 59).toISOString()), '6 Oct 2026', 'an ISO time stamp is read in local time');
+    assert.equal(fmtDate(''), ''); assert.equal(fmtDate(null), ''); assert.equal(fmtDate(undefined), '');
+    assert.equal(fmtDate('not-a-date'), '', 'something that is not a date shows nothing, never "Invalid Date" or NaN');
+    for (const m of [0, 3, 6, 9, 11]) assert.match(fmtDate(new Date(2026, m, 15).toISOString()), WESTERN);
+  };
+  check(); asArabicBrowser(check);
+});
+
+test('fmtDayTime (Login activity "When"): "6 Oct 09:05 PM" in every browser language; ago() falls back to fmtDate (I1)', () => {
+  const check = () => {
+    assert.equal(fmtDayTime(new Date(2026, 9, 6, 21, 5, 7).toISOString()), '6 Oct 09:05 PM');
+    assert.equal(fmtDayTime(new Date(2026, 0, 2, 0, 30).toISOString()), '2 Jan 12:30 AM');
+    assert.equal(fmtDayTime(''), ''); assert.equal(fmtDayTime('nope'), '');
+    const old = new Date(Date.now() - 30 * 86400000).toISOString();
+    assert.equal(ago(old), fmtDate(old)); assert.match(ago(old), /^\d{1,2} [A-Z][a-z]{2} \d{4}$/);
+  };
+  check(); asArabicBrowser(check);
 });
 
 // the other helpers that moved with them keep their 1.1 output

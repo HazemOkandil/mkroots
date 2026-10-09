@@ -5,7 +5,6 @@ export const safeHref = (u) => (/^(#|\/(?!\/))/.test(String(u || '')) ? esc(u) :
 // A project's name on a request, problem or paper row: a link to its page, or just the name when the server says this person cannot open it
 // (another department's project, `project_visible: false`). No link means no dead end (spec 7.1).
 export const projectLink = (name, id, tab, visible) => (visible === false ? `<span dir="auto">${esc(name)}</span>` : `<a href="#/project/${id}/${tab}" dir="auto">${esc(name)}</a>`);
-export const cssUrl = (u) => esc(String(u || '').replace(/["'()\\\s<>]/g, encodeURIComponent)); // safe inside style="…url('…')"
 export const sigSrc = (s) => (/^data:image\/(png|jpeg|webp|svg\+xml)[;,]/.test(String(s || '')) ? esc(s) : ''); // signatures are image data URLs (drawn PNGs; SVG in demo data); anything else is dropped
 export const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 // clockText(d) -> { date: 'Tuesday, 6 October 2026', time: '09:05:07 PM' } in the device's local time: the sign-in footer clock (spec 6.2).
@@ -16,7 +15,12 @@ export const clockText = (d) => { const two = (n) => String(n).padStart(2, '0'),
   return { date: `${WEEKDAYS[d.getDay()]}, ${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`, time: `${two(((h + 11) % 12) + 1)}:${two(d.getMinutes())}:${two(d.getSeconds())} ${h < 12 ? 'AM' : 'PM'}` }; };
 // fmtTime(dateOrIso) -> '09:05 PM': the same hand-built 12-hour text as the clock (no toLocale…), Western digits in every browser language.
 export const fmtTime = (v) => { const t = clockText(v instanceof Date ? v : new Date(v)).time; return t.slice(0, 5) + t.slice(8); };
-export const fmtDate = (iso) => (iso ? new Date(iso.length === 10 ? iso + 'T00:00:00' : iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '');
+// fmtDate(iso) -> '6 Oct 2026'; fmtDayTime(iso) -> '6 Oct 09:05 PM' (Login activity "When"). Built by hand like the clock (not toLocale…), so an
+// Arabic phone shows Western digits and English month names too (final review I1). A 'YYYY-MM-DD' date is that local day; '' for nothing or not a date.
+const toDate = (iso) => { if (!iso) return null; const s = String(iso), d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(s) ? s + 'T00:00:00' : s); return isNaN(d) ? null : d; };
+const dayMonth = (d) => `${d.getDate()} ${MONTHS[d.getMonth()].slice(0, 3)}`;
+export const fmtDate = (iso) => { const d = toDate(iso); return d ? `${dayMonth(d)} ${d.getFullYear()}` : ''; };
+export const fmtDayTime = (iso) => { const d = toDate(iso); return d ? `${dayMonth(d)} ${fmtTime(d)}` : ''; };
 // Accounting dates: DD/MM/YYYY with Western digits, isolated so the slashes keep their order inside Arabic text (U10). accDate(iso) -> html string; ''/null/not a date -> ''.
 export const accDate = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? '')); return m ? `<bdi dir="ltr">${m[3]}/${m[2]}/${m[1]}</bdi>` : ''; };
 // stripBidi(s) -> s without the left-to-right and right-to-left marks (U+200E, U+200F). Arabic day/month dates carry an RLM that scrambles 22/7 inside the left-to-right axis (U6).
