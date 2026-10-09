@@ -51,6 +51,19 @@ export async function buildEnv(opts = {}) {
   return { env, port, dataDir: env.DATA_DIR, ownsDataDir };
 }
 
+// Every server started here is remembered until it has exited. A test that fails before it calls stop() must never leave a
+// server behind or keep the test process waiting for it (the run would hang instead of failing): the child and its pipes
+// do not keep this process alive, and when this process exits every server still running is killed.
+const LIVE_CHILDREN = new Set();
+let exitHook = false;
+function track(child) {
+  LIVE_CHILDREN.add(child);
+  child.once('close', () => LIVE_CHILDREN.delete(child));
+  if (!exitHook) { exitHook = true; process.on('exit', () => { for (const c of LIVE_CHILDREN) { try { c.kill(); } catch { /* already gone */ } } }); }
+  child.unref(); child.stdout.unref(); child.stderr.unref();
+}
+export const liveServerCount = () => LIVE_CHILDREN.size;
+
 function launch(cfg, args, root) {
   const base = { ...process.env };
   for (const k of SCRUB) delete base[k];
@@ -59,7 +72,10 @@ function launch(cfg, args, root) {
   const exited = new Promise((resolve) => child.once('close', (code, signal) => resolve(code ?? (signal ? 1 : 0))));
   const feed = (stream) => { let tail = ''; stream.setEncoding('utf8'); stream.on('data', (d) => { const parts = (tail + d).split(/\r?\n/); tail = parts.pop(); logs.push(...parts); }); stream.on('end', () => { if (tail) logs.push(tail); }); };
   feed(child.stdout); feed(child.stderr);
-  const kill = async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await exited; };
+  track(child);
+  // while someone waits for the server to finish, it does keep this process alive, so that wait always ends
+  const holdOpen = () => { try { child.ref(); child.stdout.ref(); child.stderr.ref(); } catch { /* already closed */ } };
+  const kill = async () => { holdOpen(); if (child.exitCode === null && child.signalCode === null) child.kill(); await exited; };
   const cleanup = () => { if (cfg.ownsDataDir) fs.rmSync(cfg.dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); };
   return { child, logs, exited, kill, cleanup };
 }

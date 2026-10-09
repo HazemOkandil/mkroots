@@ -18,6 +18,11 @@ const insertN = (db, userId, n, o = {}) => {
   const st = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,created_at) VALUES (?,?,?,?,?,?,?)`);
   for (let i = 0; i < n; i++) st.run(userId, o.type || 'test', o.title || `Filler ${o.read ? 'read' : 'unread'} ${i}`, o.body || '', o.link || '', o.read ? 1 : 0, o.created_at || new Date(Date.now() + i).toISOString());
 };
+// Servers a test starts for itself: every one is stopped in that test's finally, even when an assertion failed half-way,
+// so a failure is reported as a failure and never leaves a server running (which would hang the run).
+const started = [];
+const startOne = async (o) => { const d = await startDemo(o); started.push(d); return d; };
+const stopAll = async () => { const list = started.splice(0); await Promise.allSettled(list.map((d) => d.stop())); };
 const unreadOf = (dir, uid) => withDb(dir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`).get(uid).n);
 
 before(async () => {
@@ -140,19 +145,19 @@ test('one-time clean-up: needs the note, runs once, keeps unread', async () => {
   const WAIT = 'One-time clean-up waiting for the go-live backup';
   try {
     // 1. no note: nothing is removed and the window says it is waiting
-    const d1 = await startDemo({ dataDir }); await d1.stop();
+    const d1 = await startOne({ dataDir }); await d1.stop();
     assert.ok(d1.logs.some((l) => l.includes(WAIT)), d1.logs.join('\n'));
     assert.equal(setting('cleanup_read_notifications_v12'), undefined, 'no flag without the note');
     const uid = withDb(dataDir, (db) => db.prepare(`SELECT id FROM users WHERE email='designer@dentflow.local'`).get().id);
     withDb(dataDir, (db) => { insertN(db, uid, 7, { read: 1, title: 'OLD READ' }); insertN(db, uid, 4, { read: 0, title: 'KEPT UNREAD' }); insertN(db, uid, 1, { read: 0, title: 'ANCIENT UNREAD', created_at: '2020-01-01T00:00:00Z' }); });
-    const d1b = await startDemo({ dataDir }); await d1b.stop();
+    const d1b = await startOne({ dataDir }); await d1b.stop();
     assert.ok(d1b.logs.some((l) => l.includes(WAIT)), 'still waiting: no note yet');
     assert.ok(countRead() >= 7, 'nothing removed without the note');
 
     // 2. the note appears: the clean-up runs
     writeFileSync(join(dataDir, 'verified-backup-before-1.2.txt'), 'x');
     const readBefore = countRead(), unreadBefore = countUnread(); assert.ok(readBefore >= 7 && unreadBefore >= 5);
-    const d2 = await startDemo({ dataDir });
+    const d2 = await startOne({ dataDir });
     assert.ok(d2.logs.some((l) => l.includes(`One-time clean-up: ${readBefore} read notifications removed (unread kept)`)), d2.logs.join('\n'));
     assert.ok(!d2.logs.some((l) => l.includes(WAIT)));
     assert.equal(countRead(), 0); assert.equal(countUnread(), unreadBefore);
@@ -164,13 +169,13 @@ test('one-time clean-up: needs the note, runs once, keeps unread', async () => {
     const c = await as(d2, 'dmem'); assert.equal((await c.req('POST', '/api/notifications/read', { all: true })).status, 200);
     await d2.stop();
     const readNow = countRead(); assert.ok(readNow >= 5);
-    const d3 = await startDemo({ dataDir }); await d3.stop();
+    const d3 = await startOne({ dataDir }); await d3.stop();
     assert.equal(countRead(), readNow, 'the second run removes nothing');
     assert.equal(setting('cleanup_read_notifications_v12'), flag, 'the flag is not rewritten');
     assert.ok(!d3.logs.some((l) => l.includes('One-time clean-up')), 'and says nothing');
     assert.equal(activity().filter((a) => a.detail.startsWith('one-time clean-up')).length, 1, 'one activity row, ever');
     assert.deepEqual([d1, d1b, d2, d3].flatMap((d) => d.errors()), []);
-  } finally { rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  } finally { await stopAll(); rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('a used backup note cannot authorise a second clean-up (renamed after use; a restored database waits for a fresh note)', async () => {
@@ -179,11 +184,11 @@ test('a used backup note cannot authorise a second clean-up (renamed after use; 
   const countRead = () => withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications WHERE read=1`).get().n);
   const cleanupRows = () => withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM activity WHERE detail LIKE 'one-time clean-up%'`).get().n);
   try {
-    const d0 = await startDemo({ dataDir }); await d0.stop();
+    const d0 = await startOne({ dataDir }); await d0.stop();
     const uid = withDb(dataDir, (db) => db.prepare(`SELECT id FROM users WHERE email='designer@dentflow.local'`).get().id);
     withDb(dataDir, (db) => insertN(db, uid, 3, { read: 1, title: 'OLD READ' }));
     writeFileSync(join(dataDir, NOTE), 'x');
-    const d1 = await startDemo({ dataDir }); await d1.stop();
+    const d1 = await startOne({ dataDir }); await d1.stop();
     assert.ok(d1.logs.some((l) => /One-time clean-up: \d+ read notifications removed \(unread kept\)/.test(l)), d1.logs.join('\n'));
     const names = readdirSync(dataDir);
     assert.ok(!names.includes(NOTE), 'the note is gone under its old name');
@@ -194,12 +199,12 @@ test('a used backup note cannot authorise a second clean-up (renamed after use; 
 
     // R2: the go-live snapshot (no flag) is put back. The used note must not allow the clean-up again.
     withDb(dataDir, (db) => { db.prepare(`DELETE FROM settings WHERE key='cleanup_read_notifications_v12'`).run(); insertN(db, uid, 4, { read: 1, title: 'READ AFTER RESTORE' }); });
-    const d2 = await startDemo({ dataDir }); await d2.stop();
+    const d2 = await startOne({ dataDir }); await d2.stop();
     assert.ok(d2.logs.some((l) => l.includes('One-time clean-up waiting for the go-live backup')), d2.logs.join('\n'));
     assert.equal(countRead(), 4, 'nothing removed without a fresh note');
     assert.equal(cleanupRows(), 1, 'still one clean-up, ever');
     assert.deepEqual([d0, d1, d2].flatMap((d) => d.errors()), []);
-  } finally { rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  } finally { await stopAll(); rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('if the used note cannot be renamed, the clean-up says so and still never repeats', { skip: process.platform !== 'win32' && 'needs a Windows sharing lock' }, async () => {
@@ -208,24 +213,25 @@ test('if the used note cannot be renamed, the clean-up says so and still never r
   const countRead = () => withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications WHERE read=1`).get().n);
   let holder;
   try {
-    const d0 = await startDemo({ dataDir }); await d0.stop();
+    const d0 = await startOne({ dataDir }); await d0.stop();
     writeFileSync(NOTE, 'x');
     // hold the note open without delete sharing, so the rename fails the way a virus scanner or an open editor can make it fail
     holder = spawn('powershell', ['-NoProfile', '-Command', `$f=[IO.File]::Open('${NOTE.replace(/'/g, "''")}','Open','Read','None'); Write-Output LOCKED; [void][Console]::In.ReadLine(); $f.Close()`], { stdio: ['pipe', 'pipe', 'inherit'], windowsHide: true });
     await new Promise((resolve, reject) => { const t = setTimeout(() => reject(new Error('the lock holder did not start')), 30000); holder.stdout.on('data', (b) => { if (String(b).includes('LOCKED')) { clearTimeout(t); resolve(); } }); });
-    const d1 = await startDemo({ dataDir }); await d1.stop();
+    const d1 = await startOne({ dataDir }); await d1.stop();
     assert.ok(d1.logs.some((l) => /One-time clean-up: \d+ read notifications removed/.test(l)), d1.logs.join('\n'));
     assert.ok(d1.logs.some((l) => l.includes('could not rename verified-backup-before-1.2.txt')), d1.logs.join('\n'));
     holder.stdin.end('\n'); await new Promise((r) => holder.once('close', r)); holder = null;
     assert.ok(existsSync(NOTE), 'the note is still there');
     const uid = withDb(dataDir, (db) => db.prepare(`SELECT id FROM users WHERE email='designer@dentflow.local'`).get().id);
     withDb(dataDir, (db) => insertN(db, uid, 2, { read: 1, title: 'READ LATER' }));
-    const d2 = await startDemo({ dataDir }); await d2.stop();
+    const d2 = await startOne({ dataDir }); await d2.stop();
     assert.ok(!d2.logs.some((l) => l.includes('One-time clean-up')), d2.logs.join('\n'));
     assert.equal(countRead(), 2, 'the clean-up did not run again');
     assert.deepEqual([d0, d1, d2].flatMap((d) => d.errors()), []);
   } finally {
     if (holder) { holder.kill(); }
+    await stopAll();
     rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
@@ -234,9 +240,9 @@ test('the clean-up with the note but nothing to remove still stores the flag (0 
   const dataDir = mkdtempSync(join(tmpdir(), 'dentflow-cleanup0-'));
   try {
     writeFileSync(join(dataDir, 'verified-backup-before-1.2.txt'), 'x');
-    const d = await startDemo({ dataDir }); await d.stop();
+    const d = await startOne({ dataDir }); await d.stop();
     const flag = withDb(dataDir, (db) => db.prepare(`SELECT value FROM settings WHERE key='cleanup_read_notifications_v12'`).get());
     assert.match(flag.value, /^\d{4}-\d{2}-\d{2}T.+ · 0 removed$/);
     assert.ok(d.logs.some((l) => l.includes('One-time clean-up: 0 read notifications removed (unread kept)')));
-  } finally { rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  } finally { await stopAll(); rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
