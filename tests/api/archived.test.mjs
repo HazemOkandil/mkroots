@@ -79,6 +79,34 @@ test('a restored project accepts work again', async () => {
   assert.equal((await who.dmem.upload(`/api/upload?kind=paper&project=${p}&title=y`, 'y.pdf', PDF)).status, 200);
 });
 
+// Final review M7: within the same department, "not allowed" (403) comes before "archived" (409), as on every other route.
+// Design has no Levels tool; with Papers and Photo requests switched off too, the designer may do none of these, archived or not.
+test('permission (403) is checked before archived (409): PATCH /api/levels, a paper upload and a turnkey media upload', async () => {
+  const before = (await who.admin.req('GET', '/api/me')).json.all_departments.find((x) => x.id === 1).modules;
+  assert.ok(!before.includes('levels') && before.includes('papers') && before.includes('shots'), 'Design: no Levels tool; Papers and Photo requests on');
+  assert.equal((await who.admin.req('PATCH', `/api/projects/${p}`, { archived: 1 })).status, 200);
+  try {
+    for (const body of [{ progress: 20 }, { name: 'renamed' }, { start_date: '2026-10-01' }]) {
+      const r = await who.dmem.req('PATCH', `/api/levels/${lv}`, body);
+      assert.equal(r.status, 403, `designer PATCH level ${JSON.stringify(body)}: ${r.text}`);
+    }
+    assert.equal((await who.admin.req('PATCH', '/api/departments/1', { modules: before.filter((m) => m !== 'papers' && m !== 'shots') })).status, 200);
+    const paper = await who.dmem.upload(`/api/upload?kind=paper&project=${p}&title=x`, 'x.pdf', PDF);
+    assert.equal(paper.status, 403, 'paper upload without the Papers tool: ' + paper.text);
+    const media = await who.dmem.upload(`/api/mkt/upload?line=turnkey&project=${p}`, 'a.jpg', JPG);
+    assert.equal(media.status, 403, 'turnkey media upload without the Photo requests tool: ' + media.text);
+    const piece = await who.dmem.req('POST', '/api/uploads', { target: 'file', name: 'big.pdf', size: 60 * 1048576, params: { kind: 'paper', project: String(p) } });
+    assert.equal(piece.status, 403, 'a big paper in pieces is refused the same way: ' + piece.text);
+    // the people who may do it still hear "archived"
+    assert.equal((await who.admin.req('PATCH', `/api/levels/${lv}`, { progress: 20 })).status, 409);
+    assert.equal((await who.dlead.upload(`/api/upload?kind=paper&project=${p}&title=x`, 'x.pdf', PDF)).status, 403, 'and with Papers off the lead is refused too');
+  } finally {
+    assert.equal((await who.admin.req('PATCH', '/api/departments/1', { modules: before })).status, 200);
+    assert.equal((await who.admin.req('PATCH', `/api/projects/${p}`, { archived: 0 })).status, 200);
+  }
+  assert.equal((await who.dlead.upload(`/api/upload?kind=paper&project=${p}&title=y`, 'y.pdf', PDF)).status, 200, 'tools back, project restored: uploads work again');
+});
+
 test('a non-oversight user still cannot archive or restore, archived or not', async () => {
   assert.equal((await who.dlead.req('PATCH', `/api/projects/${p}`, { archived: 1 })).status, 403);
   assert.equal((await who.admin.req('PATCH', `/api/projects/${p}`, { archived: 1 })).status, 200);

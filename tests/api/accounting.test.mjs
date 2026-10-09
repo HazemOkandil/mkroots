@@ -198,3 +198,18 @@ test('old drafts that break the limits can never be posted (date, amount, balanc
   assert.deepEqual((await lead.req('GET', '/api/acc/reports/trial-balance')).json.totals, tbBefore, 'the books did not move');
   for (const id of ids) assert.equal((await acc.req('DELETE', `/api/acc/entries/${id}`)).status, 200);
 });
+// Final review M8: "needs changes" and "posted" open the accounting journal, like "awaiting verification" (they used to open nothing).
+test('the "needs changes" and "posted" notifications link to the accounting page', async () => {
+  const link = `#/dept/${accDept}/accounting`;
+  const id = (await acc.req('POST', '/api/acc/entries', { ...entry(15), memo: 'M8 links' })).json.id; assert.ok(id);
+  const newest = async (c, re) => (await c.req('GET', '/api/notifications')).json.notifications.find((n) => re.test(n.title));
+  const no = withDb(d.dataDir, (db) => db.prepare('SELECT entry_no FROM acc_entries WHERE id=?').get(id).entry_no);
+  assert.equal((await newest(lead, new RegExp(`#${no} awaiting verification`))).link, link, 'the existing one, for comparison');
+  assert.equal((await lead.req('POST', `/api/acc/entries/${id}/return`, { note: 'Fix the memo' })).status, 200);
+  const back = await newest(acc, new RegExp(`#${no} needs changes`));
+  assert.ok(back, 'the writer is told'); assert.equal(back.link, link, 'needs changes opens the journal'); assert.equal(back.can_open, true);
+  assert.equal((await lead.req('POST', `/api/acc/entries/${id}/post`, {})).status, 200);
+  const posted = await newest(acc, new RegExp(`#${no} posted`));
+  assert.ok(posted, 'the writer is told'); assert.equal(posted.link, link, 'posted opens the journal');
+  assert.equal((await newest(ceo, new RegExp(`#${no} posted`))).link, link, 'oversight gets the same link');
+});

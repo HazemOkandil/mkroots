@@ -175,15 +175,8 @@ const hashPassword = (pw) => {
   const salt = crypto.randomBytes(16).toString('hex');
   return salt + ':' + crypto.scryptSync(pw, salt, 64).toString('hex');
 };
-const verifyPassword = (pw, stored) => {
-  const [salt, hash] = String(stored).split(':');
-  if (!salt || !hash) return false;
-  const h = crypto.scryptSync(pw, salt, 64);
-  const s = Buffer.from(hash, 'hex');
-  return s.length === h.length && crypto.timingSafeEqual(s, h);
-};
 // Async versions for requests: scrypt runs on the thread pool, so a sign-in no longer freezes the server for everyone (A23).
-// Same format and parameters as above, so every stored hash keeps verifying and reset-password.js stays compatible.
+// Same format and parameters as hashPassword above, so every stored hash keeps verifying and reset-password.js stays compatible.
 const scryptAsync = require('util').promisify(crypto.scrypt);
 const hashPasswordAsync = async (pw) => {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -983,12 +976,14 @@ route('POST', '/api/projects/:id/levels', (ctx) => {
 });
 route('PATCH', '/api/levels/:id', (ctx) => {
   const l = q.get(`SELECT * FROM levels WHERE id=?`, int(ctx.params.id)) || notFound('Level not found.');
-  const p = project(l.project_id); assertDept(ctx.user, p.department_id); assertLive(p); // every field, so the progress save is refused too
+  const p = project(l.project_id); assertDept(ctx.user, p.department_id);
   const b = ctx.body;
   const hasProgress = b.progress !== undefined, hasTimeline = b.name !== undefined || b.start_date !== undefined || b.end_date !== undefined;
-  // Permissions first, then every sent field is validated, and only then is anything written (a bad date never leaves a half-saved progress).
+  // Permissions first (403), then archived (409, every field, so the progress save is refused too), then every sent field is validated,
+  // and only then is anything written (a bad date never leaves a half-saved progress).
   if (hasProgress) requireModule(ctx.user, p.department_id, 'levels');
   if (hasTimeline && !isOversight(ctx.user)) forbid('Only the coordinator or CEO can change names and timelines.');
+  assertLive(p);
   let prog, sd, ed;
   if (hasProgress) { // A12: "abc", "50%", null and "" are refused, not turned into 0
     const n = (typeof b.progress === 'number' || (typeof b.progress === 'string' && b.progress.trim() !== '')) ? Number(b.progress) : NaN;
@@ -1056,9 +1051,11 @@ function checkFileUpload(ctx, params, name, size) {
     if (pid) liveProject(pid); // A6 (Task 10 carry): a document tied to a project needs that project live too
   }
   else if (kind === 'paper') {
-    if (pid) { const p = project(pid); assertDept(ctx.user, p.department_id); assertLive(p); did = p.department_id; }
+    const p = pid ? project(pid) : null;
+    if (p) { assertDept(ctx.user, p.department_id); did = p.department_id; }
     else { if (!did || !dept(did)) bad('Choose a department.'); assertDept(ctx.user, did); }
     requireModule(ctx.user, did, 'papers');
+    if (p) assertLive(p); // permission (403) before archived (409), as everywhere else
   }
   else { const sp = pid ? project(pid) : null; did = sp ? sp.department_id : ctx.user.department_id; if (did != null) assertDept(ctx.user, did); if (sp) assertLive(sp); }
   const original = typeof name === 'function' ? name() : name;
@@ -1686,6 +1683,8 @@ const requireAcc = (u) => { if (!canAcc(u)) forbid(NOT_ACC); };
 const money = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const MAX_AMOUNT = 1e12; // money() overflows to Infinity above about 1.8e306 and the reports would then show 0.00
 const accLeadIds = () => accDeptIds().flatMap(leadIds);
+// The accounting journal an entry's notifications open: the writer's own accounting department, else the first one ('' when there is none).
+const accLink = (userId) => { const ids = accDeptIds(), u = q.get(`SELECT department_id FROM users WHERE id=?`, userId); const id = u && ids.includes(u.department_id) ? u.department_id : ids[0]; return id ? `#/dept/${id}/accounting` : ''; };
 
 route('GET', '/api/acc/accounts', (ctx) => { requireAcc(ctx.user); return { accounts: q.all(`SELECT * FROM acc_accounts ORDER BY number`), cost_centers: q.all(`SELECT c.*, p.department_id FROM acc_cost_centers c LEFT JOIN projects p ON p.id=c.project_id WHERE c.active=1 ORDER BY c.kind, c.name`) }; });
 route('POST', '/api/acc/accounts', (ctx) => {
@@ -1765,7 +1764,7 @@ route('POST', '/api/acc/entries', (ctx) => {
     return { r, no };
   });
   log(ctx.user, 'entry_drafted', { entity_type: 'entry', entity_id: r.lastInsertRowid, detail: `#${no} ${str(b.memo, 300)} (${total})` });
-  notify([...oversightIds(), ...accLeadIds()], 'entry', `Journal entry #${no} awaiting verification`, `${str(b.memo, 120)} · ${total}`, `#/dept/${ctx.user.department_id || accDeptIds()[0]}/accounting`, ctx.user.id);
+  notify([...oversightIds(), ...accLeadIds()], 'entry', `Journal entry #${no} awaiting verification`, `${str(b.memo, 120)} · ${total}`, accLink(ctx.user.id), ctx.user.id);
   return { id: r.lastInsertRowid, entry_no: no };
 });
 route('PATCH', '/api/acc/entries/:id', (ctx) => {
@@ -1790,14 +1789,14 @@ route('POST', '/api/acc/entries/:id/post', (ctx) => {
   validateLines(q.all(`SELECT * FROM acc_lines WHERE entry_id=?`, e.id));
   q.run(`UPDATE acc_entries SET status='posted', posted_by=?, posted_at=? WHERE id=?`, ctx.user.id, now(), e.id);
   log(ctx.user, 'entry_posted', { entity_type: 'entry', entity_id: e.id, detail: `#${e.entry_no} ${e.memo}` });
-  notify([e.created_by, ...oversightIds()], 'entry', `Journal entry #${e.entry_no} posted`, `verified by ${ctx.user.name}`, '', ctx.user.id);
+  notify([e.created_by, ...oversightIds()], 'entry', `Journal entry #${e.entry_no} posted`, `verified by ${ctx.user.name}`, accLink(e.created_by), ctx.user.id);
   return { ok: true };
 });
 route('POST', '/api/acc/entries/:id/return', (ctx) => {
   if (!canPost(ctx.user)) forbid(NO_ACCESS); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
   if (e.status !== 'draft') bad(bi('يمكن إرجاع القيود المسودة فقط', 'Only draft entries can be returned.')); const note = str(ctx.body.note, 300); if (!note) bad(bi('اكتب ما الذي يحتاج إلى تعديل', 'Say what needs to change.'));
   q.run(`UPDATE acc_entries SET return_note=? WHERE id=?`, note, e.id);
-  notify([e.created_by], 'entry', `Journal entry #${e.entry_no} needs changes`, note, '', ctx.user.id);
+  notify([e.created_by], 'entry', `Journal entry #${e.entry_no} needs changes`, note, accLink(e.created_by), ctx.user.id);
   return { ok: true };
 });
 route('POST', '/api/acc/entries/:id/void', (ctx) => {
@@ -2057,8 +2056,8 @@ function checkMediaUpload(ctx, params, name, size) {
     const p = pid ? project(pid) : bad('Choose a project.');
     if (canMkt(ctx.user) && !canAccessDept(ctx.user, p.department_id)) mktProject(ctx.user, p.id); // A4: Marketing uploads only to content-pipeline projects
     if (!(canMkt(ctx.user) || canAccessDept(ctx.user, p.department_id) || (shot && canAccessDept(ctx.user, shot.assigned_department_id)))) forbid('This project belongs to another department.');
-    assertLive(p); // A6: no new photos or videos for an archived project
     if (!canMkt(ctx.user)) requireModule(ctx.user, ctx.user.department_id, 'shots'); // A17: the uploader's own department needs the tool
+    assertLive(p); // A6: no new photos or videos for an archived project (after the permission checks: 403 before 409)
     if (shot && shot.kind !== kind) bad(`This shot needs a ${shot.kind}, not a ${kind}.`); if (kind === 'audio') bad('Audio belongs to the podcast.');
   } else { requireMkt(ctx.user); if (line === 'trading' && !q.get(`SELECT id FROM mkt_devices WHERE id=?`, did)) bad('Choose a device.'); if (line === 'podcast' && !q.get(`SELECT id FROM mkt_episodes WHERE id=?`, eid)) bad('Choose an episode.'); pid = null; if (line === 'trading') eid = null; else did = null; }
   return { target: 'media', line, kind, ext, pid, shot, did, eid, original, title: str(params.title, 200) };
