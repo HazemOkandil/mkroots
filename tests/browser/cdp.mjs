@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 const DEFAULT_EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
+const COMMAND_TIMEOUT_MS = Number(process.env.CDP_TIMEOUT_MS) || 30000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // One WebSocket to the browser; each page is a "session" on it (flat protocol mode).
@@ -25,10 +26,18 @@ class Connection {
     ws.addEventListener('close', closeAll); ws.addEventListener('error', closeAll);
   }
 
-  send(method, params = {}, sessionId) {
+  // Every command must be answered within timeoutMs (default 30 s, CDP_TIMEOUT_MS). A command Edge never answers (a stalled or
+  // crashed page) fails with the method and the page's address in the message, instead of holding the test, and every later
+  // one, forever.
+  send(method, params = {}, sessionId, { timeoutMs = COMMAND_TIMEOUT_MS, where = '' } = {}) {
     if (this.closed) return Promise.reject(new Error(`${method}: the browser connection is closed`));
     const id = ++this.nextId;
-    return new Promise((resolve, reject) => { this.pending.set(id, { resolve, reject, method }); this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) })); });
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { if (!this.pending.has(id)) return; this.pending.delete(id); reject(new Error(`${method}: Edge did not answer within ${timeoutMs / 1000} s${where ? ' (page ' + where + ')' : ''}.`)); }, timeoutMs);
+      const settle = (fn) => (v) => { clearTimeout(timer); fn(v); };
+      this.pending.set(id, { resolve: settle(resolve), reject: settle(reject), method });
+      this.ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
   }
 
   on(sessionId, fn) { if (!this.listeners.has(sessionId)) this.listeners.set(sessionId, new Set()); this.listeners.get(sessionId).add(fn); }
@@ -51,10 +60,12 @@ class Page {
     conn.on(sessionId, (method, params) => this.#event(method, params));
   }
 
-  send(method, params = {}) { return this.conn.send(method, params, this.sessionId); }
+  send(method, params = {}) { return this.conn.send(method, params, this.sessionId, { where: this.url || 'about:blank' }); }
 
   #event(method, p) {
     for (const w of [...this.waiters]) w(method, p);
+    if (method === 'Page.frameNavigated' && p.frame && !p.frame.parentId) this.url = p.frame.url;
+    else if (method === 'Page.navigatedWithinDocument') this.url = p.url;
     if (method === 'Network.requestWillBeSent') {
       if (p.request.url.startsWith('data:')) return;
       if (p.redirectResponse) { const prev = this.inflight.get(p.requestId); if (prev) prev.status = p.redirectResponse.status; }

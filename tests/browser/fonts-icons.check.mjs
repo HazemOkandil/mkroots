@@ -2,7 +2,8 @@
 // Run: node --test --test-concurrency=1 tests/browser/fonts-icons.check.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startDemo } from '../helpers/demo-server.mjs';
+import path from 'node:path';
+import { startDemo, REPO_ROOT } from '../helpers/demo-server.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn } from './ui.mjs';
 import { openScreen } from './screens.mjs';
@@ -65,9 +66,26 @@ test('Arabic accounting fetches the Arabic 400 and 600 fonts once each; every re
   } finally { await page.close(); }
 });
 
+// This check flaked once (Task 21) and passed every time since. If it fails again the evidence is kept: where the page was,
+// the computed direction and transform of every directional icon on it, and a screenshot in
+// tests/browser/out/fonts-icons-failure/ (git-ignored), all added to the failure message.
+async function withMirrorEvidence(page, e) {
+  let state = '', shot = '';
+  try {
+    state = JSON.stringify(await page.eval(`({ hash: location.hash, finLang: document.querySelector('.fin')?.getAttribute('lang') || null, finDir: document.querySelector('.fin')?.getAttribute('dir') || null,
+      icons: [...document.querySelectorAll('svg.i.dir')].slice(0, 12).map((s) => ({ in: s.closest('.fin') ? 'fin' : s.closest('.ar') ? 'ar' : 'other', id: s.id || '', direction: getComputedStyle(s).direction, transform: getComputedStyle(s).transform })) })`));
+  } catch (x) { state = 'not read: ' + x.message; }
+  try { shot = path.join(REPO_ROOT, 'tests', 'browser', 'out', 'fonts-icons-failure', `mirror-${new Date().toISOString().replace(/[:.]/g, '-')}.png`); await page.screenshot(shot); } catch (x) { shot = 'not taken: ' + x.message; }
+  return new Error(`${e.message}\n  page state: ${state}\n  screenshot: ${shot}`, { cause: e }); // a new error: an AssertionError prints its first message
+}
+
 test('directional icons mirror under [dir=rtl] and not in English; the sprite is served', async () => {
   const page = await open('admin');
-  try {
+  try { await mirrorChecks(page); } catch (e) { throw await withMirrorEvidence(page, e); } finally { await page.close(); }
+});
+
+async function mirrorChecks(page) {
+  {
     for (const [lang, want] of [['ar', 'matrix(-1, 0, 0, 1, 0, 0)'], ['en', 'none']]) {
       await page.eval(`localStorage.setItem('df_fin_lang', '${lang}')`);
       await page.eval(`location.hash = '#/'`); await page.waitFor(`!!document.querySelector('.shell')`, 10000);
@@ -86,8 +104,8 @@ test('directional icons mirror under [dir=rtl] and not in English; the sprite is
     assert.ok(sprite.length >= 1 && sprite.every((r) => r.status === 200 || r.status === 304), JSON.stringify(sprite));
     assert.deepEqual(sameOrigin(page), []);
     assert.deepEqual(errors(page), []);
-  } finally { await page.close(); }
-});
+  }
+}
 
 test('no ☰ ✕ → ← text symbols on the screens that used them', async () => {
   for (const [who, size, screens] of [
