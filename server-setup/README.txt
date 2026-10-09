@@ -61,6 +61,39 @@ Marketing videos and disk space
 -------------------------------
 Clinic videos are what will fill the disk, not papers or signatures. DentFlow accepts up to 1 GB per marketing
 video (change with MAX_MEDIA_MB in /etc/systemd/system/dentflow.service, then sudo systemctl daemon-reload &&
-sudo systemctl restart dentflow). Marketing > Content > Project pipeline shows the total "Library size on the
-server". Keep raw camera footage on Marketing's own drives and upload the exported, web-quality version.
+sudo systemctl restart dentflow). Marketing > Content > Project pipeline shows the total "Storage used by
+photos & videos". Keep raw camera footage on Marketing's own drives and upload the exported, web-quality version.
 Attach a bigger Hetzner Volume before the disk passes about 70% full.
+
+Big uploads in pieces
+Files over 50 MB are sent in pieces of up to 50 MiB, so they pass through proxies with a 100 MB limit.
+While they arrive, the pieces wait in <DATA_DIR>/upload-partials/. Unfinished uploads are removed by
+DentFlow itself after 24 hours. Never back up this folder and never copy it to another server; the
+built-in backup already leaves it out. Check free disk space: a new upload needs its size plus 2 GB free.
+
+Email
+The company mail is Zoho Mail: Setup > Email, server smtp.zoho.com, port 587, Security "STARTTLS - port 587".
+(Many cloud providers, Hetzner included, block ports 25 and 465; 587 with STARTTLS works.)
+
+Switches (environment variables)
+--------------------------------
+None of these are set on the office laptop. On a server, set them in /etc/systemd/system/dentflow.service
+(Environment=NAME=value lines), then: sudo systemctl daemon-reload && sudo systemctl restart dentflow
+- PORT (default 8080), HOST (default 0.0.0.0; the cloud script uses 127.0.0.1), DATA_DIR (default ./data).
+- TRUST_PROXY (default empty): empty = client address from the connection; 1 = behind one reverse proxy,
+  use the LAST X-Forwarded-For entry (and X-Forwarded-Host for the origin check); cloudflare = use
+  CF-Connecting-IP only. Any other value is ignored with a warning in the log.
+- COOKIE_SECURE (default off): 1 = the session cookie is Secure and named __Host-dfsession (needs HTTPS).
+- PUBLIC_ORIGIN (default empty): comma-separated addresses DentFlow is opened at, e.g.
+  https://flow.mk-roots.com. When set, a write's Origin must be in the list; when empty, it must
+  match the request's host.
+- MAX_UPLOAD_MB (default 200, minimum 10): limit for papers, documents and submissions.
+- MAX_MEDIA_MB (default 1024, minimum 50): limit for marketing photos, videos and audio.
+- BACKUP_CHECK_MS (default 300000 = 5 minutes, kept between 100 ms and 1 hour): how often the nightly
+  backup timer looks at the clock. For tests only.
+- PIECE_IDLE_MS (default 60000 = 60 s, kept between 1 s and 10 minutes): an upload piece that receives
+  nothing for this long is cut off so it can resume. For tests only.
+- REQUIRE_EXISTING_DB (default off): 1 = refuse to start when dentflow.db is missing or has no users
+  table. start.bat and start.sh set it; a brand-new install starts once without it (install.bat).
+- SESSION_COOKIE (default dfsession), DENTFLOW_TEST (1 = test copy: no email, no backups),
+  DENTFLOW_ALLOW_AFTER_MOVE (1 = start even if DATA_DIR/MOVED-TO-CLOUD.txt exists).

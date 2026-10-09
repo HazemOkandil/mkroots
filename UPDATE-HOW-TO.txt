@@ -1,15 +1,75 @@
 HOW TO UPDATE DENTFLOW TO A NEW VERSION
 =======================================
-1. Close the black DentFlow window first (DentFlow stops for everyone for a minute;
-   do it when nobody is working).
-2. Extract the new dentflow.zip somewhere else (for example your Downloads folder).
-   You get a folder called "dentflow" with server.js, start.bat, a "public" folder, etc.
-3. Open that new folder, press Ctrl+A to select everything, Ctrl+C to copy.
-4. Open your installed DentFlow folder (for example C:\DentFlow), press Ctrl+V,
+Do it when nobody is working: DentFlow stops for everyone for a few minutes.
+
+Before you start
+- Extract the new dentflow.zip somewhere else (for example your Downloads folder).
+  You get a folder (for example "dentflow-1.2") with server.js, start.bat, a "public" folder, a "tools" folder, etc.
+- Run every tool below as the same Windows user who runs DentFlow (the person whose
+  account starts DentFlow every morning).
+
+1. Copy the "tools" and "server-setup" folders from the new folder into your installed
+   DentFlow folder (for example C:\DentFlow). The running DentFlow does not notice them.
+2. Setup > Backup > "Run backup now". Wait for "database saved". This is an extra copy.
+3. Close DentFlow: click the black DentFlow window, press Ctrl+C, answer Y, and close it.
+   Check that http://localhost:8080 now says it can't be reached.
+4. Double-click tools\backup-before-update.bat in your installed DentFlow folder.
+   Wait until it says BACKUP VERIFIED. It saves everything to
+   C:\DentFlow-backups\before-1.2-<date-time>\ (the tool fills in the date and time).
+   If it shows anything else, STOP: double-click start.bat (the old version still works)
+   and call the builder.
+5. Open the new folder, press Ctrl+A to select everything, Ctrl+C to copy.
+6. Open your installed DentFlow folder, press Ctrl+V,
    and choose "Replace the files in the destination" when Windows asks.
    Your "data" folder is not in the zip, so it is never touched.
-5. Double-click start.bat.
-6. In the browser, press Ctrl+F5 once to reload.
+7. Double-click start.bat in File Explorer (not from another program). The window must say
+   "DentFlow 1.2.0 is running" and show no error text.
+8. Double-click tools\check-after-update.bat. It must show RESULT: OK and end with ALL SAME.
+   If it shows anything else, close DentFlow, don't let staff in, and call the builder.
+9. Staff do nothing special. Pages that were left open show "New updates · Refresh":
+   they press Refresh. Nobody needs to force a reload. On phones and home-screen icons:
+   close DentFlow and open it again.
+
+Never copy dentflow.db on its own, and never while DentFlow runs. Recent work lives in the
+dentflow.db-wal file next to it. Use Setup > Backup or tools\backup-before-update.bat; they handle this for you.
 
 Do NOT extract the zip *into* the installed folder - that creates dentflow\dentflow and nothing changes.
 Cloud server? See server-setup\README.txt, "Updating DentFlow on the server".
+
+
+UPDATE DAY: GOOD TO KNOW
+========================
+- Close DentFlow BEFORE tools\backup-before-update.bat. The tool refuses while DentFlow,
+  or any other program (OneDrive, antivirus, a database viewer), has the database open.
+  It then says why. Pause OneDrive, wait a minute and run it again.
+- Wait for BACKUP VERIFIED. Anything else means: do not update tonight.
+- If you run the backup tool twice, only the last window's result counts. Close the older
+  windows so you don't read the wrong one. (Each run sets the older "verified backup" note
+  aside, so only the newest backup is ever used.)
+- Run the tools as the same Windows user who runs DentFlow.
+- After a check tool has looked at the data (it only reads it), you may see two small files
+  next to the database: dentflow.db-wal with 0 bytes and dentflow.db-shm with 32 KB.
+  That is normal. The database itself does not change, but the -shm may change.
+- Never run the "neutralise" step (server-setup\dbcheck.js neutralise) on a folder you are
+  restoring. It blanks the email and backup settings and is only for the test copy;
+  make-test-copy.bat runs it for you.
+- tools\check-after-update.bat must say ALL SAME on update evening. The only exception is
+  a rollback to the old version (R1): then staff have worked since the update, so
+  differences are expected, and only RESULT: OK matters.
+- At the first start of 1.2, DentFlow removes old notifications that were already read, once
+  (unread ones are kept). It does this only after a BACKUP VERIFIED, and never twice.
+  The window says "One-time clean-up: N read notifications removed (unread kept)".
+
+A brand-new installation (no data yet)
+- start.bat refuses to start when there is no database, so a lost data folder is never
+  replaced by an empty one. For a brand-new installation, double-click install.bat once instead.
+- The data folder's safety note (data\dentflow-data.txt) is written at the first start of 1.2,
+  so it only protects after the first 1.2 start.
+
+Trying the new version first (test copy)
+- Double-click tools\make-test-copy.bat in the extracted new folder. Live DentFlow can keep running.
+- At "Live DentFlow folder [...]" press Enter to keep the folder shown, or type yours.
+- It shows the size of your uploads and asks "Copy them now? Y = yes, N = stop here". Answer Y.
+- It makes C:\DentFlow-test (an older test copy is renamed first, never deleted).
+- Double-click C:\DentFlow-test\start-test-1.2.bat and open http://127.0.0.1:8091.
+  It first shows DATA CHECK OK. Every page says TEST COPY. It sends no email and makes no backups.
