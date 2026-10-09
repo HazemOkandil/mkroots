@@ -775,6 +775,9 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
     mkt_to_review: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE status='submitted'`).n,
     logs: q.all(`SELECT l.*, u.name AS created_by_name, e.name AS edited_by_name FROM logs l JOIN users u ON u.id=l.created_by LEFT JOIN users e ON e.id=l.edited_by WHERE l.department_id=? ORDER BY l.created_at DESC, l.id DESC LIMIT 300`, id),
     projects: projectRows('p.department_id=?', id),
+    // A6 restore: the coordinator and CEO can list this department's archived projects (Show archived) to open and restore one
+    ...(isOversight(ctx.user) ? { archived_projects: q.all(`SELECT p.id, p.name, p.doctor, p.phase, d.name AS department_name, d.color AS department_color
+      FROM projects p JOIN departments d ON d.id=p.department_id WHERE p.archived=1 AND p.department_id=? ORDER BY p.created_at DESC, p.id DESC`, id) } : {}),
     members: q.all(`SELECT id,name,role,email,COALESCE(phone,'') AS phone FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, id),
     templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, id),
     requests: requestRows(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name${REQ_EXTRA_COLS}
@@ -884,7 +887,7 @@ route('PATCH', '/api/projects/:id', (ctx) => {
     log(ctx.user, 'project_edited', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: p.name });
   }
   if (b.archived !== undefined) {
-    if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can archive projects.');
+    if (!isOversight(ctx.user)) forbid(b.archived ? 'Only the coordinator or CEO can archive projects.' : 'Only the coordinator or CEO can restore projects.');
     q.run(`UPDATE projects SET archived=? WHERE id=?`, b.archived ? 1 : 0, p.id);
     log(ctx.user, b.archived ? 'project_archived' : 'project_restored', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: p.name });
   }

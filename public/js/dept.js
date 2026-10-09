@@ -23,6 +23,17 @@ export const projectRow = (p) => `<div class="item clickable proj-row" ${goAttrs
   <div class="muted small"><bdi>${esc(p.doctor)}</bdi> · <bdi>${esc(p.department_name)}</bdi>${p.members ? ` · ${p.members} signed on` : ''}</div><div class="progress-text muted small">${esc(rowProgress(p))}</div></div>
   <div class="counts"><span>Issues <b class="${p.open_issues ? 'red' : ''}">${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div></div></div>`;
 
+// Archived projects (A6 restore): the coordinator and CEO can show them under the grid, open one and restore it from its drawer.
+// The server sends archived_projects to them only; the list stays hidden until "Show archived" is pressed (remembered per department).
+const SHOW_ARCH = {};
+const archivedRow = (p) => `<div class="item clickable proj-row" ${goAttrs('#/project/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : '') + ' (archived)')}>
+  <div class="row wrap"><span class="pname" dir="auto">${esc(p.name)}</span><span class="phase ${esc(p.phase)}">${esc(phaseLabel(p.phase))}</span></div>${p.doctor ? `<div class="muted small" dir="auto">${esc(p.doctor)}</div>` : ''}</div>`;
+const archivedSection = (dep, rows) => {
+  if (!isOversight() || !rows || !rows.length) return '';
+  const open = !!SHOW_ARCH[dep];
+  return `<div class="row mt-16"><button class="btn sm quiet" data-act="toggle-archived" data-dept="${dep}" aria-expanded="${open}">${open ? 'Hide archived' : 'Show archived'} (${rows.length})</button></div>`
+    + (open ? `<div class="section-title spaced"><h2>Archived projects</h2><span class="muted small">Open one to restore it</span></div><div class="panel list archived-list">${rows.map(archivedRow).join('')}</div>` : '');
+};
 // quick client-side search over a project grid (name or doctor); the text survives auto-refresh
 const PQ = {};
 export const projSearch = (key, n) => (n > 1 ? `<div class="filters proj-search"><input class="input" type="search" data-filter="projects" data-key="${esc(key)}" value="${esc(PQ[key] || '')}" placeholder="Search by project or doctor" aria-label="Search projects by name or doctor" autocomplete="off"><span class="muted small" data-proj-count aria-live="polite"></span></div>` : '');
@@ -73,7 +84,7 @@ async function viewDept(id, tab) {
   const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
   if (!tabs.some((t) => t[0] === tab)) tab = tabs.some((t) => t[0] === firstTool(dep.id)) ? firstTool(dep.id) : (tabs.length ? tabs[0][0] : 'team');
   let body = '';
-  if (tab === 'projects') body = d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`;
+  if (tab === 'projects') body = (d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`) + archivedSection(dep.id, d.archived_projects);
   else if (tab === 'requests') body = `<div class="cols half">
       <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list">${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>
       <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>`;
@@ -106,6 +117,7 @@ VIEWS.dept = (a, b) => viewDept(Number(a), b || firstTool(a)); // a department o
 VIEWS.documents = () => viewDocuments();
 
 Object.assign(ACT, {
+  'toggle-archived': (el) => { SHOW_ARCH[el.dataset.dept] = !SHOW_ARCH[el.dataset.dept]; reload(); },
   'upload-paper': (el) => { const pid = el.dataset.project; modal(`<h2>Upload paper</h2><p class="lead">PDFs, photos, permits and site papers. Visible to your department, the coordinator and the CEO.</p><form data-form="upload-paper">
     <input type="hidden" name="department_id" value="${el.dataset.dept || ''}">
     ${pid ? `<input type="hidden" name="project_id" value="${pid}">` : `<label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions()}</select></label>`}

@@ -125,6 +125,8 @@ body:has(#level-save) .drawer-body { padding-bottom: calc(var(--sp-32) + var(--s
 .drawer-head .stepper { margin-top: var(--sp-16); }
 .drawer-head .progress-text { margin-top: var(--sp-4); }
 .archived-banner { margin-top: var(--sp-12); padding: var(--sp-8) var(--sp-12); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--raised); color: var(--text); font-size: var(--fs-13); font-weight: var(--fw-strong); }
+.archived-row { display: flex; align-items: center; gap: var(--sp-12); margin-top: var(--sp-12); }
+.archived-row .archived-banner { margin-top: 0; flex: 1; }
 .drawer-body { padding: var(--sp-24) var(--sp-32) var(--sp-32); overflow-y: auto; flex: 1; }
 .drawer .close { position: absolute; top: 16px; right: 16px; }
 .detail-box { background: var(--page); border: 1px solid var(--hairline); border-radius: var(--radius); padding: var(--sp-16); }
