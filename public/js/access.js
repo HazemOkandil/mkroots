@@ -10,7 +10,7 @@
    or the tab becoming visible) asks /api/me again: once the person is signed in again the banner goes and polling resumes, and the
    dialog is still there to send.
    Wired into core.js through HOOKS (core.js never imports this module); upload.js and marketing.js import it directly. */
-import { S, ACT, HOOKS, $, busyEditing, render, setMe, EXPIRED_TEXT, expiredError, sessionEnded, otherUserBlock } from './core.js';
+import { S, ACT, HOOKS, $, busyEditing, render, setMe, EXPIRED_TEXT, expiredError, sessionEnded, otherUserBlock, offlineError } from './core.js';
 
 const RELOAD_KEY = 'df_expiry_reload_at', RELOAD_GAP_MS = 60000;
 const HELP = 'What you typed is still here.';
@@ -119,7 +119,7 @@ export async function guardedFetch(url, opt = {}) {
   const blocked = otherUserBlock(); if (blocked) throw blocked;
   const o = { ...opt, redirect: 'manual', headers: { 'X-Requested-With': 'XMLHttpRequest', ...(opt.headers || {}) } };
   let r;
-  try { r = await fetch(url, o); } catch (e) { if (await isCloudExpiry(null, e)) throw expiredError('cloud'); throw e; }
+  try { r = await fetch(url, o); } catch (e) { if (await isCloudExpiry(null, e)) throw expiredError('cloud'); throw offlineError(e); }
   if (cloudReply(r)) throw expiredError('cloud');
   if (r.status === 401) throw sessionEnded();
   return r;

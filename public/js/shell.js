@@ -1,6 +1,6 @@
 /* DentFlow shell: the rail, the top bar, the tab edge arrows, the brand, the TEST COPY strip, and the sign-in and
    choose-a-password pages (registered as UI.shellHtml, UI.testStripHtml, UI.signinView, UI.passwordView and UI.tabArrows). */
-import { S, UI, HOOKS, ACT, FORM, api, $, $$, render, setMe, toast, isOversight, seesOv, modsOf, deptOf, canFinUI } from './core.js';
+import { S, UI, HOOKS, ACT, FORM, api, $, $$, render, setMe, toast, confirmModal, isOversight, seesOv, modsOf, deptOf, canFinUI } from './core.js';
 import { esc, ROLE, icon, clockText, localDate } from './format.js';
 import { bellLabel } from './notifications.js';
 
@@ -330,7 +330,12 @@ HOOKS.afterRender = () => tabArrows(document);
 Object.assign(ACT, {
   'tabs-scroll': (el) => { const t = el.parentElement.querySelector(':scope > .tabs'); if (!t) return; const rtl = getComputedStyle(t).direction === 'rtl';
     t.scrollBy({ left: Math.max(120, t.clientWidth * 0.7) * Number(el.dataset.step) * (rtl ? -1 : 1), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }); },
-  logout: async () => { await api.post('/api/logout'); S.me = null; S.meSig = null; location.hash = ''; render(); },
+  // A big upload still going up (S.uploading, upload.js) would stop: ask first (final review M10), as closing the tab does.
+  logout: async () => {
+    const out = async () => { await api.post('/api/logout'); S.me = null; S.meSig = null; location.hash = ''; render(); };
+    if (S.uploading > 0) confirmModal('Upload in progress', 'A file is still uploading. Signing out now stops it. Sign out anyway?', 'Sign out', out, true, { cancel: 'Keep uploading' });
+    else await out();
+  },
   'rail-open': () => { S.railOpen = true; $('.rail')?.classList.add('open'); $('.rail-back')?.classList.remove('hide'); $('.rail .nav.active, .rail .nav')?.focus(); },
   'rail-close': () => { S.railOpen = false; $('.rail')?.classList.remove('open'); $('.rail-back')?.classList.add('hide'); },
   // the sign-in page's Show/Hide button beside the password (through the delegated click, so no listener to remove later)
@@ -339,6 +344,8 @@ Object.assign(ACT, {
 });
 Object.assign(FORM, {
   login: async (f, d) => { if (!String(d.email || '').trim() || !d.password) throw new Error('Enter your email and password.');
-    await api.post('/api/login', d); location.hash = ''; setMe(await api.get('/api/me')); S.lastUnread = S.unread; S.meSig = null; S.accSub = S.mktSub = null; render(); }, // S.meSig = null: the next /api/me is the new baseline, never an "access updated" message
+    // An in-app screen in the address (an email link's ?go=, or the page that was open when the session ended) is kept, so the person lands
+    // on it (final review M3; render() still sends anyone to their home page when that screen is not theirs). Anything else is cleared.
+    await api.post('/api/login', d); if (!/^#\/[^\s]*$/.test(location.hash)) location.hash = ''; setMe(await api.get('/api/me')); S.lastUnread = S.unread; S.meSig = null; S.accSub = S.mktSub = null; render(); }, // S.meSig = null: the next /api/me is the new baseline, never an "access updated" message
   'set-password': async (f, d) => { if (d.next !== d.again) throw new Error('The two passwords do not match.'); await api.post('/api/me/password', { next: d.next }); S.me.must_change_password = 0; S.meSig = null; toast('Password saved'); render(); },
 });

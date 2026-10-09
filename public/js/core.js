@@ -67,6 +67,10 @@ export function sessionEnded() {
   if (S.me && HOOKS.handleExpiry && (busyEditing() || $('#modal-root').firstChild)) return expiredError('session');
   HOOKS.clearExpiry?.(); S.me = null; render(); return new Error('Please sign in.');
 }
+// No answer at all (the connection dropped; not an expired sign-in): plain words instead of the browser's own "Failed to fetch" / "Load failed"
+// (final review M4), in Arabic on an Arabic accounting screen. Anything else that was thrown is passed on as it is.
+export const OFFLINE_TEXT = { en: 'Could not reach DentFlow. Check the connection and try again.', ar: 'تعذّر الوصول إلى DentFlow. تحقّق من الاتصال وحاول مرة أخرى.' };
+export const offlineError = (e) => (e instanceof TypeError ? Object.assign(new Error(OFFLINE_TEXT[!S.accEn && onAccountingScreen() ? 'ar' : 'en']), { offline: true, cause: e }) : e);
 // Another person signed in in another tab while the banner showed (access.js): until this page reloads, nothing is sent, so this screen
 // never saves under their sign-in. Returns the error to throw, or null.
 export const otherUserBlock = () => (S.otherUser ? Object.assign(new Error(EXPIRED_TEXT.session), { toasted: true, expired: 'session' }) : null);
@@ -77,7 +81,7 @@ export const api = {
     const opt = { method, headers: { 'X-Requested-With': 'XMLHttpRequest' }, redirect: 'manual' };
     if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
     let r;
-    try { r = await fetch(url, opt); } catch (e) { if (HOOKS.isCloudExpiry && await HOOKS.isCloudExpiry(null, e)) throw expiredError('cloud'); throw e; }
+    try { r = await fetch(url, opt); } catch (e) { if (HOOKS.isCloudExpiry && await HOOKS.isCloudExpiry(null, e)) throw expiredError('cloud'); throw offlineError(e); }
     if (HOOKS.isCloudExpiry && await HOOKS.isCloudExpiry(r)) throw expiredError('cloud');
     let data = null; try { data = await r.json(); } catch { /* not json */ }
     if (r.status === 401 && !url.endsWith('/login')) throw sessionEnded();
@@ -93,7 +97,10 @@ export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !
 // A page left open through an update: /api/me names the running version. When it differs from this page's own, the "New updates" note
 // appears once (Refresh then reloads the whole page, so the new files are fetched).
 function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.staleSeen !== d.version) { S.staleSeen = d.version; S.stale = true; refreshNote(true); } }
-export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator'); render(); } } catch { /* offline, or signed out */ } }
+// Someone typing or with a dialog open is not redrawn under (final review M1): the "New updates" note shows instead, and its Refresh redraws
+// the whole screen (S.accessStale), so a page the new access no longer allows is left the usual way.
+export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator');
+  if (busyEditing() || $('#modal-root').firstChild) { S.accessStale = true; refreshNote(true); } else render(); } } catch { /* offline, or signed out */ } }
 export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; }
 export async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /* ignore */ } }
 
@@ -120,7 +127,7 @@ export async function render() {
   const parts = parseHash();
   const home = homeParts();
   if (parts[0] === 'project') {
-    if (!$('#app .shell')) await renderView(S.baseParts || home);
+    if (!$('#app .shell') || S.accessStale) await renderView(S.baseParts || home);
     UI.openProject(Number(parts[1]), parts[2]); // no tab in the address: the drawer picks its own opening tab (Levels for departments with that tool)
     return;
   }
@@ -149,6 +156,7 @@ export async function renderView(parts) {
   const md = await meP; if (!S.me) return;
   if (md) { checkVersion(md); if (S.meSig && meSig(md) !== S.meSig) { setMe(md); toast('Your access was updated by the coordinator'); return render(); } setMe(md); }
   S.leaveWarn = out.leaveWarn || ''; // a page that saves as a whole names itself here; unsaved changes on it are guarded (see leaveGuard)
+  S.accessStale = false; // the shell and the page are drawn with the current access
   $('#app').innerHTML = out.fullPage ? UI.testStripHtml() + out.html : UI.shellHtml(out, parts);
   if (out.after) out.after();
   HOOKS.afterRender?.();
@@ -166,7 +174,9 @@ window.addEventListener('popstate', (ev) => { S.popNav = !!(ev.state && ev.state
 //  - the browser's Back or Forward (or a typed #address) has already moved: the guarded address is pushed back once, without redrawing,
 //    so everything typed stays and the page behind keeps its entry; then the question opens.
 // Leave goes to the address the person was heading to. Closing or reloading the tab gets the browser's own prompt.
-export const leaveGuarded = () => !!(S.me && S.dirty && S.leaveWarn);
+// Only typing in a form of that page counts (final review M11): a Levels change in a project drawer opened over it is the drawer's own
+// (dropped with its "Not saved" note, as on every page), so it never asks about the page underneath.
+export const leaveGuarded = () => !!(S.me && S.dirty && S.leaveWarn && [...S.dirtyForms].some((f) => f.isConnected && !!f.closest('#app')));
 // The one wording of the question, also asked by on-page actions that would redraw the page (Remove, Restore, Add department).
 export const confirmLeave = (onOk, okLabel = 'Leave') => confirmModal('Unsaved changes', `You have unsaved changes in ${esc(S.leaveWarn || 'this page')}. Leave without saving?`, okLabel, onOk, true, { cancel: 'Stay' });
 export const discardEdits = () => { S.dirty = false; S.dirtyForms.clear(); };
@@ -253,7 +263,7 @@ export const fd = (form) => Object.fromEntries(new FormData(form).entries());
 Object.assign(ACT, {
   go: (el) => go(el.dataset.to),
   // a new version needs the new files: a whole-page reload. Unsaved changes on a guarded page are asked about first.
-  'apply-refresh': () => { const go = () => { discardEdits(); if (S.stale) { location.reload(); return; } refreshNote(false); reload(); }; if (leaveGuarded()) confirmLeave(go); else go(); },
+  'apply-refresh': () => { const go = () => { discardEdits(); if (S.stale) { location.reload(); return; } refreshNote(false); if (S.accessStale) render(); else reload(); }; if (leaveGuarded()) confirmLeave(go); else go(); },
   'dismiss-refresh': () => { S.stale = false; refreshNote(false); },
   'modal-close': () => closeModal(),
   'modal-back': (el, ev) => { if (ev.target === el && !S.expired) closeModal(); }, // a stray click beside the dialog never drops it while the sign-in banner shows
