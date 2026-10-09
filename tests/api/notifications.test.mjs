@@ -52,9 +52,13 @@ test('the unread list is newest first, capped at 60, and belongs to the caller o
   const dates = mine.notifications.map((n) => n.created_at);
   assert.deepEqual(dates, [...dates].sort().reverse());
   assert.ok(mine.notifications.every((n) => n.user_id === dmemId));
-  // ?unread=0 or anything else is the plain list
+  // ?unread=0 or anything else is the plain list. A read row dated after the 65 unread ones makes sure the plain newest-60 list
+  // holds a read row whatever the clock did between the tests (Task 36: the rows of the test above are dated "now + i ms", so on
+  // a busy machine all 65 unread rows here were newer than every read row, and the plain list then held no read row at all).
+  withDb(demo.dataDir, (db) => insertN(db, dmemId, 1, { read: 1, title: 'NEWEST READ', created_at: '2098-01-01T00:00:00.000Z' }));
   const plain = (await dmem.req('GET', '/api/notifications?unread=0')).json.notifications;
-  assert.ok(plain.some((n) => n.read === 1));
+  assert.ok(plain.some((n) => n.read === 1 && n.title === 'NEWEST READ'), 'the plain list includes read rows');
+  assert.deepEqual(plain.map((n) => n.id), (await dmem.req('GET', '/api/notifications')).json.notifications.map((n) => n.id), '?unread=0 is the plain list');
 });
 
 test('can_open', async () => {
