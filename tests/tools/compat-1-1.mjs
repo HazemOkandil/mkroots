@@ -144,12 +144,15 @@ async function main() {
     await server.stop(); server = null;
     say(`Phase 3 - DentFlow 1.2.0 again: ${Object.keys(back).length} people signed in; the request accepted in 1.1 has accepted_by (backfill); 1.1's submission, the lab job and the phone are kept.`);
     say(`dbcheck after phase 3: ${dbcheck(D)}`);
-    say('COMPAT OK');
-    return 0;
-  } finally {
-    if (server) await server.stop();
-    fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch (e) { failed = e; throw e; } finally {
+    // a failing clean-up fails the run, unless it has already failed (then the first reason is the one reported)
+    try {
+      try { if (server) await server.stop(); } finally { fs.rmSync(BASE, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); }
+      assert.ok(!fs.existsSync(BASE), `${BASE} was removed`);
+    } catch (c) { if (!failed) throw new Error(`the clean-up failed: ${c.message}`); console.error(`(the clean-up also failed: ${c.message})`); }
   }
 }
+let failed = null;
 
-main().then((code) => process.exit(code), (e) => { console.error(`COMPAT FAILED: ${e.stack || e.message}`); process.exit(1); });
+// COMPAT OK is printed only once every check passed AND the clean-up has finished
+main().then(() => { console.log('COMPAT OK'); process.exit(0); }, (e) => { console.error(`COMPAT FAILED: ${e.stack || e.message}`); process.exit(1); });

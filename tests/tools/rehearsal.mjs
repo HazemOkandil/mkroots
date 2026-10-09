@@ -49,7 +49,18 @@ const fileSize = (f) => (fs.existsSync(f) ? fs.statSync(f).size : null);
 const killTree = (pid) => { try { execFileSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* already gone */ } };
 
 let BASE, LIVE, PKG, BACKUPS, NIGHTLY, LOGS, PORT;
-const windows = new Set(); // cmd.exe windows running start.bat
+const windows = new Map(); // the cmd.exe windows this script started for start.bat -> { node: the node.exe it started there }
+
+// Stops one window this script started, and the DentFlow in it. Only these recorded process numbers are ever stopped, and
+// only after checking they are still that program (cmd.exe; node.exe whose parent is that window), so a number Windows has
+// reused for another program, or a foreign program on the port, is never touched.
+function killOwn(cmdPid) {
+  const w = windows.get(cmdPid); if (!w) return;
+  const who = (pid) => { try { return ps(`$p = Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}"; if ($p) { $p.Name + ' ' + $p.ParentProcessId }`); } catch { return ''; } };
+  if (w.node && who(w.node) === `node.exe ${cmdPid}`) { try { execFileSync('taskkill', ['/PID', String(w.node), '/F'], { stdio: 'ignore', windowsHide: true }); } catch { /* already gone */ } }
+  if (who(cmdPid).startsWith('cmd.exe ')) killTree(cmdPid);
+  windows.delete(cmdPid);
+}
 
 function git(...args) {
   for (const exe of ['git', 'C:\\Program Files\\Git\\cmd\\git.exe']) {
@@ -114,7 +125,7 @@ async function startBat(label) {
   const q = (s) => s.replace(/'/g, "''");
   const pid = Number(ps(`$p = Start-Process -FilePath cmd.exe -ArgumentList '/d /c ""${q(bat)}" > "${q(log)}" 2>&1"' -WorkingDirectory '${q(LIVE)}' -WindowStyle Hidden -PassThru; $p.Id`, env));
   assert.ok(pid > 0, 'the window started');
-  windows.add(pid);
+  windows.set(pid, { node: 0 });
   const lines = () => (fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split(/\r?\n/) : []);
   const end = Date.now() + 30000;
   for (;;) {
@@ -125,6 +136,7 @@ async function startBat(label) {
   // the node.exe that start.bat started in this window (so closing can wait for it to finish)
   const node = Number(ps(`(Get-CimInstance Win32_Process -Filter "ParentProcessId=${pid} AND Name='node.exe'" | Select-Object -First 1).ProcessId`));
   assert.ok(node > 0, `node.exe runs in the DentFlow window (${label})`);
+  windows.get(pid).node = node;
   await sleep(300); // the start-up lines are printed around the moment it starts listening
   return { pid, node, log, lines };
 }
@@ -151,7 +163,8 @@ async function closeDentFlow(win) {
   assert.equal(r.status, 0, `Ctrl+C could not be sent to the DentFlow window (${r.status}): ${r.stdout}${r.stderr}`);
   const end = Date.now() + 15000;
   while (alive(win.node)) { if (Date.now() > end) throw new Error('DentFlow was still running 15 s after Ctrl+C:\n' + win.lines().join('\n')); await sleep(100); }
-  killTree(win.pid); windows.delete(win.pid); // answer Y and close the window
+  windows.get(win.pid).node = 0; // it has exited: never signal that number again
+  killOwn(win.pid); // answer Y and close the window
   await sleep(300);
   assert.equal(await listening(PORT), false, `http://127.0.0.1:${PORT} can't be reached`);
 }
@@ -223,15 +236,17 @@ async function main() {
       for (const u of users) { for (let i = 0; i < 3; i++) st.run(u, 'test', `Old read ${i}`, '', '', 1, new Date().toISOString()); st.run(u, 'test', 'Still unread', '', '', 0, new Date().toISOString()); }
     });
     fs.renameSync(seed, path.join(LIVE, 'data'));
-    // the extracted 1.2 package: this checkout with the package's exclusions (tools\dev/make-package.ps1)
-    const keep = (src) => {
-      const rel = path.relative(REPO_ROOT, src); if (!rel) return true;
-      const parts = rel.split(path.sep);
-      if (/^(data.*|tests|dist|node_modules)$/i.test(parts[0]) || parts[0].startsWith('.')) return false;
-      return !(/^docs\\superpowers(\\|$)/i.test(rel) || /^tools\\dev(\\|$)/i.test(rel) || /\.db(-wal|-shm)?$/i.test(rel));
-    };
-    fs.cpSync(REPO_ROOT, PKG, { recursive: true, filter: keep });
-    assert.ok(fs.existsSync(path.join(PKG, 'tools', 'backup-before-update.bat')) && !fs.existsSync(path.join(PKG, 'tests')) && !fs.existsSync(path.join(PKG, 'data')));
+    // the 1.2 package exactly as the owner gets it: the zip from tools\dev\make-package.ps1 (built into the temp folder;
+    // -AllowDirty only so the rehearsal can also run on a tree with uncommitted changes), extracted into Downloads
+    const dist = path.join(BASE, 'dist');
+    const built = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-File', path.join(REPO_ROOT, 'tools', 'dev', 'make-package.ps1'), '-AllowDirty', '-OutDir', dist], { cwd: REPO_ROOT, encoding: 'utf8', env: cleanBase(), windowsHide: true });
+    assert.equal(built.status, 0, `make-package failed:\n${built.stdout}${built.stderr}`);
+    const zipSha = (/^SHA256 ([0-9a-f]{64})$/m.exec(built.stdout) || [])[1]; assert.ok(zipSha, built.stdout);
+    fs.mkdirSync(path.dirname(PKG), { recursive: true });
+    execFileSync('tar', ['-xf', path.join(dist, 'dentflow-1.2.0.zip'), '-C', path.dirname(PKG)], { stdio: 'ignore' });
+    assert.ok(fs.existsSync(path.join(PKG, 'server.js')) && fs.existsSync(path.join(PKG, 'tools', 'backup-before-update.bat')), 'the zip unpacks to Downloads\\dentflow-1.2');
+    for (const out of ['tests', 'data', path.join('tools', 'dev'), path.join('docs', 'release', '1.2.0-checksum.txt')]) assert.ok(!fs.existsSync(path.join(PKG, out)), `the package leaves out ${out}`);
+    say(`1.2 package: dentflow-1.2.0.zip from make-package (SHA256 ${zipSha}), extracted to Downloads\\dentflow-1.2.`);
 
     // DentFlow 1.1 is running, as on the evening; someone signs in and works, so the newest rows sit in the -wal
     let win = await startBat('1.1-before');
@@ -275,8 +290,9 @@ async function main() {
     win = await startBat('1.2-after-update');
     const startup = win.lines().map((l) => l.trim());
     assert.ok(startup.includes('DentFlow 1.2.0 is running.'), startup.join('\n'));
-    const tz = startup.find((l) => l.startsWith('Time zone: '));
-    assert.ok(tz && tz.length > 'Time zone: '.length, startup.join('\n'));
+    // the computer's own time zone, as Windows reports it to Node (on the office laptop: Africa/Cairo, spec 13.2 step 7)
+    const tz = `Time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
+    assert.ok(startup.includes(tz), `${tz}\n${startup.join('\n')}`);
     const cleanup = `One-time clean-up: ${readBefore} read notifications removed (unread kept)`;
     assert.ok(startup.includes(cleanup), `${cleanup}\n${startup.join('\n')}`);
     assert.deepEqual(startup.filter((l) => /error|fail|warning|exception|cannot|could not|problem/i.test(l)), [], 'no error text in the window');
@@ -330,15 +346,18 @@ async function main() {
     say(`R2 step 5: ${await checkAfterUpdate('R2')}`);
     await closeDentFlow(win);
     assert.equal(projectsNamed(path.join(aside, 'dentflow.db'), 'Made on 1.1 before the update'), 1, 'the set-aside database is kept');
-    say('REHEARSAL OK');
-    return 0;
-  } finally {
-    for (const pid of windows) killTree(pid);
-    // anything still listening on the rehearsal port was started here: stop it
-    try { const owner = ps(`(Get-NetTCPConnection -LocalPort ${Number(PORT)} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess`); if (/^\d+$/.test(owner) && Number(owner) > 4) killTree(owner); } catch { /* nothing there */ }
-    await sleep(500);
-    if (BASE) rmrf(BASE);
+  } catch (e) { failed = e; throw e; } finally {
+    // only the windows (and their DentFlow) this script started; a failing clean-up fails the run, unless it already failed
+    try {
+      for (const pid of [...windows.keys()]) killOwn(pid);
+      await sleep(500);
+      assert.equal(windows.size, 0);
+      if (BASE) rmrf(BASE);
+      assert.ok(!BASE || !fs.existsSync(BASE), `${BASE} was removed`);
+    } catch (c) { if (!failed) throw new Error(`the clean-up failed: ${c.message}`); console.error(`(the clean-up also failed: ${c.message})`); }
   }
 }
+let failed = null;
 
-main().then((code) => process.exit(code), (e) => { console.error(`REHEARSAL FAILED: ${e.stack || e.message}`); process.exit(1); });
+// REHEARSAL OK is printed only once every check passed AND the clean-up has finished
+main().then(() => { console.log('REHEARSAL OK'); process.exit(0); }, (e) => { console.error(`REHEARSAL FAILED: ${e.stack || e.message}`); process.exit(1); });
