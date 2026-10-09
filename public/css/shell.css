@@ -56,8 +56,9 @@
 .notif .ago { color: var(--muted); font-size: var(--fs-12); }
 
 /* ---------- first paint: logo while loading ---------- */
-.boot { position: fixed; inset: 0; display: grid; place-items: center; background: var(--page); }
+.boot { position: fixed; inset: 0; display: grid; place-items: center; align-content: center; gap: var(--sp-16); background: var(--page); }
 .boot img { width: 180px; animation: fade var(--dur) both; }
+.boot-note { color: var(--muted); font-size: var(--fs-14); animation: fade var(--dur) both; } /* "Still loading…" after 8 s (boot-guard.js) */
 
 /* ---------- under the TEST COPY strip: everything that sticks to the top starts below it ---------- */
 body.has-test-strip { padding-top: 24px; /* off-scale: the strip's height */ }

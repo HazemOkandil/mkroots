@@ -81,17 +81,52 @@ test('Finance in Arabic and in English renders the board and its chart for the a
   assert.deepEqual(demo.errors(), []);
 });
 
-test('with /js/main.js blocked the boot guard explains what to do', async () => {
+test('with /js/main.js blocked the boot guard explains what to do (at once: the failed file is the sign, not the clock)', async () => {
   const page = await edge.newPage({ width: 1440, height: 900 });
   try {
     await page.block([...FONTS, '*/js/main.js']);
+    const t0 = Date.now();
     await page.goto(demo.base + '/');
+    await page.waitFor(`document.querySelector('#app').textContent.includes(${JSON.stringify(GUARD_TEXT)})`, 6000);
+    assert.ok(Date.now() - t0 < 7000, `shown after ${Date.now() - t0} ms, before the 8-second note`);
     await new Promise((r) => setTimeout(r, 8500));
     const t = await page.eval(`document.querySelector('#app').textContent`);
     assert.ok(t.includes(GUARD_TEXT), JSON.stringify(t));
+    assert.equal(t.includes('Still loading'), false, 'the failure stays; no "Still loading…" over it');
     assert.equal(await page.eval('window.DF_BOOTED === true'), false);
     assert.equal(await page.eval(`!!document.querySelector('form[data-form=login]')`), false);
   } finally { await page.close(); }
+});
+
+// Final review M2: a slow first load (weak signal) is not a failure. main.js is held back by the browser (DevTools Fetch), so nothing fails and
+// nothing arrives: at 8 s the page says "Still loading…", only after about 30 s does it give the Ctrl+F5 advice, and once the file arrives
+// DentFlow starts and replaces either message.
+test('a slow first load says "Still loading…" at 8 s, not "could not start"; the app starts when the files arrive (M2)', { timeout: 90000 }, async () => {
+  const page = await edge.newPage({ width: 1440, height: 900 });
+  const held = [];
+  page.conn.on(page.sessionId, (m, p) => { if (m === 'Fetch.requestPaused') held.push(p.requestId); });
+  const appText = () => page.eval(`document.querySelector('#app').textContent`);
+  try {
+    await page.block(FONTS);
+    await page.send('Fetch.enable', { patterns: [{ urlPattern: '*/js/main.js', requestStage: 'Request' }] });
+    const t0 = Date.now();
+    await page.send('Page.navigate', { url: demo.base + '/' });
+    await new Promise((r) => setTimeout(r, 8500));
+    assert.ok(held.length >= 1, 'main.js is being held back');
+    let t = await appText();
+    assert.ok(t.includes('Still loading…'), JSON.stringify(t));
+    assert.equal(t.includes('could not start'), false, 'no false alarm at 8 s');
+    assert.equal(await page.eval(`!!document.querySelector('#app .boot img') && document.querySelector('#app [role=status]')?.textContent.trim()`), 'Still loading…', 'the logo stays, with a quiet status line');
+    await new Promise((r) => setTimeout(r, Math.max(0, 31000 - (Date.now() - t0))));
+    t = await appText();
+    assert.ok(t.includes(GUARD_TEXT), 'after about 30 s with nothing arriving, the advice shows: ' + JSON.stringify(t));
+    for (const requestId of held) await page.send('Fetch.continueRequest', { requestId });
+    await page.waitFor(`!!document.querySelector('form[data-form=login]')`, 15000);
+    assert.equal(await page.eval('window.DF_BOOTED === true'), true);
+    t = await appText();
+    assert.equal(t.includes('could not start') || t.includes('Still loading'), false, 'DentFlow replaced the boot messages');
+    assert.deepEqual(realErrors(page), []);
+  } finally { try { await page.send('Fetch.disable'); } catch { /* closing anyway */ } await page.close(); }
 });
 
 test('the boot guard stays quiet when the app starts', async () => {
