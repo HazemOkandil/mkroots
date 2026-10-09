@@ -189,7 +189,7 @@ document.addEventListener('click', (ev) => {
   const to = a.getAttribute('href'); if (to === location.hash) return;
   ev.preventDefault(); askLeave(to); // only the move is held back; other handlers (closing the phone menu, say) still run
 }, true);
-window.addEventListener('beforeunload', (ev) => { if (leaveGuarded()) { ev.preventDefault(); ev.returnValue = ''; } });
+window.addEventListener('beforeunload', (ev) => { if (leaveGuarded() || S.uploading > 0) { ev.preventDefault(); ev.returnValue = ''; } }); // a big upload in pieces would be lost too
 window.addEventListener('hashchange', (ev) => { if (leaveGuard(ev)) return;
   try { S.scrollMap[new URL(ev.oldURL).hash] = window.scrollY; } catch { /* no old address to remember */ }
   tagEntry(); discardEdits(); if (!S.stale) refreshNote(false); if (S.railOpen) ACT['rail-close'](); render(); }); // a "new version" note stays: moving about does not fetch the new files

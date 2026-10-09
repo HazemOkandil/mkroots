@@ -36,7 +36,7 @@ async function openPapers() {
   await page.waitFor(`!!document.querySelector('.drawer [data-act=upload-paper]')`, 10000);
   await page.settle();
   // every state of the upload panel, as the page shows it
-  await page.eval(`(() => { window.__up = { texts: [], values: [], bars: 0 }; new MutationObserver(() => { const p = document.querySelector('#upload-panel'); if (!p) return;
+  await page.eval(`(() => { window.__up = { texts: [], values: [], bars: 0, banner: false }; new MutationObserver(() => { if (document.querySelector('#access-banner')) window.__up.banner = true; const p = document.querySelector('#upload-panel'); if (!p) return;
     const t = p.querySelector('.up-t'), b = p.querySelector('.up-bar'); window.__up.bars = Math.max(window.__up.bars, document.querySelectorAll('#upload-panel, .up-bar').length);
     if (t && window.__up.texts[window.__up.texts.length - 1] !== t.textContent) window.__up.texts.push(t.textContent); if (b) window.__up.values.push(Number(b.getAttribute('aria-valuenow'))); })
     .observe(document.body, { childList: true, subtree: true }); return true; })()`);
@@ -108,6 +108,42 @@ test('the 2nd piece dropped once (Fetch.failRequest): "Paused, resuming…", the
     await checkSaved('Survey with a dropped piece');
     assert.deepEqual(clean(page), []);
   } finally { armed = false; await page.close(); }
+});
+
+test('a proxy error (502 without X-DentFlow) is retried, not taken for an expired sign-in; a busy piece (409 busy) is waited for without using a retry', async () => {
+  const page = await openPapers();
+  let armed = true; const answered = [];
+  const b64 = (s) => Buffer.from(s).toString('base64');
+  page.conn.on(page.sessionId, (method, p) => {
+    if (method !== 'Fetch.requestPaused' || !armed || p.request.method !== 'PUT') return;
+    const n = answered.length;
+    if (n === 0) { answered.push(502); page.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 502, responseHeaders: [{ name: 'Content-Type', value: 'text/html' }], body: b64('<html>Bad gateway</html>') }).catch(() => {}); }
+    else if (n <= 4) { answered.push(409); page.send('Fetch.fulfillRequest', { requestId: p.requestId, responseCode: 409, responseHeaders: [{ name: 'Content-Type', value: 'application/json' }, { name: 'X-DentFlow', value: '1' }], body: b64(JSON.stringify({ error: 'Another piece of this upload is still arriving. Try again in a moment.', busy: true })) }).catch(() => {}); }
+    else { armed = false; page.send('Fetch.continueRequest', { requestId: p.requestId }).then(() => page.send('Fetch.disable')).catch(() => {}); }
+  });
+  try {
+    await page.send('Fetch.enable', { patterns: [{ urlPattern: `*/api/uploads/*offset=${PIECE}*`, requestStage: 'Request' }] });
+    await uploadBig(page, 'Survey through a proxy error');
+    // 1 retry for the 502, then 4 busy answers: had they used retries, the upload would have stopped at the 3rd
+    assert.deepEqual(answered, [502, 409, 409, 409, 409]);
+    const up = await page.eval('window.__up');
+    assert.equal(up.banner, false, 'a 502 from in front is not "Your secure sign-in has expired"');
+    assert.ok(up.texts.includes(`site-survey.pdf · ${PAUSED}`), up.texts.join(' | '));
+    assert.equal(await page.eval(`[...document.querySelectorAll('#toast-root .toast.err')].length`), 0);
+    await checkSaved('Survey through a proxy error');
+    assert.deepEqual(clean(page).filter((e) => !/status of (502|409)/.test(e)), []);
+  } finally { armed = false; await page.close(); }
+});
+
+test('while a big upload runs, leaving the page asks first (beforeunload)', async () => {
+  const page = await openPapers();
+  try {
+    const ask = `(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()`;
+    assert.equal(await page.eval(ask), false, 'nothing running: no question');
+    assert.equal(await page.eval(`import('/js/core.js').then(({ S }) => { S.uploading = 1; return true; })`), true);
+    assert.equal(await page.eval(ask), true, 'an upload in pieces running: the browser asks');
+    await page.eval(`import('/js/core.js').then(({ S }) => { S.uploading = 0; return true; })`);
+  } finally { await page.close(); }
 });
 
 test('the cloud sign-in runs out between pieces (no dialog open): the banner shows instead of a reload, the upload waits, and carries on after signing in again', async () => {

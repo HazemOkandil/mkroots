@@ -74,9 +74,9 @@ test('a 120 MiB paper goes up in 3 pieces, resumes from GET received, and is lis
   const items = act.items || act.activity || act;
   assert.ok(Array.isArray(items) && items.some((a) => a.action === 'paper_uploaded' && a.entity_id === done.json.id), 'paper_uploaded is logged');
   assert.ok((await ceo.req('GET', '/api/notifications')).json.notifications.some((n) => n.type === 'paper' && n.title.includes('Big plan')), 'oversight is told');
-  // the partial is gone, and the id no longer exists
-  assert.deepEqual(partials().filter((f) => f.startsWith(id)), []);
-  assert.equal((await dlead.req('GET', `/api/uploads/${id}`)).status, 404);
+  // the partial and its open record are gone; only the kept reply (1 h) is left
+  assert.deepEqual(partials().filter((f) => f.startsWith(id)), [`${id}.done.json`]);
+  assert.deepEqual((await dlead.req('GET', `/api/uploads/${id}`)).json, { received: buf.length, size: buf.length, done: true });
 });
 
 test('a chunked upload and a direct upload of the same paper make the same row', async () => {
@@ -208,6 +208,107 @@ test('permission failures at POST give the same answer as the direct route', asy
     assert.deepEqual(res(b), res(a), `${target} ${JSON.stringify(params)} ${name}`);
   }
   assert.deepEqual(res(await begin(dmem, { target: 'file', name: 'x.pdf', size: 3, params: { kind: 'paper', project: String(siteProj) } })).slice(0, 1), [403]);
+  // the direct route's order: permission first, then the size itself (review M6)
+  for (const size of [0, null, 'abc']) assert.deepEqual(res(await begin(dmem, { target: 'file', name: 'x.pdf', size, params: { kind: 'document', title: 'x' } })), [403, 'Only the coordinator or CEO can upload shared documents.'], String(size));
+});
+
+test('abandoned uploads (nothing written for 30 min) no longer hold the 3 places; a recent one still does', async () => {
+  const body = { target: 'file', name: 'gone.pdf', size: 10, params: { kind: 'paper', project: proj, title: 'Gone' } };
+  const ids = [];
+  for (let i = 0; i < 3; i++) { const r = await begin(dlead, body); assert.equal(r.status, 200, r.text); ids.push(r.json.id); }
+  assert.equal((await put(dlead, ids[0], 0, Buffer.from('abc'))).status, 200);
+  assert.deepEqual(res(await begin(dlead, body)), [429, TOO_MANY]);
+  const back = (Date.now() - 31 * 60e3) / 1000;
+  for (const id of ids) fs.utimesSync(path.join(d.dataDir, 'upload-partials', id), back, back); // a closed tab, a crash: nothing more arrived
+  const fourth = await begin(dlead, body); assert.equal(fourth.status, 200, fourth.text);
+  for (const id of ids) { assert.equal((await dlead.req('GET', `/api/uploads/${id}`)).status, 404); assert.deepEqual(partials().filter((f) => f.startsWith(id)), []); }
+  // a recent upload still counts: two more are fine, the next one is not
+  const more = [(await begin(dlead, body)).json.id, (await begin(dlead, body)).json.id];
+  assert.deepEqual(res(await begin(dlead, body)), [429, TOO_MANY]);
+  // only the caller's own are cleared: someone else's old upload is left alone
+  const other = await begin(dmem, body); assert.equal(other.status, 200);
+  fs.utimesSync(path.join(d.dataDir, 'upload-partials', other.json.id), back, back);
+  await cancelAll(dlead, [fourth.json.id, ...more]);
+  const last = await begin(dlead, body); assert.equal(last.status, 200);
+  assert.ok(partials().includes(other.json.id), 'another person\'s partial is not touched by my POST');
+  await cancelAll(dmem, [other.json.id]); await cancelAll(dlead, [last.json.id]);
+});
+
+test('a lost complete reply: complete again gives the same JSON and no second row; GET says done; others get 404', async () => {
+  const buf = Buffer.from('%PDF-1.4\n%complete twice\n');
+  const [id, first] = await whole(dmem, { target: 'file', name: 'twice.pdf', params: { kind: 'paper', project: proj, title: 'Twice' } }, buf);
+  assert.equal(first.status, 200, first.text);
+  const again = await dmem.req('POST', `/api/uploads/${id}/complete`, {});
+  assert.deepEqual([again.status, again.json], [200, first.json], 'the same reply');
+  assert.deepEqual((await dmem.req('GET', `/api/uploads/${id}`)).json, { received: buf.length, size: buf.length, done: true });
+  assert.deepEqual(res(await put(dmem, id, buf.length, Buffer.from('x'))), [409, NOT_NEXT]);
+  assert.equal((await dmem.req('GET', `/api/projects/${proj}`)).json.papers.filter((f) => f.title === 'Twice').length, 1, 'exactly one row');
+  for (const c of [dlead, admin]) {
+    assert.equal((await c.req('GET', `/api/uploads/${id}`)).status, 404);
+    assert.equal((await c.req('POST', `/api/uploads/${id}/complete`, {})).status, 404);
+    assert.equal((await c.req('DELETE', `/api/uploads/${id}`)).status, 404);
+  }
+  assert.ok(partials().includes(`${id}.done.json`) && !partials().includes(id) && !partials().includes(`${id}.json`), partials().join(', '));
+  // a finished upload does not hold one of the 3 places
+  const body = { target: 'file', name: 'x.pdf', size: 3, params: { kind: 'paper', project: proj, title: 'x' } };
+  const three = []; for (let i = 0; i < 3; i++) { const r = await begin(dmem, body); assert.equal(r.status, 200, r.text); three.push(r.json.id); }
+  await cancelAll(dmem, three);
+  // DELETE of a finished upload drops only the kept reply, never the saved file
+  assert.deepEqual((await dmem.req('DELETE', `/api/uploads/${id}`)).json, { ok: true });
+  assert.equal((await dmem.req('GET', `/api/uploads/${id}`)).status, 404);
+  assert.equal((await fetch(`${d.base}/api/files/${first.json.id}/download`, { headers: { cookie: dmem.cookie } })).status, 200);
+});
+
+test('a PUT that stalls mid-body (open socket, nothing more sent) is cut off after PIECE_IDLE_MS; the resume then goes in and completes', async () => {
+  const s = await startDemo({ env: { PIECE_IDLE_MS: '1500' } });
+  const stalled = [];
+  try {
+    const m = await as(s, 'dmem'); const a = await as(s, 'admin');
+    const pid = (await createProject(a, { name: 'T33 stall', department_id: DESIGN })).json.id;
+    const buf = gen(10 * MiB);
+    const b = await begin(m, { target: 'file', name: 'stall.pdf', size: buf.length, params: { kind: 'paper', project: pid, title: 'Stall' } }); assert.equal(b.status, 200, b.text);
+    const id = b.json.id;
+    // a phone changing network: 1 MiB of a 10 MiB piece, then silence on a socket that stays open
+    await new Promise((resolve, reject) => {
+      const req = http.request(`${s.base}/api/uploads/${id}?offset=0`, { method: 'PUT', headers: { cookie: m.cookie, 'content-type': 'application/octet-stream', 'content-length': String(buf.length) } });
+      req.on('error', () => {}); stalled.push(req);
+      req.write(buf.subarray(0, MiB), (e) => (e ? reject(e) : setTimeout(resolve, 200)));
+    });
+    // while it is held: busy
+    const held = await put(m, id, 0, buf);
+    assert.deepEqual([held.status, held.json.busy], [409, true], held.text);
+    const t0 = Date.now(); let r, got;
+    for (;;) {
+      got = (await m.req('GET', `/api/uploads/${id}`)).json;
+      r = await put(m, id, got.received, buf.subarray(got.received));
+      if (r.status === 200) break;
+      assert.equal(r.status, 409, r.text);
+      assert.ok(Date.now() - t0 < 8000, 'the stalled piece is cut off within a few seconds of PIECE_IDLE_MS');
+      await new Promise((x) => setTimeout(x, 200));
+    }
+    assert.ok(Date.now() - t0 >= 1000, 'not before the idle time');
+    assert.ok(got.received > 0 && got.received <= MiB, `what arrived before the stall is kept (${got.received})`);
+    assert.deepEqual(r.json, { received: buf.length });
+    const done = await m.req('POST', `/api/uploads/${id}/complete`, {}); assert.equal(done.status, 200, done.text);
+    const dl = await fetch(`${s.base}/api/files/${done.json.id}/download`, { headers: { cookie: m.cookie } });
+    assert.equal(sha(Buffer.from(await dl.arrayBuffer())), sha(buf), 'the bytes match');
+  } finally { for (const q of stalled) q.destroy(); await s.stop(); }
+  assert.deepEqual(s.errors(), []);
+});
+
+test('not enough free disk for the file plus 2 GiB: 507 at POST with a plain message', async () => {
+  const s = await startDemo({ env: { MAX_MEDIA_MB: '1000000000' } }); // a limit far above any disk, so only the space check can refuse
+  try {
+    const m = await as(s, 'dmem'); const a = await as(s, 'admin');
+    const pid = (await createProject(a, { name: 'T33 disk', department_id: DESIGN })).json.id;
+    const st = fs.statfsSync(s.dataDir), free = Number(st.bavail) * Number(st.bsize);
+    const body = (size) => ({ target: 'media', name: 'long-shoot.mp4', size, params: { line: 'turnkey', project: pid } });
+    assert.deepEqual(res(await begin(m, body(free))), [507, 'The server is short of space for this file. Tell the coordinator.']);
+    assert.deepEqual(res(await begin(m, body(Math.max(1, free - 1024 * MiB)))).slice(0, 1), [507], 'less than 2 GiB would be left');
+    const ok = await begin(m, body(10 * MiB)); assert.equal(ok.status, 200, ok.text);
+    assert.deepEqual(partials(s.dataDir).filter((f) => /^[0-9a-f]{32}$/.test(f)), [ok.json.id], 'a refused upload leaves nothing behind');
+  } finally { await s.stop(); }
+  assert.deepEqual(s.errors(), []);
 });
 
 test('archived before complete: 409 with the A6 message; a document with a project param is guarded on both routes', async () => {
@@ -287,9 +388,13 @@ test('a partial whose mtime is 25 h old is gone after a restart; a fresh one sta
     const old = b1.json.id, fresh = b2.json.id;
     assert.equal((await put(m, old, 0, Buffer.from('abcd'))).status, 200);
     assert.equal((await put(m, fresh, 0, Buffer.from('abcd'))).status, 200);
+    // two finished uploads: their kept replies live for 1 h
+    const [doneOld, r1] = await whole(m, { ...body, name: 'done-old.pdf' }, Buffer.from('12345678')); assert.equal(r1.status, 200, r1.text);
+    const [doneNew, r2] = await whole(m, { ...body, name: 'done-new.pdf' }, Buffer.from('12345678')); assert.equal(r2.status, 200, r2.text);
     await s.stop(); assert.deepEqual(s.errors(), []); s = null;
-    const back = (Date.now() - 25 * 3600e3) / 1000;
+    const back = (Date.now() - 25 * 3600e3) / 1000, hourAgo = (Date.now() - 61 * 60e3) / 1000;
     fs.utimesSync(path.join(dir, 'upload-partials', old), back, back);
+    fs.utimesSync(path.join(dir, 'upload-partials', `${doneOld}.done.json`), hourAgo, hourAgo);
     // leftovers that are not partials are never touched; an orphan record without its partial is cleared
     fs.writeFileSync(path.join(dir, 'upload-partials', 'README.txt'), 'not a partial');
     s = await startDemo({ dataDir: dir, args: [] });
@@ -300,6 +405,10 @@ test('a partial whose mtime is 25 h old is gone after a restart; a fresh one sta
       assert.ok(left.includes('README.txt'));
       m = await as(s, 'dmem');
       assert.equal((await m.req('GET', `/api/uploads/${old}`)).status, 404);
+      assert.deepEqual(left.filter((f) => f.startsWith(doneOld)), [], 'a kept reply older than 1 h is gone');
+      assert.equal((await m.req('GET', `/api/uploads/${doneOld}`)).status, 404);
+      assert.deepEqual((await m.req('GET', `/api/uploads/${doneNew}`)).json, { received: 8, size: 8, done: true }, 'a recent one stays');
+      assert.deepEqual((await m.req('POST', `/api/uploads/${doneNew}/complete`, {})).json, r2.json);
       assert.deepEqual((await m.req('GET', `/api/uploads/${fresh}`)).json, { received: 4, size: 8 }, 'resumable after a restart');
       assert.equal((await put(m, fresh, 4, Buffer.from('efgh'))).status, 200);
       const done = await m.req('POST', `/api/uploads/${fresh}/complete`, {}); assert.equal(done.status, 200, done.text);

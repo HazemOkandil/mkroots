@@ -98,8 +98,9 @@ async function pauseForSignIn(err) {
   const blocked = otherUserBlock(); if (blocked) throw blocked;
   if (!S.me) throw err;
 }
-// What a failed step means: 'pause' (the sign-in ran out), 'retry' (no answer, a busy or out-of-step piece, a server error), or it throws
-// the server's own message (refused: too big, archived, no access, gone).
+// What a failed step means: { pause } (the sign-in ran out), 'busy' (the server is still taking an earlier piece of this upload),
+// 'retry' (no answer, an out-of-step piece, a server or proxy error), or it throws the server's own message (refused: too big, archived,
+// no access, gone).
 async function pieceFailure(r, step) {
   if (!r) { // no answer: the probe tells an expired cloud sign-in or an ended session from a dropped connection (the same probe as gateUpload)
     const p = await probe();
@@ -107,17 +108,21 @@ async function pieceFailure(r, step) {
     if (p.state === 'signed-out') return { pause: sessionEnded() };
     return 'retry';
   }
-  if (!r.ours) return { pause: expiredError('cloud') }; // Access answered (a 401, a 403 or its sign-in page), not DentFlow
+  if (!r.ours) return r.status === 401 || r.status === 403 ? { pause: expiredError('cloud') } : 'retry'; // only a 401/403 from in front is the sign-in wall (isCloudExpiry); a proxy's 502 is a passing error
   if (r.status === 401) return { pause: sessionEnded() };
-  if (r.status >= 500 || r.status === 408 || (r.status === 409 && (step === 'put' || r.data.busy))) return 'retry';
+  if (r.status === 409 && r.data.busy) return 'busy';
+  if (r.status >= 500 || r.status === 408 || (r.status === 409 && step === 'put')) return 'retry';
   throw Object.assign(new Error(r.data.error || `Upload failed (${r.status})`), { status: r.status });
 }
+// A piece the server is still taking (409 busy) is waited for without using a retry: the server cuts off a piece that has sent nothing
+// for 60 s, so the place frees itself. Waits grow 1, 2, 4, 8 s, then 8 s each, for at most 2 minutes per piece.
+const BUSY_WAIT_MS = [1000, 2000, 4000, 8000], BUSY_LIMIT_MS = 120000;
 async function pieceUpload(file, target, params, onProgress) {
   await gateUpload();
   await cancelDead();
   const { id } = await api.post('/api/uploads', { target, name: file.name, size: file.size, params });
   const base = `/api/uploads/${id}`;
-  let received = 0, known = true, tries = 0, shown = 0;
+  let received = 0, known = true, tries = 0, shown = 0, busyWaits = 0, busyMs = 0;
   const show = (bytes, note) => { shown = Math.max(shown, Math.floor(bytes / file.size * 100)); onProgress(shown, note); };
   S.uploading = (S.uploading || 0) + 1;
   try {
@@ -131,10 +136,14 @@ async function pieceUpload(file, target, params, onProgress) {
       } catch { r = null; }
       if (r && r.ours && r.status >= 200 && r.status < 300) {
         if (step === 'complete') { show(file.size); return r.data; }
-        received = Number(r.data.received) || 0; known = true; if (step === 'put') tries = 0;
-        show(received); continue;
+        received = Number(r.data.received) || 0; known = true; if (step === 'put') { tries = 0; busyWaits = 0; busyMs = 0; }
+        show(received); continue; // (after a complete whose answer was lost, GET says everything arrived and complete answers again)
       }
-      const how = await pieceFailure(r, step);
+      let how = await pieceFailure(r, step);
+      if (how === 'busy') {
+        if (busyMs < BUSY_LIMIT_MS) { const ms = BUSY_WAIT_MS[Math.min(busyWaits++, BUSY_WAIT_MS.length - 1)]; busyMs += ms; show(received, PAUSED); await sleep(ms); known = false; continue; }
+        how = 'retry'; // still busy after 2 minutes: count it as a failed try
+      }
       if (how === 'retry') {
         if (tries >= BACKOFF_MS.length) throw new Error(LOST);
         show(received, PAUSED); // a network drop: wait, then carry on from what the server has (GET received)

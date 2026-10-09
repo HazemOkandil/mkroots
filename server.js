@@ -1078,7 +1078,7 @@ route('POST', '/api/upload', async (ctx) => {
   const stored = storedName(plan); const dest = path.join(UPLOAD_DIR, stored);
   const size = await saveUpload(ctx, dest, MAX_UPLOAD, `File is larger than ${MAX_UPLOAD_MB} MB.`); if (size === null) return null;
   if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
-  return finishFileUpload(ctx, plan, stored, size);
+  try { return tx(() => finishFileUpload(ctx, plan, stored, size)); } catch (e) { fs.rm(dest, () => {}); throw e; } // all or nothing: no row without its file
 }, { raw: true });
 
 const recentAccess = new Map();
@@ -2069,7 +2069,7 @@ route('POST', '/api/mkt/upload', async (ctx) => {
   const stored = storedName(plan); const dest = path.join(UPLOAD_DIR, stored);
   const size = await saveUpload(ctx, dest, MAX_MEDIA, `File is larger than ${MAX_MEDIA_MB} MB.`); if (size === null) return null;
   if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
-  return finishMediaUpload(ctx, plan, stored, size);
+  try { return tx(() => finishMediaUpload(ctx, plan, stored, size)); } catch (e) { fs.rm(dest, () => {}); throw e; } // all or nothing: no row without its file
 }, { raw: true });
 route('POST', '/api/mkt/media/:id/thumb', async (ctx) => {
   const m = q.get(`SELECT * FROM mkt_media WHERE id=?`, int(ctx.params.id)) || notFound(); if (!(m.uploaded_by === ctx.user.id || (canMkt(ctx.user) && mediaAccess(ctx.user, m)))) forbid(); // the same rule as viewing the file
@@ -2106,61 +2106,81 @@ route('DELETE', '/api/mkt/media/:id', (ctx) => {
 // A file over PIECE bytes goes up as pieces of at most PIECE, so no request is ever over Cloudflare's 100 MB limit (Stage 2), and a
 // dropped connection costs one piece, not the whole file. Each open upload is two files in DATA_DIR/upload-partials, beside uploads/
 // and never inside it (backups copy uploads/ and branding/ only, so they never copy a partial):
-//   <id>       the bytes received so far (its size IS "received")
-//   <id>.json  who started it, the target ('file' | 'media'), its params, the cleaned name, the announced size, when
-// Both survive a restart. <id> is 32 random hex characters and is checked before any path is built from it. Another person's id is a
+//   <id>            the bytes received so far (its size IS "received")
+//   <id>.json       who started it, the target ('file' | 'media'), its params, the cleaned name, the announced size, when
+//   <id>.done.json  after complete, for 1 h: who, the size and the reply, so a complete whose answer was lost gets the same reply
+//                   again instead of "start again" (and the person never uploads the same file twice)
+// All survive a restart. <id> is 32 random hex characters and is checked before any path is built from it. Another person's id is a
 // 404 everywhere, exactly like an id that does not exist.
 const PIECE = 52428800; // 50 MiB, the same value as PIECE in public/js/upload.js
 const PARTIAL_DIR = path.join(DATA_DIR, 'upload-partials'); fs.mkdirSync(PARTIAL_DIR, { recursive: true });
-const PARTIAL_MAX_AGE_MS = 24 * 3600e3, MAX_OPEN_UPLOADS = 3;
-const UPLOAD_ID = /^[0-9a-f]{32}$/, PARTIAL_NAME = /^([0-9a-f]{32})(\.json)?$/;
+const PARTIAL_MAX_AGE_MS = 24 * 3600e3, DONE_KEEP_MS = 3600e3, MAX_OPEN_UPLOADS = 3;
+// An upload of the caller's own with nothing written for 30 min (a closed tab, a crash) no longer holds one of their 3 places.
+const ABANDONED_MS = 30 * 60e3;
+const DISK_SPARE = 2 * 1024 * 1048576; // POST /api/uploads needs the file's size plus 2 GiB free (507 otherwise)
+// PIECE_IDLE_MS (tests only, like BACKUP_CHECK_MS): a piece with no bytes for this long is cut off, so a connection that died without
+// a word (a phone changing network) never holds the upload. Missing, non-finite or <= 0: 60 s; otherwise kept within 1 s .. 10 min.
+const pieceIdleMs = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(600000, Math.max(1000, n)) : 60000; };
+const PIECE_IDLE_MS = pieceIdleMs(process.env.PIECE_IDLE_MS);
+const UPLOAD_ID = /^[0-9a-f]{32}$/, PARTIAL_NAME = /^([0-9a-f]{32})(\.json|\.done\.json)?$/;
 const NOT_NEXT = 'This piece does not continue the upload.', UPLOAD_GONE = 'This upload is no longer there. Start it again.';
+const PIECE_BUSY = 'Another piece of this upload is still arriving. Try again in a moment.';
 // The uploads a piece is being written to right now (id -> { cancelled }). One piece at a time per upload: a second one is refused with
-// 409, and nothing (DELETE, complete, the sweep) removes or moves a partial while its piece is written.
+// 409 {busy}, and nothing (DELETE, complete, the sweeps) removes or moves a partial while its piece is written.
 const pieceBusy = new Map();
-const partialFile = (id) => path.join(PARTIAL_DIR, id), partialMeta = (id) => path.join(PARTIAL_DIR, id + '.json');
-function readPartialMeta(id) { try { const m = JSON.parse(fs.readFileSync(partialMeta(id), 'utf8')); return m && typeof m === 'object' ? m : null; } catch { return null; } }
+const partialFile = (id) => path.join(PARTIAL_DIR, id), partialMeta = (id) => path.join(PARTIAL_DIR, id + '.json'), partialDone = (id) => path.join(PARTIAL_DIR, id + '.done.json');
+const readJsonFile = (f) => { try { const m = JSON.parse(fs.readFileSync(f, 'utf8')); return m && typeof m === 'object' ? m : null; } catch { return null; } };
+const readPartialMeta = (id) => readJsonFile(partialMeta(id));
 const partialSize = (id) => { try { return fs.statSync(partialFile(id)).size; } catch { return null; } };
-function dropPartial(id) { for (const f of [partialFile(id), partialMeta(id)]) { try { fs.rmSync(f, { force: true }); } catch (e) { console.error('  Could not remove an unfinished upload:', e.message); } } }
+const mtimeOf = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
+const rmQuiet = (f) => { try { fs.rmSync(f, { force: true }); } catch (e) { console.error('  Could not remove an unfinished upload:', e.message); } };
+function dropPartial(id) { rmQuiet(partialFile(id)); rmQuiet(partialMeta(id)); }
 const checkUpload = (ctx, m) => (m.target === 'media' ? checkMediaUpload : checkFileUpload)(ctx, m.params || {}, m.name, m.size);
-// The caller's own open upload, or 404.
+// The caller's own upload, or 404: { id, meta, received } while open, { id, done } after complete (done: { user_id, size, result }).
 function ownUpload(ctx) {
   const id = String(ctx.params.uid || '');
   if (!UPLOAD_ID.test(id)) notFound(UPLOAD_GONE);
+  const done = readJsonFile(partialDone(id));
+  if (done) { if (done.user_id !== ctx.user.id) notFound(UPLOAD_GONE); return { id, done }; }
   const meta = readPartialMeta(id); if (!meta || meta.user_id !== ctx.user.id) notFound(UPLOAD_GONE);
   const received = partialSize(id); if (received == null) notFound(UPLOAD_GONE);
   return { id, meta, received };
 }
-// Deletes the partials (and their records) last written more than 24 h before nowMs, and any half of a pair whose other half is gone.
-// A partial whose piece is being written is never touched. Files with other names are left alone. Runs at start-up and hourly.
+// Deletes the partials (and their records) last written more than 24 h before nowMs, any half of a pair whose other half is gone, and
+// finished records older than 1 h. A partial whose piece is being written is never touched. Files with other names are left alone.
+// Runs at start-up and hourly.
 function sweepPartials(nowMs = Date.now()) {
   let names; try { names = fs.readdirSync(PARTIAL_DIR); } catch { return 0; }
   const ids = new Set(); for (const f of names) { const m = PARTIAL_NAME.exec(f); if (m) ids.add(m[1]); }
   let n = 0;
   for (const id of ids) {
     if (pieceBusy.has(id)) continue;
-    let st = null; try { st = fs.statSync(partialFile(id)); } catch { /* the bytes are gone: the record alone is an orphan */ }
-    if (!st || !readPartialMeta(id) || nowMs - st.mtimeMs > PARTIAL_MAX_AGE_MS) { dropPartial(id); n++; }
+    const doneAt = mtimeOf(partialDone(id)); if (doneAt != null && nowMs - doneAt > DONE_KEEP_MS) { rmQuiet(partialDone(id)); n++; }
+    const at = mtimeOf(partialFile(id)), hasMeta = !!readPartialMeta(id);
+    if (at == null && !hasMeta) continue; // nothing open under this id (a finished record alone)
+    if (at == null || !hasMeta || nowMs - at > PARTIAL_MAX_AGE_MS) { dropPartial(id); n++; }
   }
   return n;
 }
 sweepPartials(Date.now());
 setInterval(() => { try { sweepPartials(Date.now()); } catch (e) { console.error('  Clearing unfinished uploads failed:', e.message); } }, 3600e3).unref();
 // Writes one piece at byte `start` of the partial, at most `room` bytes. Resolves with the bytes written. More than `room` (no or a false
-// Content-Length) stops the writing, cuts the partial back to `start` and rejects with 413. A sender that goes away keeps what arrived:
-// those bytes are the start of the piece, so GET received and a resend from there carry on correctly.
+// Content-Length) stops the writing, cuts the partial back to `start` and rejects with 413. A sender that goes away, or sends nothing for
+// PIECE_IDLE_MS, keeps what arrived: those bytes are the start of the piece, so GET received and a resend from there carry on correctly.
 function appendPiece(req, file, start, room) {
   return new Promise((resolve, reject) => {
     let n = 0, stop = null; // why writing stopped early: 'over' | 'gone' | an Error
     const ws = fs.createWriteStream(file, { flags: 'r+', start });
     const halt = (why) => { if (stop) return; stop = why; req.resume(); ws.end(); };
-    req.on('data', (c) => { if (stop) return; if (n + c.length > room) return halt('over'); n += c.length; if (!ws.write(c)) req.pause(); });
-    ws.on('drain', () => { if (!stop) req.resume(); });
+    const idle = setTimeout(() => { halt('gone'); req.destroy(); }, PIECE_IDLE_MS); // restarted by every chunk
+    req.on('data', (c) => { if (stop) return; idle.refresh(); if (n + c.length > room) return halt('over'); n += c.length; if (!ws.write(c)) req.pause(); });
+    ws.on('drain', () => { if (!stop) { idle.refresh(); req.resume(); } }); // a slow disk is not a silent sender
     req.on('end', () => { if (!stop) ws.end(); });
     req.on('close', () => { if (!req.complete) halt('gone'); });
     req.on('error', () => halt('gone'));
     ws.on('error', (e) => { if (!stop) stop = e; }); // the stream closes itself next
     ws.on('close', () => { // the file is closed: only now may anything else touch it
+      clearTimeout(idle);
       if (stop === 'over' || stop instanceof Error) { try { fs.truncateSync(file, start); } catch (e) { console.error('  Could not cut back an unfinished upload:', e.message); } }
       if (!stop) resolve(n);
       else if (stop === 'over') reject(new HttpError(413, 'This piece goes past the end of the file.'));
@@ -2169,28 +2189,41 @@ function appendPiece(req, file, start, room) {
     });
   });
 }
-// Start: the same checks as the direct route (permission, archived project, allow-list, size), then at most 3 open uploads per person.
+// Start: the same checks as the direct route, in its order (permission, archived project, allow-list, size limit), then the size itself,
+// then at most 3 open uploads per person (after clearing their own abandoned ones), then room on the disk.
 route('POST', '/api/uploads', (ctx) => {
   const b = ctx.body, target = b.target;
   if (target !== 'file' && target !== 'media') bad('Unknown upload target.');
-  if (!Number.isSafeInteger(b.size) || b.size < 0) bad('Say how big the file is, in bytes.');
-  if (b.size === 0) bad('The file is empty.');
-  const meta = { user_id: ctx.user.id, target, name: safeName(typeof b.name === 'string' ? b.name : ''), size: b.size, params: pickParams(b.params, target === 'media' ? MEDIA_PARAMS : FILE_PARAMS), created_at: now() };
+  const size = Number.isSafeInteger(b.size) ? b.size : null;
+  const meta = { user_id: ctx.user.id, target, name: safeName(typeof b.name === 'string' ? b.name : ''), size, params: pickParams(b.params, target === 'media' ? MEDIA_PARAMS : FILE_PARAMS), created_at: now() };
   checkUpload(ctx, meta);
-  const open = fs.readdirSync(PARTIAL_DIR).filter((f) => /^[0-9a-f]{32}\.json$/.test(f)).map((f) => readPartialMeta(f.slice(0, 32))).filter((m) => m && m.user_id === ctx.user.id).length;
+  if (size == null || size < 0) bad('Say how big the file is.');
+  if (size === 0) bad('The file is empty.');
+  const mine = fs.readdirSync(PARTIAL_DIR).filter((f) => /^[0-9a-f]{32}\.json$/.test(f)).map((f) => f.slice(0, 32)).filter((id) => { const m = readPartialMeta(id); return m && m.user_id === ctx.user.id; });
+  let open = 0;
+  for (const id of mine) {
+    const at = mtimeOf(partialFile(id));
+    if (!pieceBusy.has(id) && (at == null || Date.now() - at > ABANDONED_MS)) dropPartial(id); else open++;
+  }
   if (open >= MAX_OPEN_UPLOADS) throw new HttpError(429, 'You already have 3 uploads in progress. Wait for one to finish.');
+  let free = null; try { const s = fs.statfsSync(PARTIAL_DIR); free = Number(s.bavail) * Number(s.bsize); } catch { /* unknown: not refused */ }
+  if (free != null && free < size + DISK_SPARE) throw new HttpError(507, 'The server is short of space for this file. Tell the coordinator.');
   const id = crypto.randomBytes(16).toString('hex');
   fs.writeFileSync(partialFile(id), '', { flag: 'wx' });
   fs.writeFileSync(partialMeta(id), JSON.stringify(meta), { flag: 'wx' });
   return { id, piece_size: PIECE };
 });
-route('GET', '/api/uploads/:uid', (ctx) => { const { meta, received } = ownUpload(ctx); return { received, size: meta.size }; });
+route('GET', '/api/uploads/:uid', (ctx) => {
+  const u = ownUpload(ctx);
+  return u.done ? { received: u.done.size, size: u.done.size, done: true } : { received: u.received, size: u.meta.size };
+});
 // One piece, appended at ?offset=N. N must be what has arrived so far, so a piece resent after a lost answer is refused, never doubled.
 route('PUT', '/api/uploads/:uid', async (ctx) => {
-  const { id, meta, received } = ownUpload(ctx);
-  if (pieceBusy.has(id)) throw new HttpError(409, 'Another piece of this upload is still arriving. Try again in a moment.', { busy: true });
+  const { id, meta, received, done } = ownUpload(ctx);
+  if (done) throw new HttpError(409, NOT_NEXT); // already complete: the app asks GET and sees done
+  if (pieceBusy.has(id)) throw new HttpError(409, PIECE_BUSY, { busy: true });
   const raw = new URL(ctx.req.url, 'http://x').searchParams.get('offset');
-  if (raw == null || !/^\d{1,16}$/.test(raw)) bad('Say where this piece starts (offset).');
+  if (raw == null || !/^\d{1,16}$/.test(raw)) bad('This piece does not say where it belongs in the file.');
   if (Number(raw) !== received) throw new HttpError(409, NOT_NEXT);
   const room = Math.min(PIECE, meta.size - received), announced = declaredSize(ctx.req);
   if (announced != null && announced > PIECE) throw new HttpError(413, `A piece can be at most ${PIECE / 1048576} MB.`);
@@ -2203,24 +2236,32 @@ route('PUT', '/api/uploads/:uid', async (ctx) => {
   return { received: received + n };
 }, { raw: true });
 route('DELETE', '/api/uploads/:uid', (ctx) => {
-  const { id } = ownUpload(ctx); const busy = pieceBusy.get(id);
-  if (busy) { busy.cancelled = true; try { fs.rmSync(partialMeta(id), { force: true }); } catch { /* the sweep clears it */ } } // the piece being written removes the bytes when it ends
+  const { id, done } = ownUpload(ctx);
+  if (done) { rmQuiet(partialDone(id)); return { ok: true }; } // the saved file stays; only the record of its reply goes
+  const busy = pieceBusy.get(id);
+  if (busy) { busy.cancelled = true; rmQuiet(partialMeta(id)); } // the piece being written removes the bytes when it ends
   else dropPartial(id);
   return { ok: true };
 });
 // Finish: every byte is there, the checks are run again (the project may have been archived or the person moved meanwhile), the file
-// is moved into uploads/ under a name made here (one rename on the same disk), and the direct route's own finish code records it.
+// is moved into uploads/ under a name made here (one rename on the same disk), and the direct route's own finish code records it in one
+// transaction. If that fails, nothing is recorded and the file goes back to being the partial, so complete can simply be tried again.
+// The reply is kept for 1 h: the same person asking complete again gets the same reply, never a second row.
 route('POST', '/api/uploads/:uid/complete', (ctx) => {
-  const { id, meta, received } = ownUpload(ctx);
-  if (pieceBusy.has(id)) throw new HttpError(409, 'A piece of this upload is still arriving. Try again in a moment.', { busy: true });
-  if (received !== meta.size) throw new HttpError(409, `The upload is not finished: ${received} of ${meta.size} bytes have arrived.`, { busy: true }); // the app asks GET received and carries on
+  const { id, meta, received, done } = ownUpload(ctx);
+  if (done) return done.result;
+  if (pieceBusy.has(id)) throw new HttpError(409, PIECE_BUSY, { busy: true });
+  if (received !== meta.size) throw new HttpError(409, 'The upload is not finished yet. Try again in a moment.', { busy: true }); // the app asks GET received and carries on
   const plan = checkUpload(ctx, meta);
   const stored = storedName(plan), dest = path.join(UPLOAD_DIR, stored);
   fs.renameSync(partialFile(id), dest);
   let out;
-  try { out = (plan.target === 'media' ? finishMediaUpload : finishFileUpload)(ctx, plan, stored, received); }
-  catch (e) { try { fs.renameSync(dest, partialFile(id)); } catch { fs.rm(dest, () => {}); } throw e; } // nothing recorded: the partial is put back
-  try { fs.rmSync(partialMeta(id), { force: true }); } catch (e) { console.error('  Could not remove a finished upload record:', e.message); }
+  try { out = tx(() => (plan.target === 'media' ? finishMediaUpload : finishFileUpload)(ctx, plan, stored, received)); }
+  catch (e) { try { fs.renameSync(dest, partialFile(id)); } catch { fs.rm(dest, () => {}); } throw e; }
+  try { // the finished record is in place (written whole, then renamed) before the open one goes, so the upload is never "gone" in between
+    const tmp = partialDone(id) + '.tmp'; fs.writeFileSync(tmp, JSON.stringify({ user_id: ctx.user.id, size: received, result: out, at: now() })); fs.renameSync(tmp, partialDone(id));
+  } catch (e) { console.error('  Could not keep the reply of a finished upload:', e.message); }
+  rmQuiet(partialMeta(id));
   return out;
 });
 
