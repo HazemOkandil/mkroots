@@ -193,13 +193,19 @@ test('refuses while anything listens on the port, and makes no backup folder', o
   const port = await freePort();
   assert.ok(!FORBIDDEN_PORTS.has(String(port)));
   await new Promise((r) => blocker.listen(port, '127.0.0.1', r));
+  // an older note must not survive even a refusal: it is set aside before the "still running" check
+  fs.writeFileSync(noteFile(), 'an older note');
   try {
     const r = await runBat(path.join(LIVE, 'tools', 'backup-before-update.bat'), await envFor({ backupRoot, port }));
     assert.equal(r.code, 1, r.out);
     assert.ok(r.out.includes(STILL_RUNNING), r.out);
     assert.ok(r.out.includes(`port ${port}`), r.out);
     assert.deepEqual(backupDirs(backupRoot), []);
-    assert.ok(!fs.existsSync(noteFile()));
+    assert.ok(!fs.existsSync(noteFile()), 'no valid note remains after a refusal');
+    const replaced = replacedNotes();
+    assert.equal(replaced.length, 1, 'the older note was renamed, not deleted');
+    assert.equal(fs.readFileSync(path.join(LIVE, 'data', replaced[0]), 'utf8'), 'an older note');
+    fs.rmSync(path.join(LIVE, 'data', replaced[0]));
     // the first line names the resolved folder, port and backup root (F40)
     const first = r.out.split(/\r?\n/)[0];
     assert.ok(first.includes(LIVE) && first.includes(String(port)) && first.includes(backupRoot), first);

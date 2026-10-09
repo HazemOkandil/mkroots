@@ -16,12 +16,6 @@ echo.
 set "DFT_DBCHECK=%DFT_LIVE%\server-setup\dbcheck.js"
 set "DFT_NOTE=%DFT_LIVE%\data\verified-backup-before-1.2.txt"
 
-rem ---- 1. DentFlow must be closed: nothing listens on the port, no node.exe runs this folder's server.js,
-rem         and no program has the database open
-echo Checking that DentFlow is closed...
-powershell -NoProfile -Command "$port=[int]$env:DF_LIVE_PORT; $live=$env:DFT_LIVE; $why=@(); try { if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop).Count -gt 0) { $why+=('a program is listening on port '+$port) } } catch { if ([string]$_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { $why+=('port '+$port+' could not be checked, so DentFlow may still be running: '+$_.Exception.Message) } }; $me=($live+'\server.js').ToLowerInvariant(); try { foreach ($p in @(Get-CimInstance Win32_Process -Filter 'Name=''node.exe''' -ErrorAction Stop)) { $c=[string]$p.CommandLine; if ($c.Replace('/','\').ToLowerInvariant().Contains($me)) { $why+=('node.exe (process '+$p.ProcessId+') runs '+$live+'\server.js') } } } catch { $why+=('the running programs could not be checked: '+$_.Exception.Message) }; $db=$live+'\data\dentflow.db'; if (Test-Path -LiteralPath $db) { try { $f=[IO.File]::Open($db,'Open','Read','None'); $f.Close() } catch { $why+='data\dentflow.db is open in another program' } }; foreach ($w in $why) { Write-Output ('  - '+$w) }; if ($why.Count -gt 0) { exit 1 }; exit 0"
-if errorlevel 1 goto running
-
 rem ---- the date and time for the folder name (to the minute) and for a set-aside note (to the second)
 set "DFT_STAMP="
 set "DFT_STAMPS="
@@ -34,13 +28,19 @@ if not defined DFT_STAMPS (
   goto notverified
 )
 
-rem An older note must never stand in for this backup. It is set aside before anything else can fail,
-rem so only a fully verified run leaves a note behind.
+rem An older note must never stand in for this backup. It is set aside first, before any check can refuse,
+rem so only a fully verified run leaves a note behind. (1.1 ignores the note; 1.2 renames its own after the clean-up.)
 if exist "%DFT_NOTE%" ren "%DFT_NOTE%" "verified-backup-before-1.2.replaced-%DFT_STAMPS%.txt"
 if exist "%DFT_NOTE%" (
   echo The older data\verified-backup-before-1.2.txt could not be renamed. Remove it by hand, then run this again.
   goto notverified
 )
+
+rem ---- 1. DentFlow must be closed: nothing listens on the port, no node.exe runs this folder's server.js,
+rem         and no program has the database open
+echo Checking that DentFlow is closed...
+powershell -NoProfile -Command "$port=[int]$env:DF_LIVE_PORT; $live=$env:DFT_LIVE; $why=@(); try { if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop).Count -gt 0) { $why+=('a program is listening on port '+$port) } } catch { if ([string]$_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { $why+=('port '+$port+' could not be checked, so DentFlow may still be running: '+$_.Exception.Message) } }; $me=($live+'\server.js').ToLowerInvariant(); try { foreach ($p in @(Get-CimInstance Win32_Process -Filter 'Name=''node.exe''' -ErrorAction Stop)) { $c=[string]$p.CommandLine; if ($c.Replace('/','\').ToLowerInvariant().Contains($me)) { $why+=('node.exe (process '+$p.ProcessId+') runs '+$live+'\server.js') } } } catch { $why+=('the running programs could not be checked: '+$_.Exception.Message) }; $db=$live+'\data\dentflow.db'; if (Test-Path -LiteralPath $db) { try { $f=[IO.File]::Open($db,'Open','Read','None'); $f.Close() } catch { $why+='data\dentflow.db is open in another program' } }; foreach ($w in $why) { Write-Output ('  - '+$w) }; if ($why.Count -gt 0) { exit 1 }; exit 0"
+if errorlevel 1 goto running
 
 rem ---- the tools and the data must be where this file expects them
 where node >nul 2>nul

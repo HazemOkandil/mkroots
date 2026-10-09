@@ -3,7 +3,7 @@
 # 1. It runs server-setup\check-assets.js and stops, making nothing, if that reports a problem.
 # 2. It writes dist\dentflow-<version>.zip (version from APP_VERSION in server.js) with one top folder, dentflow-<major.minor>.
 # 3. It prints "SHA256 <hex>" of the zip and "COMMIT <hash>" (git HEAD), for the release notes.
-# It refuses when `git status --porcelain` lists a change that would go into the package (anything not left out below),
+# It refuses when `git status --porcelain --ignored` lists a change or an ignored file that would go into the package (anything not left out below),
 # because such a zip matches no commit. -AllowDirty builds it anyway, with a warning, for local trials only:
 #   powershell -NoProfile -File tools\dev\make-package.ps1 -AllowDirty
 # The package is built from the working tree. A path is left out when it, or a folder above it, is -like one of the
@@ -47,7 +47,8 @@ try {
   } else {
     $commit = (& $git -C $root rev-parse HEAD).Trim()
     if ($LASTEXITCODE -ne 0) { Write-Host 'git rev-parse HEAD failed. No package was made.'; exit 1 }
-    $status = @(& $git -C $root status --porcelain --untracked-files=all)
+    # --ignored also lists files git ignores ("!!"): a .gitignore line must not let a stray file slip into the package
+    $status = @(& $git -C $root status --porcelain --untracked-files=all --ignored)
     if ($LASTEXITCODE -ne 0) { Write-Host 'git status failed. No package was made.'; exit 1 }
     foreach ($line in $status) {
       if (-not $line) { continue }
@@ -57,9 +58,9 @@ try {
       if (-not (Test-Excluded $path)) { $dirty += $line }
     }
     if ($dirty.Count -gt 0) {
-      Write-Host 'These changes are not committed and would go into the package:'
+      Write-Host 'These files are not committed (?? new, M changed, !! ignored by git) and would go into the package:'
       foreach ($d in $dirty) { Write-Host ('  ' + $d) }
-      if (-not $AllowDirty) { Write-Host 'Commit them first. No package was made (use -AllowDirty for a local trial).'; exit 1 }
+      if (-not $AllowDirty) { Write-Host 'Commit them, or remove the ignored ones, first. No package was made (use -AllowDirty for a local trial).'; exit 1 }
       Write-Host 'WARNING: -AllowDirty: this package does not match any commit. Never use it as a release.'
     }
   }
