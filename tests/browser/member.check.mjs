@@ -513,3 +513,76 @@ test('360x640 overlays: the Save bar, toasts, the Refresh note, the TEST COPY st
     assert.deepEqual(clean(page), []);
   } finally { await d.stop(); }
 });
+
+// ------------------------------------------------------------------------------------------------ C2 (Task A7): who sees Verify and Return
+// Verify and Return are for the lead of the department, the coordinator and the CEO (and in a department with no lead, ruling R4: the
+// coordinator and CEO). A member never sees them, on their own submission or anyone else's; a lead sees them only in their own department.
+test('Verify and Return: never for a member, only for the department lead (and the coordinator and CEO) in their own department', { timeout: 240000 }, async () => {
+  const d = await startDemo();
+  try {
+    const admin = await as(d, 'admin'), dlead = await as(d, 'dlead'), slead = await as(d, 'slead'), smem = await as(d, 'smem'), sales = await as(d, 'sales');
+    const smile = await projectId(admin, SMILE), nile = await projectId(admin, NILE);
+    const salesDept = (await admin.req('GET', '/api/me')).json.all_departments.find((x) => x.key === 'sales').id;
+    const salesP = (await createProject(admin, { name: 'Verify sales project', department_id: salesDept })).json.id; assert.ok(salesP);
+    const submit = async (c, pid, name) => { assert.ok([200, 409].includes((await c.req('POST', `/api/projects/${pid}/sign`, { signature: SIG })).status)); const r = await c.req('POST', `/api/projects/${pid}/submissions`, { name, details: 'x', signature: SIG }); assert.equal(r.status, 200, r.text); };
+    await submit(dlead, smile, 'Lead item'); await submit(smem, nile, 'Site member item'); await submit(sales, salesP, 'Sales item');
+    // every row of the Checklist: its name, whether it waits for checking, and which of the two buttons it has
+    const rows = (page) => page.eval(`[...document.querySelectorAll('.drawer .cl-item')].map((c) => ({ name: c.querySelector('.name').textContent.trim(), waiting: /awaiting verification/.test(c.textContent), verify: !!c.querySelector('[data-act=verify]'), ret: !!c.querySelector('[data-act=return]') }))`);
+    const buttons = (page) => count(page, '[data-act=verify], [data-act=return]');
+    const noDrawer = async (page, pid, why) => { // another department's project does not open at all, and no button is anywhere on the page
+      await page.eval(`location.hash = '#/project/${pid}/tasks'`); await sleep(1200); await page.settle();
+      assert.equal(await count(page, '.drawer'), 0, `${why}: the drawer does not open`); assert.equal(await buttons(page), 0, `${why}: no Verify or Return on the page`);
+    };
+
+    // a member: the Design member has a submission of their own waiting and the lead's is waiting too; neither has a button
+    const mem = await openApp(d, 'dmem');
+    await openDrawer(mem, smile, 'tasks');
+    let r = await rows(mem);
+    assert.ok(r.filter((x) => x.waiting).length >= 2, 'their own item and the lead\'s item are both waiting: ' + JSON.stringify(r));
+    assert.ok(r.find((x) => x.name === 'Lead item').waiting && r.find((x) => x.name === '3D Model').waiting);
+    assert.ok(r.every((x) => !x.verify && !x.ret), 'a member sees neither Verify nor Return on any row: ' + JSON.stringify(r));
+    assert.equal(await buttons(mem), 0);
+    await noDrawer(mem, nile, 'Design member on a Site project');
+
+    // the Design lead: both buttons on a member's item, Return only on their own; nothing at all on another department's project
+    const lead = await openApp(d, 'dlead');
+    await openDrawer(lead, smile, 'tasks');
+    r = await rows(lead);
+    const three = r.find((x) => x.name === '3D Model'), own = r.find((x) => x.name === 'Lead item');
+    assert.deepEqual([three.waiting, three.verify, three.ret], [true, true, true], 'the lead checks a member\'s item');
+    assert.deepEqual([own.waiting, own.verify, own.ret], [true, false, true], 'no Verify on the lead\'s own item');
+    assert.ok(r.every((x) => x.waiting === (x.verify || x.ret) || !x.waiting), 'every waiting row has a button; rows not waiting have none');
+    assert.ok(r.filter((x) => !x.waiting).every((x) => !x.verify && !x.ret), 'rows that are not waiting have no button');
+    await noDrawer(lead, nile, 'Design lead on a Site project');
+
+    // the Site people: the Site lead checks in Site; the Site member does not; neither sees Design's buttons
+    const sl = await openApp(d, 'slead');
+    await openDrawer(sl, nile, 'tasks');
+    r = await rows(sl);
+    const sm = r.find((x) => x.name === 'Site member item');
+    assert.deepEqual([sm.waiting, sm.verify, sm.ret], [true, true, true], 'the Site lead checks in their own department');
+    await noDrawer(sl, smile, 'Site lead on a Design project');
+    const sme = await openApp(d, 'smem');
+    await openDrawer(sme, nile, 'tasks');
+    r = await rows(sme);
+    assert.ok(r.find((x) => x.name === 'Site member item').waiting && r.every((x) => !x.verify && !x.ret), 'the Site member sees no button, not even on their own item');
+
+    // R4: Sales has no lead. Its member sees nothing; the coordinator and CEO see both buttons
+    const sal = await openApp(d, 'sales');
+    await openDrawer(sal, salesP, 'tasks');
+    r = await rows(sal);
+    assert.ok(r.find((x) => x.name === 'Sales item').waiting && r.every((x) => !x.verify && !x.ret), 'the member of a department with no lead sees no button');
+    const adm = await openApp(d, 'admin');
+    await openDrawer(adm, salesP, 'tasks');
+    r = await rows(adm);
+    const si = r.find((x) => x.name === 'Sales item');
+    assert.deepEqual([si.waiting, si.verify, si.ret], [true, true, true], 'the coordinator checks where there is no lead (R4)');
+    await openDrawer(adm, nile, 'tasks');
+    assert.ok((await rows(adm)).some((x) => x.verify && x.ret), 'and in every other department');
+    const ceo = await openApp(d, 'ceo');
+    await openDrawer(ceo, salesP, 'tasks');
+    assert.deepEqual((await rows(ceo)).filter((x) => x.waiting).map((x) => [x.verify, x.ret]), [[true, true]], 'the CEO too');
+    const OTHER_DEPT = /^Failed to load resource: the server responded with a status of 403 \(Forbidden\) \(http:\/\/127\.0\.0\.1:\d+\/api\/projects\/\d+\)$/; // the other department's project a lead or member tried to open on purpose
+    for (const p of [mem, lead, sl, sme, sal, adm, ceo]) assert.deepEqual(clean(p).filter((e) => !OTHER_DEPT.test(e)), []);
+  } finally { await d.stop(); }
+});
