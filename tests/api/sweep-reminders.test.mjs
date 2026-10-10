@@ -237,14 +237,16 @@ test('accepted, declined and done requests are never reminded, however old', asy
   assert.deepEqual(counts(), c);
 });
 
-test('a request to a department with no lead and nobody tagged reminds the coordinator (and whoever A2 alerts for it)', async () => {
+test('a request to a department with no lead and nobody tagged reminds its members (ruling R2) and the coordinator, not the CEO', async () => {
   const r = await dlead.req('POST', '/api/requests', { to_department_id: salesId, title: 'A3 to sales' });
   const rid = r.json.id;
   setReq(rid, 'created_at', iso(13 * H));
   await until(() => reminders(rid).length > 0, 'reminded');
   const who = reminders(rid).map((n) => n.user_id);
-  assert.ok(who.includes(ids.admin), 'the coordinator');
-  assert.equal(new Set(who).size, who.length, 'one each');
+  const salesPeople = db((d) => d.prepare(`SELECT id FROM users WHERE active=1 AND department_id=?`).all(salesId).map((x) => x.id));
+  assert.ok(salesPeople.length >= 1);
+  assert.deepEqual([...who].sort((a, b) => a - b), [ids.admin, ...salesPeople].sort((a, b) => a - b), 'every Sales member and the coordinator');
+  assert.ok(!who.includes(ids.ceo), 'the department has people: the CEO is not reminded');
   assert.ok(reminders(rid).every((n) => n.major === 1));
 });
 

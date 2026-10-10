@@ -72,6 +72,10 @@ export const logInit = (dep) => { const t = (LQ[dep] || '').trim(); if (t) logSe
 const telHref = (p) => { const n = String(p || '').replace(/[^\d+]/g, ''); return /\d/.test(n) ? n : ''; };
 const teamRow = (m) => `<div class="item team-row"><span class="who grow" dir="auto">${esc(m.name)}</span><span class="muted small role">${ROLE[m.role]}</span>
   <span class="contact">${m.email ? `<a href="mailto:${esc(m.email)}" dir="ltr">${esc(m.email)}</a>` : ''}${m.phone ? (telHref(m.phone) ? `<a href="tel:${esc(telHref(m.phone))}" dir="ltr">${esc(m.phone)}</a>` : `<span dir="ltr">${esc(m.phone)}</span>`) : ''}</span></div>`;
+// A department without the Problems tool still gets problems escalated to it (A2 M3, Task A4): its Requests page lists them, so the urgent
+// notification that links there always shows its item (and opening the page marks it read, like the Problems tab does).
+const problemsHere = (dep, mods, list) => (mods.includes('problems') || !list.length ? '' : `<div class="section-title spaced"><h2>Problems sent to ${esc(dep.name)}</h2><span class="muted">${list.filter((e) => e.status === 'open').length} open</span></div>
+  <div class="panel list" data-opens>${list.map((e) => escRow(e, true)).join('')}</div>`);
 async function viewDept(id, tab) {
   const d = await api.get(`/api/departments/${id}/workspace`); S.ws = d;
   const dep = d.department, leads = d.members.filter((m) => m.role === 'lead');
@@ -87,7 +91,7 @@ async function viewDept(id, tab) {
   if (tab === 'projects') body = (d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`) + archivedSection(dep.id, d.archived_projects);
   else if (tab === 'requests') body = `<div class="cols half">
       <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list" data-opens>${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>
-      <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>`;
+      <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>${problemsHere(dep, mods, d.escalations)}`;
   else if (tab === 'problems') body = `<div class="panel list" data-opens>${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems reported', 'Use “Report a problem” when something blocks the work.')}</div>`;
   else if (tab === 'papers') body = `<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f, { project: true })).join('') : empty('No papers uploaded', 'Upload PDFs, photos and site papers from inside a project, or with the button above.')}</div>`;
   else if (tab === 'documents') body = `<div class="panel list">${d.documents.length ? d.documents.map((f) => fileRow(f, { scope: true })).join('') : empty('No documents shared with ' + esc(dep.name))}</div><p class="hint mt-12">Vendor lists and resources shared by the coordinator or CEO. Every view and download is recorded.</p>`;

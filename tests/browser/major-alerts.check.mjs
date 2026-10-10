@@ -299,3 +299,23 @@ test('M7: Setup → Email says that urgent alerts are always emailed', { timeout
     assert.equal(await page.eval(`document.querySelector('[data-urgent-hint]').textContent`), 'Urgent alerts are always emailed to people who have email on, whatever is ticked here.');
   } finally { await page.close(); }
 });
+
+// ---------------------------------------------------------------- Task A4 (A2 M3)
+test('A2 M3: a problem escalated to a department without the Problems tool opens on its Requests page, which lists it, and Open clears the banner', { timeout: 90000 }, async () => {
+  const rec = await deptId('reception');
+  const title = 'Urgent lost site keys';
+  const r = await slead.req('POST', '/api/escalations', { title, escalated_to_department_id: rec, urgency: 4 });
+  assert.equal(r.status, 200, r.text);
+  const page = await open('rec');
+  try {
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes(${JSON.stringify(title)})`, 8000);
+    await page.click('#major-alert [data-act=major-open]');
+    await page.waitFor(`location.hash === '#/dept/${rec}/requests' && !!document.querySelector('#app [data-opens] [data-entity="problem:${r.json.id}"]')`, 8000);
+    const shown = await page.eval(`(() => ({ app: document.querySelector('#app').textContent.replace(/\\s+/g, ' '), active: document.querySelector('#app .tab.active')?.getAttribute('href') }))()`);
+    assert.ok(!/Could not load|does not exist/.test(shown.app), 'no dead end');
+    assert.ok(shown.app.includes('Problems sent to Admin & Reception') && shown.app.includes(title), shown.app.slice(0, 400));
+    assert.equal(shown.active, `#/dept/${rec}/requests`);
+    await page.waitFor(`!document.querySelector('#major-alert')`, 8000);
+    assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e)), []);
+  } finally { await page.close(); }
+});

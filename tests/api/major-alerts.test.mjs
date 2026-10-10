@@ -13,7 +13,7 @@ import { startFakeSmtp, decodeBody } from '../helpers/fake-smtp.mjs';
 const DESIGN = 1, SITE = 2;
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-let demo, admin, ceo, dlead, dmem, slead, ids = {}, designP, salesId;
+let demo, admin, ceo, dlead, dmem, slead, sales, ids = {}, designP, salesId;
 
 const me = async (c) => (await c.req('GET', '/api/me')).json.user.id;
 const rows = async (c) => (await c.req('GET', '/api/notifications')).json.notifications;
@@ -22,8 +22,8 @@ const allMajor = () => withDb(demo.dataDir, (db) => db.prepare(`SELECT user_id, 
 
 before(async () => {
   demo = await startDemo();
-  [admin, ceo, dlead, dmem, slead] = [await as(demo, 'admin'), await as(demo, 'ceo'), await as(demo, 'dlead'), await as(demo, 'dmem'), await as(demo, 'slead')];
-  for (const [k, c] of Object.entries({ admin, ceo, dlead, dmem, slead })) ids[k] = await me(c);
+  [admin, ceo, dlead, dmem, slead, sales] = [await as(demo, 'admin'), await as(demo, 'ceo'), await as(demo, 'dlead'), await as(demo, 'dmem'), await as(demo, 'slead'), await as(demo, 'sales')];
+  for (const [k, c] of Object.entries({ admin, ceo, dlead, dmem, slead, sales })) ids[k] = await me(c);
   designP = (await createProject(admin, { name: 'Major design project', department_id: DESIGN })).json.id;
   salesId = (await admin.req('GET', '/api/me')).json.all_departments.find((d) => d.key === 'sales').id;
   assert.ok(designP && salesId);
@@ -44,10 +44,11 @@ test('a request to a department: its leads and the tagged person get a major not
   ids.req1 = r.json.id;
 });
 
-test('a request to a department with no lead and nobody tagged: the coordinator and CEO, who must answer it, get it as major', async () => {
+test('a request to a department with no lead and nobody tagged: its members get it as major (ruling R2); the coordinator and CEO a normal one', async () => {
   const r = await dlead.req('POST', '/api/requests', { to_department_id: salesId, title: 'MA request to sales' });
   assert.equal(r.status, 200, r.text);
-  for (const c of [admin, ceo]) { const n = await find(c, /MA request to sales/); assert.ok(n); assert.equal(n.major, 1); }
+  const n = await find(sales, /MA request to sales/); assert.ok(n, 'the Sales member is told'); assert.equal(n.major, 1);
+  for (const c of [admin, ceo]) { const o = await find(c, /MA request to sales/); assert.ok(o); assert.notEqual(o.major, 1); }
 });
 
 test('a problem: the leads of the project department and of the department it is escalated to get it as major, each with a link they can open', async () => {
@@ -82,11 +83,11 @@ test('nothing else is major: projects, signing on, levels and the rest stay norm
   const majors = allMajor();
   const expected = [
     ['dlead', 'request', 'MA request one'], ['dmem', 'request', 'MA request one'],
-    ['admin', 'request', 'MA request to sales'], ['ceo', 'request', 'MA request to sales'],
+    ['sales', 'request', 'MA request to sales'],
     ['dlead', 'problem', 'MA problem'], ['slead', 'problem', 'MA problem'],
     ['dlead', 'submission', 'MA sub one'], ['dlead', 'submission', 'MA sub two'], ['dmem', 'returned', 'MA sub two returned'],
   ];
-  const who = Object.fromEntries(['admin', 'ceo', 'dlead', 'dmem', 'slead'].map((k) => [ids[k], k]));
+  const who = Object.fromEntries(['admin', 'ceo', 'dlead', 'dmem', 'slead', 'sales'].map((k) => [ids[k], k]));
   const seen = majors.map((m) => [who[m.user_id], m.type, m.title]);
   for (const [w, t, title] of expected) assert.ok(seen.some(([a, b, c]) => a === w && b === t && c.includes(title)), `missing major: ${w} ${t} ${title} in ${JSON.stringify(seen)}`);
   assert.equal(majors.length, expected.length, 'exactly these are major: ' + JSON.stringify(seen));
@@ -154,11 +155,12 @@ test('R1: a request declined or marked done straight away clears every alert for
   }
 });
 
-test('R1: the coordinator accepting a request to a department without a lead clears the CEO\'s alert', async () => {
+test('R1: the coordinator accepting a request to a department without a lead clears its members\' alert (R2: they had it, not the CEO)', async () => {
   const r = await dlead.req('POST', '/api/requests', { to_department_id: salesId, title: 'MA R1 sales' });
-  assert.equal((await majorsFor(ceo, 'request', r.json.id)).length, 1);
+  assert.equal((await majorsFor(sales, 'request', r.json.id)).length, 1);
+  assert.equal((await majorsFor(ceo, 'request', r.json.id)).length, 0, 'the department has someone: the CEO is not alerted');
   assert.equal((await admin.req('PATCH', `/api/requests/${r.json.id}`, { status: 'accepted' })).status, 200);
-  assert.equal((await majorsFor(ceo, 'request', r.json.id)).length, 0);
+  assert.equal((await majorsFor(sales, 'request', r.json.id)).length, 0);
   assert.equal((await majorsFor(admin, 'request', r.json.id)).length, 0);
 });
 

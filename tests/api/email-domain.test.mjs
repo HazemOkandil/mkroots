@@ -142,11 +142,12 @@ test('password-reset and alert emails never go to a disallowed address', async (
     const adm = await as(live, 'admin');
     const dept = (await adm.req('GET', '/api/me')).json.departments.find((x) => x.key === 'design').id;
     const set = (b) => adm.req('PATCH', '/api/settings', b);
-    assert.equal((await set({ smtp_host: '127.0.0.1', smtp_port: String(smtp.port), smtp_secure: 'none', smtp_from: 'DentFlow <df@mk-roots.com>', email_types: 'requests,problems,submissions,updates', email_domains: 'mk-roots.com,dentflow.local,partner.test' })).status, 200);
+    assert.equal((await set({ email_domains: 'mk-roots.com,dentflow.local,partner.test' })).status, 200);
     const out = await adm.req('POST', '/api/users', { name: 'Outside Lead', email: 'out@partner.test', role: 'lead', department_id: dept, password: 'TempUser!2026a' });
     const inn = await adm.req('POST', '/api/users', { name: 'Inside Lead', email: 'in@mk-roots.com', role: 'lead', department_id: dept, password: 'TempUser!2026a' });
     assert.equal(out.status, 200, out.text); assert.equal(inn.status, 200, inn.text);
-    assert.equal((await set({ email_domains: 'mk-roots.com,dentflow.local' })).status, 200);
+    // the mail server is set up once the list is narrowed (Task A4: "Inside Lead joined Design" went to the outside lead while partner.test was still allowed)
+    assert.equal((await set({ email_domains: 'mk-roots.com,dentflow.local', smtp_host: '127.0.0.1', smtp_port: String(smtp.port), smtp_secure: 'none', smtp_from: 'DentFlow <df@mk-roots.com>', email_types: 'requests,problems,submissions,updates' })).status, 200);
     const hashOf = (id) => withDb(live.dataDir, (db) => db.prepare('SELECT password FROM users WHERE id=?').get(id).password);
     const before = hashOf(out.json.id);
     // reset link / new password: refused before anything changes
