@@ -248,8 +248,11 @@ const DEFAULT_EMAIL_DOMAIN = 'mk-roots.com';
 const DOMAIN_RE = /^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 const parseDomains = (v) => [...new Set((Array.isArray(v) ? v : String(v ?? '').split(/[,;\s]+/)).map((x) => String(x).trim().toLowerCase().replace(/^@/, '')).filter(Boolean))];
 const emailDomains = () => { const l = parseDomains(getSet('email_domains', '')).filter((x) => DOMAIN_RE.test(x)); return l.length ? l : [DEFAULT_EMAIL_DOMAIN]; };
-const emailAllowed = (email) => { const e = String(email || '').trim().toLowerCase(), i = e.lastIndexOf('@'); return i > 0 && emailDomains().includes(e.slice(i + 1)); };
-const emailRule = () => `Use a company email address (@${emailDomains()[0]}).`;
+// The whole address is checked, not just its end: one simple local part (letters, digits and . _ % + -), exactly one '@', then an allowed domain.
+// A comma, a space, a quote, an angle bracket or a line break can never be part of it, so one "address" can never name two mailboxes.
+const LOCAL_RE = /^[a-z0-9._%+-]+$/;
+const emailAllowed = (email) => { const e = String(email || '').trim().toLowerCase(), i = e.lastIndexOf('@'); return i > 0 && LOCAL_RE.test(e.slice(0, i)) && emailDomains().includes(e.slice(i + 1)); };
+const emailRule = () => { const l = emailDomains().map((x) => '@' + x); return `Use a company email address (${l.length > 1 ? l.slice(0, -1).join(', ') + ' or ' + l[l.length - 1] : l[0]}).`; };
 const checkDomain = (email) => { if (!emailAllowed(email)) bad(emailRule()); };
 const blockedCount = () => q.all(`SELECT email FROM users WHERE active=1 AND role<>'admin'`).filter((r) => !emailAllowed(r.email)).length;
 const requireAdmin = (u) => { if (u.role !== 'admin') forbid('Only the coordinator (admin) can do this.'); };
@@ -545,6 +548,9 @@ function currentUser(req) {
   if (!s) return null;
   if (s.expires_at < now()) { q.run(`DELETE FROM sessions WHERE token=?`, token); return null; }
   const u = q.get(`SELECT * FROM users WHERE id=? AND active=1`, s.user_id);
+  // C5: "can't sign in" also means "is signed out": a non-admin outside the company domains (the list was narrowed, or the email was
+  // moved) loses the session at the next request. The client treats this 401 like any ended session (the "You were signed out" banner).
+  if (u && u.role !== 'admin' && !emailAllowed(u.email)) { q.run(`DELETE FROM sessions WHERE user_id=?`, u.id); return null; }
   if (u && (!s.last_seen || Date.now() - Date.parse(s.last_seen) > 60000)) q.run(`UPDATE sessions SET last_seen=? WHERE token=?`, now(), token);
   return u || null;
 }
@@ -773,6 +779,7 @@ route('GET', '/api/overview', (ctx) => {
       LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id${REQ_EXTRA_JOINS}
       WHERE r.status IN ('open','accepted') ORDER BY r.urgency DESC, r.created_at DESC LIMIT 20`)),
     activity: activityRows('1=1', 12),
+    ...(ctx.user.role === 'admin' ? { blocked_accounts: blockedCount() } : {}), // C5: the coordinator is told when people cannot sign in
   };
 });
 
@@ -1335,7 +1342,8 @@ route('PATCH', '/api/users/:id', async (ctx) => {
   if (newHash) { q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, newHash, u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id); }
   if (b.active === 0 || b.active === false) q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
   log(ctx.user, 'user_updated', { entity_type: 'user', entity_id: u.id, department_id: did, detail: `${u.name} → ${role}${b.active === 0 || b.active === false ? ', deactivated' : ''}` });
-  return { ok: true };
+  const saved = q.get(`SELECT active, role, email FROM users WHERE id=?`, u.id); // C5: the save worked, but say so if this person now cannot sign in
+  return { ok: true, cannot_sign_in: saved.active === 1 && saved.role !== 'admin' && !emailAllowed(saved.email) };
 });
 route('POST', '/api/templates', (ctx) => {
   if (!isOversight(ctx.user)) forbid('Only the coordinator or CEO can define checklist items.');
@@ -1476,6 +1484,8 @@ const mailCfg = () => ({ host: getSet('smtp_host'), port: int(getSet('smtp_port'
   pass: getSet('smtp_pass'), from: getSet('smtp_from'), strict: getSet('smtp_strict', '1') === '1' });
 function smtpSend(cfg, to, subject, text) {
   if (TEST_COPY) return Promise.reject(new Error(TEST_COPY_NO_EMAIL)); // belt and braces: no caller can send mail from a test copy
+  // second guard (C5): one address per recipient, never a line break (SMTP command injection) or a comma (a second mailbox in To:)
+  if (to.some((t) => /[\r\n,]/.test(String(t)))) return Promise.reject(new Error('That is not a single valid email address.'));
   return new Promise((resolve, reject) => {
     let sock, buf = '', waiting = [], replies = [], finished = false;
     const fail = (e) => { if (finished) return; finished = true; clearTimeout(timer); try { sock.destroy(); } catch { /* */ } reject(e); };

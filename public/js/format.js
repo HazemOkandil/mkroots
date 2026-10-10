@@ -55,7 +55,7 @@ export const ACTION = {
 };
 // Login activity: what each logins.event means (spec 17.6 names the My account one). The cell's first letter is capitalised by CSS only.
 export const LOGIN_EVENT = { login: 'Signed in', logout: 'Signed out', failed: 'Wrong password', pw_change_failed: 'wrong current password (My account)', signed_out_by_admin: 'Signed out by coordinator', blocked_email: 'Refused: not a company email' };
-export const WRONG_PASSWORD_EVENTS = ['failed', 'pw_change_failed']; // what "Wrong passwords only" keeps
+export const WRONG_PASSWORD_EVENTS = ['failed', 'pw_change_failed', 'blocked_email']; // what "Wrong passwords and refused only" keeps (C5: a refused company-email sign-in is the other row the coordinator acts on)
 // One meaning of "verified" everywhere (U4). With checklist items: "N of M checklist items verified · K waiting for verification · X extra verified" (zero parts hidden).
 // Without them: "N verified submissions" (or "1 verified submission"), plus the waiting part.
 export function progressLine({ templates = 0, verifiedTemplates = 0, waiting = 0, extraVerified = 0, verifiedSubmissions = 0 } = {}) {

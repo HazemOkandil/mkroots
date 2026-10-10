@@ -86,7 +86,8 @@ test('progressBar: a labelled progressbar whose value is clamped to 0-100 and wh
 test('Login activity labels (Task 29, spec 17.6): a wrong current password in My account is named, and counts as a wrong password', () => {
   assert.equal(LOGIN_EVENT.pw_change_failed, 'wrong current password (My account)');
   assert.equal(LOGIN_EVENT.failed, 'Wrong password');
-  assert.deepEqual(WRONG_PASSWORD_EVENTS, ['failed', 'pw_change_failed']);
+  assert.deepEqual(WRONG_PASSWORD_EVENTS, ['failed', 'pw_change_failed', 'blocked_email']); // C5: refused company-email sign-ins are kept by the same filter
+  assert.equal(LOGIN_EVENT.blocked_email, 'Refused: not a company email');
 });
 test('"Checklist items" everywhere (U4): the activity feed no longer says "submission task"', () => {
   assert.equal(ACTION.task_defined, 'added checklist item');

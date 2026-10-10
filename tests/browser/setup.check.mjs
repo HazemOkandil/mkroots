@@ -468,6 +468,8 @@ test('Company email only (C5): Email tab saves normalised domains and says how m
   const design = (await admin.req('GET', '/api/me')).json.departments.find((x) => x.key === 'design').id;
   const made = await admin.req('POST', '/api/users', { name: 'Stuck Partner', email: 'ui.blocked@partner.test', role: 'member', department_id: design, password: 'TempUser!2026a' });
   assert.equal(made.status, 200, made.text);
+  const coord = await admin.req('POST', '/api/users', { name: 'Second Coordinator', email: 'coord2@partner.test', role: 'admin', password: 'TempUser!2026a' });
+  assert.equal(coord.status, 200, coord.text);
   const page = await openApp();
   try {
     // nobody is stuck yet: no warning on People, and the one gold button is Add person
@@ -492,8 +494,16 @@ test('Company email only (C5): Email tab saves normalised domains and says how m
     await page.waitFor(`document.querySelector('form[data-form=settings-email2] .form-error')?.textContent.trim() !== ''`, 5000);
     assert.equal(await text(page, 'form[data-form=settings-email2] .form-error'), 'Enter at least one company email domain, for example mk-roots.com.');
     assert.equal((await admin.req('GET', '/api/settings')).json.email_domains, DEMO_DOMAINS, 'unchanged after the refusal');
+    // Overview (coordinator only): a notice counts the stuck accounts and links to People (the coordinator's own off-list address is not counted)
+    await goHash(page, '#/overview', `!!document.querySelector('[data-blocked-notice]')`);
+    assert.equal(await text(page, '[data-blocked-notice]'), "1 account can't sign in until its email is changed. Open People in Setup");
+    assert.equal(await page.eval(`document.querySelector('[data-blocked-notice] a').getAttribute('href')`), '#/setup/people');
+    await page.click('[data-blocked-notice] a');
+    await page.waitFor(`location.hash === '#/setup/people' && !!document.querySelector('[data-blocked-accounts]')`, 8000);
     // People: the warning names the stuck account, offers Change email, and adds no second gold button
     await goHash(page, '#/setup/people', `!!document.querySelector('[data-blocked-accounts]')`);
+    const coordRow = await page.eval(`(() => { const r = [...document.querySelectorAll('#app table.tbl tbody tr')].find((x) => x.textContent.includes('coord2@partner.test')); return r ? r.textContent.replace(/\\s+/g, ' ') : ''; })()`);
+    assert.ok(coordRow.includes('Alerts and password resets are not sent to this address.') && !coordRow.includes("can't sign in"), 'the coordinator row: hint, not the red word: ' + coordRow);
     const w = await text(page, '[data-blocked-accounts]');
     assert.ok(w.startsWith("These accounts can't sign in until their email is changed"), w);
     assert.ok(w.includes('ui.blocked@partner.test') && w.includes('Stuck Partner'), w);
@@ -503,6 +513,14 @@ test('Company email only (C5): Email tab saves normalised domains and says how m
     assert.equal(await text(page, '#app .btn.primary'), 'Add person');
     assert.equal(await text(page, '[data-blocked-accounts] [data-act=edit-user]'), 'Change email');
     assert.equal(await page.eval(`[...document.querySelectorAll('#app table.tbl tbody tr')].filter((r) => r.textContent.includes("can't sign in")).length`), 1, 'the table row says it too');
+    // saving something else for a stuck person works, and a warning toast says they still can't sign in (M6)
+    await page.click('[data-blocked-accounts] [data-act=edit-user]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=edit-user]')`);
+    await sleep(250);
+    await page.eval(`document.querySelector('#modal-root form[data-form=edit-user] [name=name]').value = 'Stuck Partner Two'`);
+    await page.click('#modal-root form[data-form=edit-user] [type=submit]');
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.trim() === "Stuck Partner Two can't sign in until their email is changed.")`, 6000);
+    await page.waitFor(`!document.querySelector('#modal-root .modal') && !!document.querySelector('[data-blocked-accounts]')`, 6000);
     // Change email -> the usual Edit dialog; a wrong domain is refused in the dialog, a company address fixes it and the warning goes
     await page.click('[data-blocked-accounts] [data-act=edit-user]');
     await page.waitFor(`!!document.querySelector('#modal-root form[data-form=edit-user]')`);
@@ -510,7 +528,7 @@ test('Company email only (C5): Email tab saves normalised domains and says how m
     await page.eval(`(() => { const i = document.querySelector('#modal-root form[data-form=edit-user] [name=email]'); i.value = 'still.wrong@gmail.com'; })()`);
     await page.click('#modal-root form[data-form=edit-user] [type=submit]');
     await page.waitFor(`document.querySelector('#modal-root form[data-form=edit-user] .form-error')?.textContent.trim() !== ''`, 5000);
-    assert.equal(await text(page, '#modal-root form[data-form=edit-user] .form-error'), 'Use a company email address (@mk-roots.com).');
+    assert.equal(await text(page, '#modal-root form[data-form=edit-user] .form-error'), 'Use a company email address (@mk-roots.com or @dentflow.local).');
     await page.eval(`document.querySelector('#modal-root form[data-form=edit-user] [name=email]').value = 'ui.fixed@mk-roots.com'`);
     await page.click('#modal-root form[data-form=edit-user] [type=submit]');
     await page.waitFor(`!document.querySelector('#modal-root .modal') && !document.querySelector('[data-blocked-accounts]')`, 8000);
