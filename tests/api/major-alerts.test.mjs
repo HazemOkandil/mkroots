@@ -91,7 +91,7 @@ test('nothing else is major: projects, signing on, levels and the rest stay norm
   const seen = majors.map((m) => [who[m.user_id], m.type, m.title]);
   for (const [w, t, title] of expected) assert.ok(seen.some(([a, b, c]) => a === w && b === t && c.includes(title)), `missing major: ${w} ${t} ${title} in ${JSON.stringify(seen)}`);
   assert.equal(majors.length, expected.length, 'exactly these are major: ' + JSON.stringify(seen));
-  assert.ok(majors.every((m) => ['request', 'problem', 'submission'].includes(m.entity_type) && Number.isInteger(m.entity_id)));
+  assert.ok(majors.every((m) => ['request', 'problem', 'submission', 'entry'].includes(m.entity_type) && Number.isInteger(m.entity_id))); // 'entry': ruling R4 (a journal entry waiting to be posted)
 });
 
 test('GET /api/notifications lists the unread major ones (newest first) with the department they belong to', async () => {

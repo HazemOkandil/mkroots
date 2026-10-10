@@ -1,5 +1,5 @@
 /* DentFlow requests and problems: their rows, and accept, done, decline, report, escalate, resolve and reopen. */
-import { S, ACT, FORM, api, $, $$, modal, toast, errToast, reload, after, isOversight } from './core.js';
+import { S, ACT, FORM, api, $, $$, modal, toast, errToast, reload, after } from './core.js';
 import { esc, ago, fmtDate, fmtTime, urgencyMeter, URGENCY, STATUS, ROLE, projectLink, icon } from './format.js';
 import { dropzone } from './upload.js';
 
@@ -7,7 +7,7 @@ import { dropzone } from './upload.js';
 const stamp = (iso) => (iso ? ` · ${fmtDate(iso)} ${fmtTime(iso)}` : '');
 const NOTE_LABEL = { done: 'Done note', declined: 'Decline reason' }; // the note is labelled by the status it was written for
 export function reqRow(r) {
-  const canHandle = isOversight() || (S.me.role === 'lead' && S.me.department_id === r.to_department_id) || S.me.id === r.tagged_user_id;
+  const canHandle = !!r.can_handle; // R3: the server's answer (canHandleRequest); in a department with no lead its members may answer too
   const active = r.status === 'open' || r.status === 'accepted';
   const who = [r.accepted_by_name ? `Accepted by <bdi>${esc(r.accepted_by_name)}</bdi>${stamp(r.accepted_at)}` : '',
     r.done_by_name && (r.status === 'done' || r.status === 'declined') ? `${r.status === 'done' ? 'Done' : 'Declined'} by <bdi>${esc(r.done_by_name)}</bdi>${stamp(r.resolved_at)}` : ''].filter(Boolean);
@@ -19,7 +19,7 @@ export function reqRow(r) {
   </div></div>`;
 }
 export function escRow(e, showDept) {
-  const can = isOversight() || (S.me.role === 'lead' && (S.me.department_id === e.department_id || S.me.department_id === e.escalated_to_department_id)) || S.me.id === e.created_by;
+  const can = !!e.can_resolve; // I1: the server's answer (canResolveProblem); in a department with no lead its members may resolve too
   return `<div class="item" data-entity="problem:${Number(e.id)}"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl" dir="auto">${esc(e.title)}</span><span class="status ${e.status} problem">${STATUS[e.status]}</span></div>
     <div class="muted small">${showDept && e.department_name ? '<bdi>' + esc(e.department_name) + '</bdi> · ' : ''}${e.project_name ? `${projectLink(e.project_name, e.project_id, 'problems', e.project_visible)} · ` : ''}${e.escalated_to_name ? `escalated to <bdi>${esc(e.escalated_to_name)}</bdi> · ` : ''}<bdi>${esc(e.created_by_name)}</bdi>, ${ago(e.created_at)}</div>
@@ -51,7 +51,7 @@ Object.assign(ACT, {
   'req-decline': (el) => modal(`<h2>Decline this request</h2><form data-form="req-decline"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Why?</span><textarea class="textarea" name="response" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Decline</button></div></form>`),
   'new-problem': (el) => { const pid = el.dataset.project, did = el.dataset.dept; modal(`<h2>Report a problem</h2><p class="lead">The coordinator, the CEO and your lead are notified immediately. Set how urgent it is.</p><form data-form="add-problem">${pid ? `<input type="hidden" name="project_id" value="${pid}">` : `<input type="hidden" name="department_id" value="${did}"><label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions()}</select></label>`}
     <label class="field"><span>Problem</span><input class="input" name="title" placeholder="e.g. Compressor delivery delayed two weeks" required></label><label class="field"><span>Details</span><textarea class="textarea" name="details"></textarea></label>
-    <div class="field"><span>Urgency</span>${urgencyPicker(3)}</div><label class="field"><span>Escalate to another department (optional)</span><select class="select" name="escalated_to_department_id"><option value="">No</option>${S.allDepts.filter((x) => String(x.id) !== String(did)).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
+    <div class="field"><span>Urgency</span>${urgencyPicker(3)}</div><label class="field"><span>Escalate to another department (optional)</span><select class="select" name="escalated_to_department_id"><option value="">No</option>${S.allDepts.filter((x) => String(x.id) !== String(did) && (x.modules || []).some((m) => m === 'problems' || m === 'requests')).map((x) => `<option value="${x.id}">${esc(x.name)}</option>`).join('')}</select></label>
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Report</button></div></form>`); },
   'esc-resolve': (el) => modal(`<h2>Resolve this problem</h2><form data-form="esc-resolve"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>How was it resolved?</span><textarea class="textarea" name="resolution" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Mark resolved</button></div></form>`),
   'esc-reopen': async (el) => { try { await api.patch(`/api/escalations/${el.dataset.id}`, { status: 'open' }); toast('Problem reopened'); reload(); } catch (e) { errToast(e); } },

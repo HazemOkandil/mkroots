@@ -254,3 +254,24 @@ test('Mark done: cancelling the dialog while the file is going up does not mark 
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }
 });
+// Task A4 fix round 1, ruling R3: in a department without a lead (Sales), its members answer the requests sent to it
+test('R3: a Sales member (Sales has no lead) is offered Accept on a request to Sales, and accepting it works', async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dlead = await as(d, 'dlead');
+    const SALES = (await dlead.req('GET', '/api/me')).json.all_departments.find((x) => x.key === 'sales').id;
+    const r = await dlead.req('POST', '/api/requests', { to_department_id: SALES, title: 'Price list for Nile Dental' });
+    assert.equal(r.status, 200, r.text);
+    const page = await newPage();
+    await page.goto(d.base + '/');
+    await signIn(page, d, 'sales');
+    await openRequests(page, SALES);
+    const before = await page.eval(`(() => { const c = ${card('Price list for Nile Dental')}; return c ? [...c.querySelectorAll('button')].map((b) => b.textContent.trim()) : null; })()`);
+    assert.deepEqual(before, ['Accept', 'Mark done', 'Decline'], 'the buttons are offered to a member of a department with no lead');
+    await clickIn(page, 'Price list for Nile Dental', '[data-status=accepted]');
+    await page.waitFor(`/Accepted by Hana \\(Sales\\)/.test((${card('Price list for Nile Dental')} || { textContent: '' }).textContent)`, 8000);
+    assert.equal(await count(page, '#toast-root .toast.err'), 0, 'no error toast');
+    assert.deepEqual(clean(page), []);
+    assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});

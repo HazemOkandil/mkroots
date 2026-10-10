@@ -299,11 +299,11 @@ function notify(userIds, type, title, body, link, exceptUserId, opts = {}) {
   const isMajor = (id) => opts.major === true || (Array.isArray(opts.major) && opts.major.includes(id));
   const [etype, eid] = opts.entity || [null, null];
   const seen = new Set(), major = [];
-  const people = readers(userIds); // C11 (Task A4): nobody is told about something whose link they cannot open
+  const people = readers(userIds), opens = linkGate(link); // C11 (Task A4): nobody is told about something whose link they cannot open
   const stmt = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,created_at,major,entity_type,entity_id) VALUES (?,?,?,?,?,?,?,?,?)`);
   for (const id of userIds) {
     if (id == null || seen.has(id) || id === exceptUserId) continue;
-    if (!people.has(id) || !linkOpenFor(people.get(id), link)) continue;
+    if (!people.has(id) || !opens(people.get(id))) continue;
     seen.add(id); if (isMajor(id)) major.push(id);
     stmt.run(id, type, title, body || '', link || '', now(), isMajor(id) ? 1 : null, etype, eid ?? null);
   }
@@ -316,20 +316,39 @@ function readers(ids) {
   const l = [...new Set(ids.filter((x) => x != null).map(Number))];
   return new Map(l.length ? q.all(`SELECT id, role, department_id FROM users WHERE id IN (${l.map(() => '?').join(',')})`, ...l).map((u) => [u.id, u]) : []);
 }
-// C11 (Task A4): can this person open the page a notification links to? The last check in notify(), so a mistake in a route can never tell
+// C11 (Task A4): who can open the page a notification links to? The last check in notify(), so a mistake in a route can never tell
 // someone about another department's item or hand them a link that leads nowhere. A department page needs that department (or the
-// coordinator and CEO); a project or content page uses canOpenLink (Task 22); Finance needs Accounting; Overview, Activity and Sign-ins the
-// Overview; Setup the coordinator or CEO. '#/', '#/documents' and an empty link open for everyone.
-function linkOpenFor(u, link) {
-  const m = /^#\/([a-z]+)(?:\/(\d+))?/.exec(String(link || '')); if (!m) return true;
-  const [, view, num] = m;
-  if (view === 'project' || view === 'mkt') return canOpenLink(u, link);
-  if (view === 'dept') return num != null && canAccessDept(u, Number(num));
-  if (view === 'finance') return canAcc(u);
-  if (view === 'overview' || view === 'activity' || view === 'logins') return seesOverview(u);
-  if (view === 'setup') return isOversight(u);
-  return true;
+// coordinator and CEO); a project page the project's department (canOpenLink, Task 22); a content page Marketing and a project of the
+// content feed; Finance needs Accounting; Overview, Activity and Sign-ins the Overview; Setup the coordinator or CEO. '#/', '#/documents'
+// and an empty link open for everyone. Fix round M1: everything about the link is read once per call; the returned test (u) => boolean
+// then costs nothing per recipient.
+function linkGate(link) {
+  const m = /^#\/([a-z]+)(?:\/(\d+))?/.exec(String(link || '')); if (!m) return () => true;
+  const view = m[1], num = m[2] == null ? null : Number(m[2]);
+  if (view === 'project' || view === 'mkt') {
+    if (!LINK_PROJECT.test(String(link))) return () => true; // the same reading as canOpenLink
+    const p = q.get(`SELECT department_id FROM projects WHERE id=?`, num); if (!p) return () => true; // a project that is gone: the app's own "not found"
+    if (view === 'project') return (u) => canAccessDept(u, p.department_id);
+    const mk = mktDeptIds(), feed = inFeed(p.department_id); // the same test as canMkt + mktProject
+    return (u) => isOversight(u) || (mk.includes(u.department_id) && feed);
+  }
+  if (view === 'dept') return (u) => num != null && canAccessDept(u, num);
+  if (view === 'finance') { const acc = accDeptIds(); return (u) => isOversight(u) || acc.includes(u.department_id); } // canAcc
+  if (view === 'overview' || view === 'activity' || view === 'logins') { const ceo = getSet('ceo_overview', '0') === '1'; return (u) => u.role === 'admin' || (u.role === 'ceo' && ceo); } // seesOverview
+  if (view === 'setup') return (u) => isOversight(u);
+  return () => true;
 }
+// R3 (fix round 1): who may answer a request (accept, decline, done): the coordinator and CEO, the tagged person, the receiving
+// department's lead(s) and, in a receiving department with no lead, its active members. I1: who may resolve or reopen a problem: the
+// coordinator and CEO, the reporter, and the lead(s) of the problem's department or of the department it was escalated to (in either one
+// with no lead, its active members). The routes and the can_handle / can_resolve flags sent to the app use these, so the buttons always
+// match the answer. cache (optional, a Map): one "has a lead?" query per department for a whole list.
+const noLead = (d, cache) => { if (d == null) return false; if (cache && cache.has(d)) return cache.get(d); const v = leadIds(d).length === 0; if (cache) cache.set(d, v); return v; };
+const canHandleRequest = (u, r, cache) => isOversight(u) || u.id === r.tagged_user_id
+  || (u.department_id != null && u.department_id === r.to_department_id && (u.role === 'lead' || noLead(u.department_id, cache)));
+const canResolveProblem = (u, e, cache) => isOversight(u) || u.id === e.created_by
+  || (u.department_id != null && (u.department_id === e.department_id || u.department_id === e.escalated_to_department_id) && (u.role === 'lead' || noLead(u.department_id, cache)));
+const problemRows = (u, rows) => { const cache = new Map(); return rows.map((e) => ({ ...e, can_resolve: canResolveProblem(u, e, cache) })); };
 // Who gets a new item as major: the people who must act on it, or (nobody there: the department has no active people, or the only one is
 // the person who acted) the coordinator and CEO.
 const actors = (ids, exceptUserId) => { const l = ids.filter((id) => id != null && id !== exceptUserId); return l.length ? l : oversightIds(); };
@@ -844,11 +863,13 @@ const REQ_EXTRA_COLS = ', ab.name AS accepted_by_name, rb.name AS done_by_name, 
 const REQ_EXTRA_JOINS = ' LEFT JOIN users ab ON ab.id=r.accepted_by LEFT JOIN users rb ON rb.id=r.resolved_by LEFT JOIN files df ON df.id=r.done_file_id';
 const shapeReq = ({ df_id, df_name, ...r }) => ({ ...r, done_file: df_id ? { id: df_id, original_name: df_name } : null });
 // done_file.can_open: whether THIS viewer may download it (the same rule as fileAccess), so the card shows a link only when it will work.
-const requestRows = (u, rows) => withProjectVisible(u, rows.map(shapeReq).map((r) => {
+// can_handle (R3): whether THIS viewer may accept, decline or finish it (canHandleRequest), so the app shows the buttons only when they work.
+const requestRows = (u, rows) => { const cache = new Map(); return withProjectVisible(u, rows.map(shapeReq).map((r) => {
+  r = { ...r, can_handle: canHandleRequest(u, r, cache) };
   if (!r.done_file) return r;
   const f = q.get(`SELECT * FROM files WHERE id=?`, r.done_file.id);
   return { ...r, done_file: { ...r.done_file, can_open: !!f && fileAccess(u, f) } };
-}));
+})); };
 route('GET', '/api/overview', (ctx) => {
   if (!seesOverview(ctx.user)) forbid('Only the coordinator can see the overview.');
   const view = (rows) => withProjectVisible(ctx.user, rows);
@@ -861,10 +882,10 @@ route('GET', '/api/overview', (ctx) => {
       open_requests: q.get(`SELECT COUNT(*) n FROM requests WHERE status IN ('open','accepted')`).n,
     },
     projects: projectRows('1=1'),
-    escalations: view(q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
+    escalations: problemRows(ctx.user, view(q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
       FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
       JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
-      WHERE e.status='open' ORDER BY e.urgency DESC, e.created_at DESC LIMIT 20`)),
+      WHERE e.status='open' ORDER BY e.urgency DESC, e.created_at DESC LIMIT 20`))),
     requests: requestRows(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, p.name AS project_name, u.name AS created_by_name, g.name AS tagged_name${REQ_EXTRA_COLS}
       FROM requests r JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id
       LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id${REQ_EXTRA_JOINS}
@@ -893,10 +914,10 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
       FROM requests r JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id
       LEFT JOIN projects p ON p.id=r.project_id JOIN users u ON u.id=r.created_by LEFT JOIN users g ON g.id=r.tagged_user_id${REQ_EXTRA_JOINS}
       WHERE r.from_department_id=? OR r.to_department_id=? ORDER BY (r.status IN ('open','accepted')) DESC, r.urgency DESC, r.created_at DESC LIMIT 100`, id, id)),
-    escalations: withProjectVisible(ctx.user, q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
+    escalations: problemRows(ctx.user, withProjectVisible(ctx.user, q.all(`SELECT e.*, d.name AS department_name, p.name AS project_name, u.name AS created_by_name, t.name AS escalated_to_name
       FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
       JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
-      WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id)),
+      WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id))),
     papers: withProjectVisible(ctx.user, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
       LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT 200`, id)),
     documents: (!isOversight(ctx.user) && !deptMods(id).includes('documents')) ? [] : documentRows(ctx.user, id), // A5: the Documents tool applies here too
@@ -941,8 +962,8 @@ route('GET', '/api/projects/:id', (ctx) => {
       WHERE s.project_id=? ORDER BY s.submitted_at DESC, s.id DESC`, p.id),
     levels: q.all(`SELECT l.*, u.name AS updated_by_name FROM levels l LEFT JOIN users u ON u.id=l.updated_by WHERE l.project_id=? ORDER BY l.sort, l.id`, p.id),
     papers: q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id),
-    escalations: q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by
-      LEFT JOIN departments t ON t.id=e.escalated_to_department_id WHERE e.project_id=? ORDER BY (e.status='open') DESC, e.created_at DESC`, p.id),
+    escalations: problemRows(ctx.user, q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by
+      LEFT JOIN departments t ON t.id=e.escalated_to_department_id WHERE e.project_id=? ORDER BY (e.status='open') DESC, e.created_at DESC`, p.id)),
     requests: requestRows(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, u.name AS created_by_name, g.name AS tagged_name${REQ_EXTRA_COLS} FROM requests r
       JOIN departments f ON f.id=r.from_department_id JOIN departments t ON t.id=r.to_department_id JOIN users u ON u.id=r.created_by
       LEFT JOIN users g ON g.id=r.tagged_user_id${REQ_EXTRA_JOINS} WHERE r.project_id=? ORDER BY r.created_at DESC`, p.id)),
@@ -1054,9 +1075,10 @@ route('POST', '/api/projects/:id/submissions', (ctx) => {
     p.id, tid || null, name, str(b.details), fid || null, sig, sigSource, ctx.user.id, now());
   if (fid) q.run(`UPDATE files SET project_id=?, department_id=? WHERE id=?`, p.id, p.department_id, fid);
   log(ctx.user, 'submission_added', { entity_type: 'submission', entity_id: r.lastInsertRowid, department_id: p.department_id, project_id: p.id, detail: `${name} — ${p.name}${sigSource ? ' (confirmed with stored signature)' : ''}` });
-  // C7: urgent for the lead(s) who verify it (R2: no lead, the department's other members; nobody else there: the coordinator and CEO)
-  notify([...oversightIds(), ...deptHeads(p.department_id)], 'submission', `${name} submitted on ${p.name}`, `by ${ctx.user.name} · awaiting verification`, `#/project/${p.id}/tasks`, ctx.user.id,
-    { major: actors(deptHeads(p.department_id), ctx.user.id), entity: ['submission', Number(r.lastInsertRowid)] });
+  // C7: urgent for the lead(s) who verify it. Ruling R4: verifying stays with leads, the coordinator and the CEO, so with no lead (or the only
+  // lead sent it) it is urgent for the coordinator and CEO, and the department's members are not told (they could not act on it).
+  notify([...oversightIds(), ...leadIds(p.department_id)], 'submission', `${name} submitted on ${p.name}`, `by ${ctx.user.name} · awaiting verification`, `#/project/${p.id}/tasks`, ctx.user.id,
+    { major: actors(leadIds(p.department_id), ctx.user.id), entity: ['submission', Number(r.lastInsertRowid)] });
   return { id: r.lastInsertRowid };
 });
 function submissionCtx(ctx) {
@@ -1072,7 +1094,7 @@ route('POST', '/api/submissions/:id/verify', (ctx) => {
   q.run(`UPDATE submissions SET status='verified', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), str(ctx.body.note, 500), s.id);
   log(ctx.user, 'submission_verified', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
   clearMajor('submission', s.id); // R1: verified, so nobody is still asked to verify it
-  notify([s.submitted_by, ...deptHeads(p.department_id), ...oversightIds()], 'verified', `${s.name} verified on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id, { entity: ['submission', s.id] }); // A4: the lead(s) asked to verify it hear it was done
+  notify([s.submitted_by, ...leadIds(p.department_id), ...oversightIds()], 'verified', `${s.name} verified on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id, { entity: ['submission', s.id] }); // A4: the people asked to verify it (R4) hear it was done
   return { ok: true };
 });
 route('POST', '/api/submissions/:id/return', (ctx) => {
@@ -1082,7 +1104,7 @@ route('POST', '/api/submissions/:id/return', (ctx) => {
   q.run(`UPDATE submissions SET status='returned', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), note, s.id);
   log(ctx.user, 'submission_returned', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}: ${note}` });
   clearMajor('submission', s.id); // R1: the leads' "waiting for verification" alerts go; BEFORE the submitter's new urgent alert for the same item
-  notify([s.submitted_by, ...deptHeads(p.department_id), ...oversightIds()], 'returned', `${s.name} returned on ${p.name}`, note, `#/project/${p.id}/tasks`, ctx.user.id, { major: [s.submitted_by], entity: ['submission', s.id] }); // C7: urgent for the person whose work came back
+  notify([s.submitted_by, ...leadIds(p.department_id), ...oversightIds()], 'returned', `${s.name} returned on ${p.name}`, note, `#/project/${p.id}/tasks`, ctx.user.id, { major: [s.submitted_by], entity: ['submission', s.id] }); // C7: urgent for the person whose work came back
   return { ok: true };
 });
 route('DELETE', '/api/submissions/:id', (ctx) => {
@@ -1091,8 +1113,8 @@ route('DELETE', '/api/submissions/:id', (ctx) => {
   q.run(`DELETE FROM submissions WHERE id=?`, s.id);
   clearMajor('submission', s.id); // C7 / R1: no urgent banner for an item that is gone
   log(ctx.user, 'submission_deleted', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
-  // C7 (Task A4): the person who sent it (when someone else removed it), the lead(s) who verify and the coordinator and CEO
-  notify([s.submitted_by, ...deptHeads(p.department_id), ...oversightIds()], 'submission', `Submission removed: ${s.name} on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id);
+  // C7 (Task A4): the person who sent it (when someone else removed it), the lead(s) who verify and the coordinator and CEO (R4)
+  notify([s.submitted_by, ...leadIds(p.department_id), ...oversightIds()], 'submission', `Submission removed: ${s.name} on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id);
   return { ok: true };
 });
 
@@ -1311,9 +1333,8 @@ const NEXT = { open: ['accepted', 'done', 'declined'], accepted: ['done', 'decli
 route('PATCH', '/api/requests/:id', (ctx) => {
   const r = q.get(`SELECT * FROM requests WHERE id=?`, int(ctx.params.id)) || notFound('Request not found.');
   const u = ctx.user; const status = ctx.body.status;
-  const canHandle = isOversight(u) || (u.role === 'lead' && u.department_id === r.to_department_id) || u.id === r.tagged_user_id;
   if (!['accepted', 'done', 'declined', 'open'].includes(status)) bad('Unknown status.');
-  if (!canHandle) forbid('Only the receiving department lead, the tagged person, the coordinator or the CEO can respond to a request.');
+  if (!canHandleRequest(u, r)) forbid('Only the receiving department lead (or, in a department with no lead, its members), the tagged person, the coordinator or the CEO can respond to a request.'); // R3
   if (!(NEXT[r.status] || []).includes(status) && !(status === 'open' && isOversight(u))) throw new HttpError(409, 'This request is already ' + r.status + '.');
   const response = str(ctx.body.response, 1000);
   if (status === 'declined' && !response) bad('Say why you are declining.');
@@ -1364,6 +1385,7 @@ route('POST', '/api/escalations', (ctx) => {
   const title = str(b.title, 200); if (!title) bad('Describe the problem in a title.');
   const to = int(b.escalated_to_department_id) || null; if (to && !dept(to)) bad('Unknown department.');
   if (to && to === did) bad('Escalate to a different department, or leave it blank.'); // A14
+  if (to && !problemDeptLink(to)) bad("That department can't receive problems."); // fix round M4: no Problems or Requests tool, so no page there would show it
   const urgency = clampUrgency(b.urgency, 3); // A19: a problem with no urgency is a 3
   const r = q.run(`INSERT INTO escalations (department_id,project_id,title,details,urgency,escalated_to_department_id,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`,
     did, pid, title, str(b.details), urgency, to, u.id, now());
@@ -1382,9 +1404,9 @@ route('POST', '/api/escalations', (ctx) => {
 route('PATCH', '/api/escalations/:id', (ctx) => {
   const e = q.get(`SELECT * FROM escalations WHERE id=?`, int(ctx.params.id)) || notFound('Problem not found.');
   const u = ctx.user;
-  const can = isOversight(u) || (u.role === 'lead' && (u.department_id === e.department_id || u.department_id === e.escalated_to_department_id)) || u.id === e.created_by;
-  if (!can) forbid('Only a lead of the departments involved, the reporter, the coordinator or the CEO can resolve this.');
+  if (!canResolveProblem(u, e)) forbid('Only a lead of the departments involved (or, in a department with no lead, its members), the reporter, the coordinator or the CEO can resolve this.'); // I1
   const status = ctx.body.status; if (!['open', 'resolved'].includes(status)) bad('Unknown status.');
+  if (status === e.status) return { ok: true }; // fix round M3: already in that status: nothing is written, logged or told
   const resolution = str(ctx.body.resolution, 1000);
   if (status === 'resolved' && !resolution) bad('Write how it was resolved.');
   q.run(`UPDATE escalations SET status=?, resolution=?, resolved_by=?, resolved_at=? WHERE id=?`, status, resolution, status === 'resolved' ? u.id : null, status === 'resolved' ? now() : null, e.id);
@@ -1439,12 +1461,12 @@ function linkDept(link, projDepts) {
   if (m[1] === 'dept') return Number(m[2]);
   return projDepts.get(Number(m[2])) ?? null;
 }
-const OPEN_TYPES = ['request', 'problem', 'submission'];
+const OPEN_TYPES = ['request', 'problem', 'submission', 'entry']; // 'entry': a journal entry waiting to be posted (ruling R4)
 route('POST', '/api/notifications/read', (ctx) => {
   // C7: { entity_type, entity_id } = the person opened that request, problem or submission: its major notifications are read
   if (ctx.body.entity_type !== undefined) {
     const t = ctx.body.entity_type, id = int(ctx.body.entity_id);
-    if (!OPEN_TYPES.includes(t) || !id || typeof ctx.body.entity_id === 'boolean') bad('Name the request, problem or submission that was opened.');
+    if (!OPEN_TYPES.includes(t) || !id || typeof ctx.body.entity_id === 'boolean') bad('Name the request, problem, submission or journal entry that was opened.');
     return { ok: true, marked: Number(q.run(`UPDATE notifications SET read=1, read_at=? WHERE user_id=? AND read=0 AND major=1 AND entity_type=? AND entity_id=?`, now(), ctx.user.id, t, id).changes) };
   }
   // C4: read_at is set once, when the row is first read; marking an already read row again never makes it younger
@@ -1476,14 +1498,6 @@ route('GET', '/api/users', (ctx) => {
   return { users: q.all(`SELECT id,name,role,department_id FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, did || ctx.user.department_id) };
 });
 const ROLE_NAME = { admin: 'Coordinator', ceo: 'CEO', lead: 'Lead', member: 'Member' };
-// C7 (Task A4): a person joined or left a department (created, moved, switched off or on): the leads of that department are told (R2: no
-// lead, its members). from / to: the department before and after (null = none, or the account is switched off). The person is not told here.
-function joinedLeft(personId, name, from, to, actorId) {
-  if (from === to) return;
-  const team = (d) => `#/dept/${d}${deptMods(d).includes('team') ? '/team' : ''}`;
-  if (from != null) notify(deptHeads(from).filter((x) => x !== personId), 'people', `${name} left ${deptName(from)}`, '', team(from), actorId);
-  if (to != null) notify(deptHeads(to).filter((x) => x !== personId), 'people', `${name} joined ${deptName(to)}`, '', team(to), actorId);
-}
 route('POST', '/api/users', async (ctx) => {
   requireAdmin(ctx.user); const b = ctx.body;
   const name = str(b.name, 120), email = str(b.email, 200).toLowerCase(), role = b.role, did = int(b.department_id) || null;
@@ -1497,7 +1511,6 @@ route('POST', '/api/users', async (ctx) => {
   if (q.get(`SELECT id FROM users WHERE lower(email)=?`, email)) bad('That email is already in use.');
   const r = q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at,phone) VALUES (?,?,?,?,?,1,?,?)`, name, email, hash, role, (role === 'admin' || role === 'ceo') ? null : did, now(), str(b.phone, 40));
   log(ctx.user, 'user_created', { entity_type: 'user', entity_id: r.lastInsertRowid, department_id: did, detail: `${name} (${role})` });
-  if (role === 'lead' || role === 'member') joinedLeft(Number(r.lastInsertRowid), name, null, did, ctx.user.id); // C7 (Task A4): the department's lead hears who joined
   let emailed = false, emailError = null;
   if (b.send_email) {
     const base = getSet('public_url', '').replace(/\/+$/, '');
@@ -1548,14 +1561,13 @@ route('PATCH', '/api/users/:id', async (ctx) => {
   if (newHash) { q.run(`UPDATE users SET password=?, must_change_password=1 WHERE id=?`, newHash, u.id); q.run(`DELETE FROM sessions WHERE user_id=?`, u.id); }
   if (b.active === 0 || b.active === false) q.run(`DELETE FROM sessions WHERE user_id=?`, u.id);
   log(ctx.user, 'user_updated', { entity_type: 'user', entity_id: u.id, department_id: did, detail: `${u.name} → ${role}${b.active === 0 || b.active === false ? ', deactivated' : ''}` });
-  // C7 (Task A4): a Setup change that affects the person (department, role, switched off or on) is told to them, and the leads of the
-  // departments they left and joined hear it. A name, email, phone, password or email-alert change is not announced.
+  // C7 (Task A4): a Setup change that affects the person (department, role, switched off or on) is told to them, and to nobody else (fix
+  // round M2). A name, email, phone, password or email-alert change is not announced.
   const after = q.get(`SELECT name, active, role, department_id FROM users WHERE id=?`, u.id), what = [];
   if (after.department_id !== u.department_id && after.department_id != null) what.push(`You moved to ${deptName(after.department_id)}`);
   if (after.role !== u.role) what.push(`Your role is now ${ROLE_NAME[after.role]}`);
   if (after.active !== u.active) what.push(after.active ? 'Your account was switched on again' : 'Your account was switched off');
   if (what.length) notify([u.id], 'account', 'Your account was updated', what.join(' · '), '#/', ctx.user.id);
-  joinedLeft(u.id, after.name, u.active ? u.department_id : null, after.active ? after.department_id : null, ctx.user.id);
   const saved = q.get(`SELECT active, role, email FROM users WHERE id=?`, u.id); // C5: the save worked, but say so if this person now cannot sign in
   return { ok: true, cannot_sign_in: saved.active === 1 && saved.role !== 'admin' && !emailAllowed(saved.email) };
 });
@@ -2019,9 +2031,26 @@ const NOT_ACC = bi('المحاسبة غير مفعّلة لقسمك', 'Accountin
 const requireAcc = (u) => { if (!canAcc(u)) forbid(NOT_ACC); };
 const money = (v) => Math.round((Number(v) || 0) * 100) / 100;
 const MAX_AMOUNT = 1e12; // money() overflows to Infinity above about 1.8e306 and the reports would then show 0.00
-const accLeadIds = () => accDeptIds().flatMap(deptHeads); // R2 (Task A4): an accounting department without a lead: its members
-// The accounting journal an entry's notifications open: the writer's own accounting department, else the first one ('' when there is none).
+// Ruling R4 (fix round 1): posting (verifying) an entry stays with the accounting leads, the coordinator and the CEO, so "awaiting
+// verification" goes to accPosterIds (with nobody there, the coordinator and CEO, urgently). The books changing (a void, a budget) is told to
+// accHeadIds: every accounting department's leads, or with no lead its members (R2).
+const accPosterIds = () => accDeptIds().flatMap(leadIds);
+const accHeadIds = () => accDeptIds().flatMap(deptHeads);
+// The accounting journal a person's journal notification opens: their own accounting department, else the first one ('' when there is none).
 const accLink = (userId) => { const ids = accDeptIds(), u = q.get(`SELECT department_id FROM users WHERE id=?`, userId); const id = u && ids.includes(u.department_id) ? u.department_id : ids[0]; return id ? `#/dept/${id}/accounting` : ''; };
+// I2 (fix round 1): each recipient of a journal notification gets their own journal's link, so the people of a second accounting
+// department are not dropped by the link guard. opts as for notify().
+function notifyJournal(ids, title, body, actorId, opts = {}) {
+  const groups = new Map();
+  for (const id of new Set(ids.filter((x) => x != null && x !== actorId))) { const l = accLink(id); if (!groups.has(l)) groups.set(l, []); groups.get(l).push(id); }
+  for (const [link, l] of groups) notify(l, 'entry', title, body, link, actorId, opts);
+}
+// "Journal entry #N awaiting verification" (a new draft, or one corrected after a return): urgent for the people who can post it, entity
+// 'entry' so opening the journal or posting, returning, voiding or deleting it clears it (R1). Everyone else told gets a normal one.
+function entryWaiting(e, title, body, actorId) {
+  const posters = accPosterIds(), alerted = actors(posters, actorId);
+  notifyJournal([...oversightIds(), ...posters], title, body, actorId, { major: alerted, entity: ['entry', Number(e.id)] });
+}
 
 route('GET', '/api/acc/accounts', (ctx) => { requireAcc(ctx.user); return { accounts: q.all(`SELECT * FROM acc_accounts ORDER BY number`), cost_centers: q.all(`SELECT c.*, p.department_id FROM acc_cost_centers c LEFT JOIN projects p ON p.id=c.project_id WHERE c.active=1 ORDER BY c.kind, c.name`) }; });
 route('POST', '/api/acc/accounts', (ctx) => {
@@ -2101,7 +2130,7 @@ route('POST', '/api/acc/entries', (ctx) => {
     return { r, no };
   });
   log(ctx.user, 'entry_drafted', { entity_type: 'entry', entity_id: r.lastInsertRowid, detail: `#${no} ${str(b.memo, 300)} (${total})` });
-  notify([...oversightIds(), ...accLeadIds()], 'entry', `Journal entry #${no} awaiting verification`, `${str(b.memo, 120)} · ${total}`, accLink(ctx.user.id), ctx.user.id);
+  entryWaiting({ id: r.lastInsertRowid }, `Journal entry #${no} awaiting verification`, `${str(b.memo, 120)} · ${total}`, ctx.user.id); // R4
   return { id: r.lastInsertRowid, entry_no: no };
 });
 route('PATCH', '/api/acc/entries/:id', (ctx) => {
@@ -2117,8 +2146,8 @@ route('PATCH', '/api/acc/entries/:id', (ctx) => {
   });
   // C7 (Task A4): a draft corrected by its writer after a return is ready to be checked again; a draft changed by someone else is told to its
   // writer. The writer's other edits of their own draft tell nobody.
-  if (e.created_by !== ctx.user.id) notify([e.created_by], 'entry', `Journal entry #${e.entry_no} was changed by ${ctx.user.name}`, str(b.memo ?? e.memo, 120), accLink(e.created_by), ctx.user.id);
-  else if (e.return_note) notify([...oversightIds(), ...accLeadIds()], 'entry', `Journal entry #${e.entry_no} corrected, awaiting verification`, str(b.memo ?? e.memo, 120), accLink(e.created_by), ctx.user.id);
+  if (e.created_by !== ctx.user.id) notifyJournal([e.created_by], `Journal entry #${e.entry_no} was changed by ${ctx.user.name}`, str(b.memo ?? e.memo, 120), ctx.user.id, { entity: ['entry', e.id] });
+  else if (e.return_note) entryWaiting(e, `Journal entry #${e.entry_no} corrected, awaiting verification`, str(b.memo ?? e.memo, 120), ctx.user.id); // R4: waiting again
   return { ok: true };
 });
 route('POST', '/api/acc/entries/:id/post', (ctx) => {
@@ -2130,14 +2159,16 @@ route('POST', '/api/acc/entries/:id/post', (ctx) => {
   validateLines(q.all(`SELECT * FROM acc_lines WHERE entry_id=?`, e.id));
   q.run(`UPDATE acc_entries SET status='posted', posted_by=?, posted_at=? WHERE id=?`, ctx.user.id, now(), e.id);
   log(ctx.user, 'entry_posted', { entity_type: 'entry', entity_id: e.id, detail: `#${e.entry_no} ${e.memo}` });
-  notify([e.created_by, ...oversightIds()], 'entry', `Journal entry #${e.entry_no} posted`, `verified by ${ctx.user.name}`, accLink(e.created_by), ctx.user.id);
+  clearMajor('entry', e.id); // R1 / R4: posted, so nobody is still asked to post it
+  notifyJournal([e.created_by, ...oversightIds()], `Journal entry #${e.entry_no} posted`, `verified by ${ctx.user.name}`, ctx.user.id, { entity: ['entry', e.id] });
   return { ok: true };
 });
 route('POST', '/api/acc/entries/:id/return', (ctx) => {
   if (!canPost(ctx.user)) forbid(NO_ACCESS); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
   if (e.status !== 'draft') bad(bi('يمكن إرجاع القيود المسودة فقط', 'Only draft entries can be returned.')); const note = str(ctx.body.note, 300); if (!note) bad(bi('اكتب ما الذي يحتاج إلى تعديل', 'Say what needs to change.'));
   q.run(`UPDATE acc_entries SET return_note=? WHERE id=?`, note, e.id);
-  notify([e.created_by], 'entry', `Journal entry #${e.entry_no} needs changes`, note, accLink(e.created_by), ctx.user.id);
+  clearMajor('entry', e.id); // R1 / R4: back with its writer; it waits again once corrected
+  notifyJournal([e.created_by], `Journal entry #${e.entry_no} needs changes`, note, ctx.user.id, { entity: ['entry', e.id] });
   return { ok: true };
 });
 route('POST', '/api/acc/entries/:id/void', (ctx) => {
@@ -2147,7 +2178,8 @@ route('POST', '/api/acc/entries/:id/void', (ctx) => {
   q.run(`UPDATE acc_entries SET status='void', return_note=? WHERE id=?`, note, e.id);
   log(ctx.user, 'entry_voided', { entity_type: 'entry', entity_id: e.id, detail: `#${e.entry_no} ${e.memo}: ${note}` });
   // C7 (Task A4): the books changed: the writer, the person who posted it, Accounting's lead(s) and the coordinator and CEO
-  notify([e.created_by, e.posted_by, ...accLeadIds(), ...oversightIds()], 'entry', `Journal entry #${e.entry_no} voided`, `${note} · by ${ctx.user.name}`, accLink(e.created_by), ctx.user.id);
+  clearMajor('entry', e.id);
+  notifyJournal([e.created_by, e.posted_by, ...accHeadIds(), ...oversightIds()], `Journal entry #${e.entry_no} voided`, `${note} · by ${ctx.user.name}`, ctx.user.id, { entity: ['entry', e.id] });
   return { ok: true };
 });
 route('DELETE', '/api/acc/entries/:id', (ctx) => {
@@ -2155,7 +2187,8 @@ route('DELETE', '/api/acc/entries/:id', (ctx) => {
   if (e.status !== 'draft') bad(bi('يمكن حذف المسودات فقط، أما القيود المرحّلة فتُلغى', 'Only drafts can be deleted; posted entries are voided instead.'));
   if (e.created_by !== ctx.user.id && !canPost(ctx.user)) forbid(NO_ACCESS);
   q.run(`DELETE FROM acc_entries WHERE id=?`, e.id);
-  notify([e.created_by], 'entry', `Journal entry #${e.entry_no} was deleted`, `${e.memo ? e.memo.slice(0, 120) + ' · ' : ''}by ${ctx.user.name}`, accLink(e.created_by), ctx.user.id); // C7 (Task A4): someone else's draft only
+  clearMajor('entry', e.id); // R1: no urgent banner for an entry that is gone
+  notifyJournal([e.created_by], `Journal entry #${e.entry_no} was deleted`, `${e.memo ? e.memo.slice(0, 120) + ' · ' : ''}by ${ctx.user.name}`, ctx.user.id); // C7 (Task A4): someone else's draft only
   return { ok: true };
 });
 
@@ -2809,7 +2842,7 @@ route('PATCH', '/api/fin/projects/:id/budget', (ctx) => {
   const cc = ensureProjectCostCenter(p.id); const prev = money((q.get(`SELECT budget FROM acc_cost_centers WHERE id=?`, cc) || {}).budget); q.run(`UPDATE acc_cost_centers SET budget=? WHERE id=?`, mb, cc);
   log(ctx.user, 'budget_set', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: budget ${mb}` });
   // C7 (Task A4): budgets are Accounting's and the coordinator's and CEO's business (the project's department does not see Finance)
-  if (prev !== mb) notify([...accLeadIds(), ...oversightIds()], 'budget', mb ? `Budget set for ${p.name}: ${mb.toLocaleString('en-US')}` : `Budget cleared for ${p.name}`, `by ${ctx.user.name}`, '#/finance', ctx.user.id);
+  if (prev !== mb) notify([...accHeadIds(), ...oversightIds()], 'budget', mb ? `Budget set for ${p.name}: ${mb.toLocaleString('en-US')}` : `Budget cleared for ${p.name}`, `by ${ctx.user.name}`, '#/finance', ctx.user.id);
   return { ok: true }; });
 
 // demo data so try-demo shows a living board (only when started with --demo on an empty ledger)

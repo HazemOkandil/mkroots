@@ -73,9 +73,16 @@ const telHref = (p) => { const n = String(p || '').replace(/[^\d+]/g, ''); retur
 const teamRow = (m) => `<div class="item team-row"><span class="who grow" dir="auto">${esc(m.name)}</span><span class="muted small role">${ROLE[m.role]}</span>
   <span class="contact">${m.email ? `<a href="mailto:${esc(m.email)}" dir="ltr">${esc(m.email)}</a>` : ''}${m.phone ? (telHref(m.phone) ? `<a href="tel:${esc(telHref(m.phone))}" dir="ltr">${esc(m.phone)}</a>` : `<span dir="ltr">${esc(m.phone)}</span>`) : ''}</span></div>`;
 // A department without the Problems tool still gets problems escalated to it (A2 M3, Task A4): its Requests page lists them, so the urgent
-// notification that links there always shows its item (and opening the page marks it read, like the Problems tab does).
-const problemsHere = (dep, mods, list) => (mods.includes('problems') || !list.length ? '' : `<div class="section-title spaced"><h2>Problems sent to ${esc(dep.name)}</h2><span class="muted">${list.filter((e) => e.status === 'open').length} open</span></div>
-  <div class="panel list" data-opens>${list.map((e) => escRow(e, true)).join('')}</div>`);
+// notification that links there always shows its item (and opening the page marks it read, like the Problems tab does). Fix round M6: the
+// problems sent TO it by other departments, and apart from them its own (reported for it by the coordinator or CEO, or from before the tool
+// was switched off). Returns '' for a department with the Problems tool, or with no problems at all.
+const problemsHere = (dep, mods, list) => {
+  if (mods.includes('problems') || !list.length) return '';
+  const group = (key, title, rows) => (rows.length ? `<div class="section-title spaced"><h2>${title}</h2><span class="muted">${rows.filter((e) => e.status === 'open').length} open</span></div>
+  <div class="panel list" data-opens data-problems="${key}">${rows.map((e) => escRow(e, true)).join('')}</div>` : '');
+  const sentTo = list.filter((e) => e.escalated_to_department_id === dep.id);
+  return group('sent', `Problems sent to ${esc(dep.name)}`, sentTo) + group('own', `Problems in ${esc(dep.name)}`, list.filter((e) => e.escalated_to_department_id !== dep.id));
+};
 async function viewDept(id, tab) {
   const d = await api.get(`/api/departments/${id}/workspace`); S.ws = d;
   const dep = d.department, leads = d.members.filter((m) => m.role === 'lead');
@@ -84,7 +91,8 @@ async function viewDept(id, tab) {
   const openIn = incoming.filter((r) => r.status === 'open' || r.status === 'accepted').length;
   const openProb = d.escalations.filter((e) => e.status === 'open').length;
   const mods = dep.modules || [];
-  const counts = { projects: d.projects.length, requests: openIn, problems: openProb, papers: d.papers.length, log: d.logs.length, documents: d.documents.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
+  // M6: without the Problems tool, the open problems shown on the Requests tab count there
+  const counts = { projects: d.projects.length, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: d.papers.length, log: d.logs.length, documents: d.documents.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
   const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
   if (!tabs.some((t) => t[0] === tab)) tab = tabs.some((t) => t[0] === firstTool(dep.id)) ? firstTool(dep.id) : (tabs.length ? tabs[0][0] : 'team');
   let body = '';

@@ -303,7 +303,10 @@ test('M7: Setup → Email says that urgent alerts are always emailed', { timeout
 // ---------------------------------------------------------------- Task A4 (A2 M3)
 test('A2 M3: a problem escalated to a department without the Problems tool opens on its Requests page, which lists it, and Open clears the banner', { timeout: 90000 }, async () => {
   const rec = await deptId('reception');
-  const title = 'Urgent lost site keys';
+  const title = 'Urgent lost site keys', own = 'Front door lock broken';
+  // M6 (fix round 1): one of Reception's own problems, reported for it by the CEO, is listed apart from the ones sent to it
+  const o = await (await as(demo, 'ceo')).req('POST', '/api/escalations', { title: own, department_id: rec, urgency: 2 });
+  assert.equal(o.status, 200, o.text);
   const r = await slead.req('POST', '/api/escalations', { title, escalated_to_department_id: rec, urgency: 4 });
   assert.equal(r.status, 200, r.text);
   const page = await open('rec');
@@ -315,7 +318,12 @@ test('A2 M3: a problem escalated to a department without the Problems tool opens
     assert.ok(!/Could not load|does not exist/.test(shown.app), 'no dead end');
     assert.ok(shown.app.includes('Problems sent to Admin & Reception') && shown.app.includes(title), shown.app.slice(0, 400));
     assert.equal(shown.active, `#/dept/${rec}/requests`);
-    await page.waitFor(`!document.querySelector('#major-alert')`, 8000);
+    const groups = await page.eval(`(() => ({ sent: document.querySelector('#app [data-problems=sent]')?.textContent || '', own: document.querySelector('#app [data-problems=own]')?.textContent || '',
+      heads: [...document.querySelectorAll('#app .section-title h2')].map((h) => h.textContent), count: document.querySelector('#app .tab.active .count')?.textContent }))()`);
+    assert.ok(groups.sent.includes(title) && !groups.sent.includes(own), 'only the problem sent to Reception is under "Problems sent to"');
+    assert.ok(groups.own.includes(own) && groups.heads.includes('Problems in Admin & Reception'), JSON.stringify(groups.heads));
+    assert.equal(groups.count, '2', 'the Requests tab counts the open problems it shows');
+    await page.waitFor(`!document.querySelector('#major-alert')`, 8000); // both alerts: Open cleared one, the page showing the other cleared it
     assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e)), []);
   } finally { await page.close(); }
 });

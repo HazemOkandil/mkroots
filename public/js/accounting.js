@@ -62,7 +62,7 @@ export const canAccPost = () => isOversight() || (S.me.role === 'lead' && modsOf
 function entryRow(e) {
   const st = { draft: [AR.awaiting, 'submitted'], posted: [AR.posted, 'verified'], void: [AR.voidStatus, 'declined'] }[e.status];
   const mine = e.created_by === S.me.id;
-  return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span>${e.memo ? `<span class="ttl latin-ok" dir="auto">${esc(e.memo)}</span>` : `<span class="ttl">${AR.newEntry}</span>`}<span class="status ${st[1]}">${st[0]}</span></div>
+  return `<div class="item" data-entity="entry:${Number(e.id)}"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="muted small">#${e.entry_no}</span>${e.memo ? `<span class="ttl latin-ok" dir="auto">${esc(e.memo)}</span>` : `<span class="ttl">${AR.newEntry}</span>`}<span class="status ${st[1]}">${st[0]}</span></div>
     <div class="muted small">${accDate(e.date)} · <span class="num">${fmtMoney(e.total)}</span> · ${typed(esc(e.created_by_name), 'bdi')}${e.posted_by_name ? ` · ${AR.verifiedBy} ${typed(esc(e.posted_by_name), 'bdi')}` : ''}${e.return_note ? ` · <span class="red latin-ok" dir="auto">${esc(e.return_note)}</span>` : ''}</div>
     <div class="tbl-wrap"><table class="tbl lines"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.number)} · ${typed(esc(accName(l)))}${l.cost_center_name ? `<span class="muted"> — ${ccHtml(l.cost_center_name)}</span>` : ''}${l.memo ? `<div class="tiny muted latin-ok" dir="auto">${esc(l.memo)}</div>` : ''}</td><td class="right num">${l.debit ? fmtMoney(l.debit) : ''}</td><td class="right num">${l.credit ? fmtMoney(l.credit) : ''}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="row">${e.status === 'draft' && canAccPost() && !mine && e.edited_by !== S.me.id ? `<button class="btn sm" data-act="entry-post" data-id="${e.id}">${AR.verifyPost}</button>` : ''}${e.status === 'draft' && canAccPost() && !mine ? `<button class="btn sm" data-act="entry-return" data-id="${e.id}">${AR.returnW}</button>` : ''}
@@ -75,7 +75,7 @@ export async function accountingView(dep, sub) {
   if (sub === 'journal') {
     if (!S.acc) try { S.acc = await api.get('/api/acc/accounts'); } catch { /* names fall back to Arabic, the sector to its full two-language name */ }
     const d = await api.get('/api/acc/entries'); const drafts = d.entries.filter((e) => e.status === 'draft'), rest = d.entries.filter((e) => e.status !== 'draft');
-    return rtl(nav + `${drafts.length ? `<div class="section-title"><h2>${AR.awaitingSection}</h2><span class="muted">${drafts.length}</span></div><div class="panel list mb-24">${drafts.map(entryRow).join('')}</div>` : ''}
+    return rtl(nav + `${drafts.length ? `<div class="section-title"><h2>${AR.awaitingSection}</h2><span class="muted">${drafts.length}</span></div><div class="panel list mb-24" data-opens>${drafts.map(entryRow).join('')}</div>` : ''}
       <div class="section-title"><h2>${AR.postedSection}</h2><span class="muted">${rest.length}</span></div><div class="panel list">${rest.length ? rest.map(entryRow).join('') : empty(AR.noEntries, AR.noEntriesSub)}</div>`);
   }
   const A = await api.get('/api/acc/accounts'); S.acc = A;

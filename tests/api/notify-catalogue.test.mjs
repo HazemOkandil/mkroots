@@ -2,8 +2,11 @@
 // C11 (a department sees its own work and what is asked of it; the coordinator and CEO see everything). Nobody is told about their own
 // action, nobody gets a link they cannot open, and a batch of uploads is one notification (updated with the count), not one per file.
 // Controller ruling R2: in a department without a lead, its active members receive what a lead would; the coordinator and CEO stand in
-// only when the department has nobody else. A2 M3: a problem escalated to a department without the Problems tool links to that
-// department's Requests page (which lists it), never to a missing tab.
+// only when the department has nobody else. R3 / I1: those members may also answer its requests and resolve its problems. R4: checking
+// work stays with leads, the coordinator and the CEO: with no lead, "awaiting verification" (submissions, journal entries) is urgent for
+// the coordinator and CEO, and members are not told. A2 M3: a problem escalated to a department without the Problems tool links to that
+// department's Requests page (which lists it); M4: a department with neither tool cannot be escalated to. M2: a Setup change tells only
+// the person it affects.
 // Run: node --test tests/api/notify-catalogue.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -50,23 +53,78 @@ test('R2: a problem escalated to a department without a lead is urgent for its m
   assert.notEqual((await one('admin', /A4 R2 problem for sales/)).major, 1, 'both departments have someone: the coordinator is told, not alerted');
 });
 
-test('R2: a submission in a department without a lead is urgent for its other members; signing on tells them too; nobody else in the department: the coordinator and CEO', async () => {
+test('R4: a submission in a department without a lead waits for the coordinator and CEO (urgent for them); its members, who cannot verify, are not told; signing on still tells them (R2)', async () => {
   const p = ok(await createProject(c.ceo, { name: 'A4 R2 sales project', department_id: SALES })).id;
-  // Hana is alone in Sales: nobody else there, so the coordinator and CEO stand in
-  await quiet();
-  const s1 = ok(await c.sales.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 R2 alone', signature: SIG }));
-  for (const w of ['admin', 'ceo']) { const n = await one(w, /A4 R2 alone submitted/); assert.equal(n.major, 1, w); assert.equal(n.entity_id, s1.id); }
-  // a second Sales member: now she is the one alerted, and the coordinator and CEO get a normal one
   const other = await newUser(demo, c.admin, { role: 'member', department_id: SALES, name: 'A4 Sales Two' });
   c.sales2 = other.client; id.sales2 = other.id; ALL.push('sales2');
   await quiet();
   ok(await c.sales.req('POST', `/api/projects/${p}/sign`, { signature: SIG }));
   assert.equal((await one('sales2', /Hana \(Sales\) signed onto A4 R2 sales project/)).link, `#/project/${p}`);
-  const s2 = ok(await c.sales.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 R2 with a colleague', signature: SIG }));
-  const n = await one('sales2', /A4 R2 with a colleague submitted/);
-  assert.equal(n.major, 1); assert.equal(n.entity_id, s2.id);
-  for (const w of ['admin', 'ceo']) assert.notEqual((await one(w, /A4 R2 with a colleague submitted/)).major, 1, w);
-  await none('sales', /A4 R2 with a colleague/);
+  const s = ok(await c.sales.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 R4 sales work', signature: SIG }));
+  for (const w of ['admin', 'ceo']) { const n = await one(w, /^A4 R4 sales work submitted/); assert.equal(n.major, 1, w); assert.equal(n.entity_type, 'submission'); assert.equal(n.entity_id, s.id); assert.equal(n.link, `#/project/${p}/tasks`); }
+  await none('sales2', /A4 R4 sales work/); await none('sales', /A4 R4 sales work/);
+  assert.equal((await c.sales2.req('POST', `/api/submissions/${s.id}/verify`, {})).status, 403, 'members still cannot verify');
+  ok(await c.admin.req('POST', `/api/submissions/${s.id}/verify`, {}));
+  assert.equal((await c.ceo.req('GET', '/api/notifications')).json.major.filter((n) => n.entity_type === 'submission' && n.entity_id === s.id).length, 0, 'verified: the CEO\'s alert is cleared (R1)');
+  assert.equal((await one('sales', /^A4 R4 sales work verified/)).link, `#/project/${p}/tasks`);
+  await none('sales2', /A4 R4 sales work verified/); // the verified copy goes to the person who sent it and the verifiers, not the whole department
+  // a department with a lead: the lead verifies (urgent), the coordinator and CEO get a normal row
+  const dp = ok(await createProject(c.admin, { name: 'A4 R4 design project', department_id: DESIGN })).id;
+  await quiet();
+  ok(await c.dmem.req('POST', `/api/projects/${dp}/submissions`, { name: 'A4 R4 design work', signature: SIG }));
+  assert.equal((await one('dlead', /^A4 R4 design work submitted/)).major, 1);
+  assert.notEqual((await one('ceo', /^A4 R4 design work submitted/)).major, 1);
+});
+
+test('R3: a member of a department without a lead can accept, decline and finish requests to it; the buttons are offered (can_handle); a member of a department with a lead cannot', async () => {
+  const mk = async (title) => ok(await c.dlead.req('POST', '/api/requests', { to_department_id: SALES, title })).id;
+  const [a, b, d] = [await mk('A4 R3 accept me'), await mk('A4 R3 decline me'), await mk('A4 R3 finish me')];
+  const ws = (await c.sales.req('GET', `/api/departments/${SALES}/workspace`)).json.requests;
+  for (const rid of [a, b, d]) assert.equal(ws.find((r) => r.id === rid).can_handle, true, 'the Sales member is offered the buttons');
+  assert.equal((await one('sales2', /A4 R3 accept me/)).major, 1);
+  await quiet();
+  ok(await c.sales.req('PATCH', `/api/requests/${a}`, { status: 'accepted' }));
+  assert.equal((await c.sales2.req('GET', '/api/notifications')).json.major.filter((n) => n.entity_type === 'request' && n.entity_id === a).length, 0, 'accepted: her colleague\'s alert is cleared (R1)');
+  assert.equal((await one('dlead', /^Request accepted: A4 R3 accept me$/)).link, `#/dept/${DESIGN}/requests`);
+  assert.equal((await one('sales2', /^Request accepted: A4 R3 accept me$/)).link, `#/dept/${SALES}/requests`);
+  ok(await c.sales2.req('PATCH', `/api/requests/${a}`, { status: 'done', response: 'sent over' }));
+  ok(await c.sales.req('PATCH', `/api/requests/${b}`, { status: 'declined', response: 'not ours' }));
+  ok(await c.sales2.req('PATCH', `/api/requests/${d}`, { status: 'done' }));
+  await one('dlead', /^Request declined: A4 R3 decline me$/); await one('dlead', /^Request done: A4 R3 finish me$/);
+  // Design has a lead: its members still cannot answer what is not tagged to them
+  const x = ok(await c.slead.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'A4 R3 design untagged' })).id;
+  assert.equal((await c.dmem.req('GET', `/api/departments/${DESIGN}/workspace`)).json.requests.find((r) => r.id === x).can_handle, false);
+  const no = await c.dmem.req('PATCH', `/api/requests/${x}`, { status: 'accepted' });
+  assert.equal(no.status, 403); assert.match(no.json.error, /with no lead, its members/);
+  assert.equal((await c.dlead.req('GET', `/api/departments/${DESIGN}/workspace`)).json.requests.find((r) => r.id === x).can_handle, true);
+});
+
+test('I1: a member of a department without a lead can resolve and reopen problems escalated to it (can_resolve); a member of a department with a lead cannot', async () => {
+  const p = ok(await createProject(c.admin, { name: 'A4 I1 design project', department_id: DESIGN })).id;
+  const e = ok(await c.dlead.req('POST', '/api/escalations', { project_id: p, title: 'A4 I1 for sales', escalated_to_department_id: SALES })).id;
+  assert.equal((await c.sales.req('GET', `/api/departments/${SALES}/workspace`)).json.escalations.find((x) => x.id === e).can_resolve, true);
+  await quiet();
+  ok(await c.sales2.req('PATCH', `/api/escalations/${e}`, { status: 'resolved', resolution: 'sorted' }));
+  assert.equal((await c.sales.req('GET', '/api/notifications')).json.major.filter((n) => n.entity_type === 'problem' && n.entity_id === e).length, 0, 'resolved: the alerts are cleared (R1)');
+  await one('dlead', /^Problem resolved: A4 I1 for sales$/);
+  ok(await c.sales.req('PATCH', `/api/escalations/${e}`, { status: 'open' }));
+  await one('dlead', /^Problem reopened: A4 I1 for sales$/);
+  // Design has a lead: a designer who did not report it cannot resolve it
+  const own = ok(await c.dlead.req('POST', '/api/escalations', { project_id: p, title: 'A4 I1 design own' })).id;
+  assert.equal((await c.dmem.req('GET', `/api/projects/${p}`)).json.escalations.find((x) => x.id === own).can_resolve, false);
+  assert.equal((await c.dmem.req('PATCH', `/api/escalations/${own}`, { status: 'resolved', resolution: 'x' })).status, 403);
+  assert.equal((await c.admin.req('GET', `/api/projects/${p}`)).json.escalations.find((x) => x.id === own).can_resolve, true);
+});
+
+test('M3: saving a problem in the status it already has changes nothing and tells nobody', async () => {
+  const e = ok(await c.dmem.req('POST', '/api/escalations', { title: 'A4 M3 same status', escalated_to_department_id: SITE })).id;
+  await quiet();
+  ok(await c.dlead.req('PATCH', `/api/escalations/${e}`, { status: 'open' }));
+  for (const w of ['dmem', 'slead', 'admin']) await none(w, /A4 M3 same status/);
+  ok(await c.dlead.req('PATCH', `/api/escalations/${e}`, { status: 'resolved', resolution: 'done' }));
+  await quiet();
+  ok(await c.slead.req('PATCH', `/api/escalations/${e}`, { status: 'resolved', resolution: 'again' }));
+  for (const w of ['dmem', 'dlead', 'admin']) await none(w, /A4 M3 same status/);
 });
 
 // ---------------------------------------------------------------- projects
@@ -258,15 +316,14 @@ test('A2 M3: a problem escalated to a department without the Problems tool links
   assert.equal((await one('rec', /^Problem resolved: A4 M3 lost keys$/)).link, `#/dept/${RECEPTION}/requests`);
 });
 
-test('a problem escalated to a department with neither Problems nor Requests is not sent there (no page would show it)', async () => {
+test('M4: a problem cannot be escalated to a department with neither Problems nor Requests (no page would show it there)', async () => {
   const dep = ok(await c.admin.req('POST', '/api/departments', { name: 'A4 Quiet Dept' })).id;
   ok(await c.admin.req('PATCH', `/api/departments/${dep}`, { modules: ['team'] }));
-  const q = await newUser(demo, c.admin, { role: 'member', department_id: dep, name: 'A4 Quiet Member' });
   await quiet('dlead', 'admin');
-  ok(await c.dmem.req('POST', '/api/escalations', { title: 'A4 nowhere to show', escalated_to_department_id: dep }));
-  const rows = (await q.client.req('GET', '/api/notifications')).json.notifications.filter((n) => /A4 nowhere to show/.test(n.title));
-  assert.deepEqual(rows, []);
-  assert.equal((await one('dlead', /A4 nowhere to show/)).major, 1, 'the reporting department\'s lead still has it');
+  const r = await c.dmem.req('POST', '/api/escalations', { title: 'A4 nowhere to show', escalated_to_department_id: dep });
+  assert.equal(r.status, 400); assert.equal(r.json.error, "That department can't receive problems.");
+  await none('dlead', /A4 nowhere to show/); await none('admin', /A4 nowhere to show/);
+  ok(await c.admin.req('DELETE', `/api/departments/${dep}`)); // not used again
 });
 
 test('a problem resolved or reopened: the leads of the department it was escalated to are told too, on their own Problems tab', async () => {
@@ -282,22 +339,19 @@ test('a problem resolved or reopened: the leads of the department it was escalat
 });
 
 // ---------------------------------------------------------------- people (Setup changes that affect a person)
-test('a new person in a department: its lead is told', async () => {
+test('M2: a new person in a department is a Setup change: nobody else is told', async () => {
   await quiet();
   const u = await newUser(demo, c.admin, { role: 'member', department_id: DESIGN, name: 'A4 New Designer' });
-  assert.equal((await one('dlead', /^A4 New Designer joined Design$/)).link, `#/dept/${DESIGN}/team`);
-  await none('slead', /A4 New Designer/); await none('admin', /A4 New Designer/);
+  for (const w of ['dlead', 'dmem', 'slead', 'admin']) await none(w, /A4 New Designer/);
   c.newDesigner = u.client; id.newDesigner = u.id; ALL.push('newDesigner');
 });
 
-test('moving, promoting and switching off a person: that person is told, and the leads of the departments they left and joined', async () => {
+test('moving, promoting and switching off a person: only that person is told (M2)', async () => {
   await quiet();
   ok(await c.admin.req('PATCH', `/api/users/${id.newDesigner}`, { department_id: SITE }));
   const me = (await c.newDesigner.req('GET', '/api/notifications?unread=1')).json.notifications.filter((n) => /Your account was updated/.test(n.title));
   assert.equal(me.length, 1); assert.equal(me[0].body, 'You moved to Site Engineers'); assert.equal(me[0].link, '#/');
-  await one('dlead', /^A4 New Designer left Design$/);
-  assert.equal((await one('slead', /^A4 New Designer joined Site Engineers$/)).link, `#/dept/${SITE}/team`);
-  await none('admin', /A4 New Designer/);
+  for (const w of ['dlead', 'dmem', 'slead', 'smem', 'admin']) await none(w, /A4 New Designer/);
   await c.newDesigner.req('POST', '/api/notifications/read', { all: true });
   ok(await c.admin.req('PATCH', `/api/users/${id.newDesigner}`, { role: 'lead' }));
   assert.equal((await c.newDesigner.req('GET', '/api/notifications?unread=1')).json.notifications.find((n) => /Your account was updated/.test(n.title)).body, 'Your role is now Lead');
@@ -306,7 +360,7 @@ test('moving, promoting and switching off a person: that person is told, and the
   await quiet('slead');
   ok(await c.admin.req('PATCH', `/api/users/${id.newDesigner}`, { active: 0 }));
   ALL.splice(ALL.indexOf('newDesigner'), 1); // signed out now
-  await one('slead', /^A4 New Designer left Site Engineers$/);
+  await none('slead', /A4 New Designer/);
 });
 
 // ---------------------------------------------------------------- checklist items, calls & visits
@@ -365,6 +419,94 @@ test('a project budget set: Accounting (no lead: its members) and the coordinato
   ok(await c.admin.req('PATCH', `/api/fin/projects/${p}/budget`, { budget: 1250000 }));
   for (const w of ['acc', 'ceo']) { const n = await one(w, /^Budget set for A4 budget project: 1,250,000$/); assert.equal(n.link, '#/finance'); }
   await none('admin', /A4 budget project/); await none('dlead', /Budget set/);
+});
+
+test('R4: with no accounting lead, a draft waiting to be posted is urgent for the coordinator and CEO (entry alert), not for Accounting\'s members; posting, returning and deleting clear it', async () => {
+  const acc = Object.fromEntries((await c.acc.req('GET', '/api/acc/accounts')).json.accounts.map((a) => [a.number, a.id]));
+  const two = await newUser(demo, c.admin, { role: 'member', department_id: 6, name: 'A4 Accounts Two' });
+  c.acc2 = two.client; id.acc2 = two.id; ALL.push('acc2');
+  await quiet();
+  const e = ok(await c.acc.req('POST', '/api/acc/entries', { date: '2026-10-04', memo: 'A4 R4 rent', lines: LINES(acc) }));
+  const majorFor = async (w, eid) => (await c[w].req('GET', '/api/notifications')).json.major.filter((n) => n.entity_type === 'entry' && n.entity_id === eid);
+  for (const w of ['admin', 'ceo']) {
+    const n = await one(w, new RegExp(`^Journal entry #${e.entry_no} awaiting verification$`));
+    assert.equal(n.major, 1, w); assert.equal(n.entity_type, 'entry'); assert.equal(n.entity_id, e.id); assert.equal(n.link, '#/dept/6/accounting');
+  }
+  await none('acc2', /Journal entry/); await none('acc', /Journal entry/);
+  // opening the entry marks it read (the journal rows carry data-entity="entry:<id>")
+  assert.equal((await c.ceo.req('POST', '/api/notifications/read', { entity_type: 'entry', entity_id: e.id })).json.marked, 1);
+  ok(await c.admin.req('POST', `/api/acc/entries/${e.id}/return`, { note: 'add the receipt' }));
+  assert.equal((await majorFor('admin', e.id)).length, 0, 'returned: cleared');
+  ok(await c.acc.req('PATCH', `/api/acc/entries/${e.id}`, { date: '2026-10-04', memo: 'A4 R4 rent fixed', lines: LINES(acc) }));
+  assert.equal((await majorFor('ceo', e.id)).length, 1, 'corrected: waiting again, urgent again');
+  ok(await c.ceo.req('POST', `/api/acc/entries/${e.id}/post`, {}));
+  for (const w of ['admin', 'ceo']) assert.equal((await majorFor(w, e.id)).length, 0, `posted: cleared for ${w}`);
+  await quiet('acc'); // "needs changes" and "posted" reached the writer
+  const d = ok(await c.acc2.req('POST', '/api/acc/entries', { date: '2026-10-05', memo: 'A4 R4 drop', lines: LINES(acc) }));
+  await none('acc', /Journal entry/); // a colleague who cannot post is not told
+  assert.equal((await majorFor('admin', d.id)).length, 1);
+  ok(await c.acc2.req('DELETE', `/api/acc/entries/${d.id}`));
+  assert.equal((await majorFor('admin', d.id)).length, 0, 'deleted: cleared');
+});
+
+test('I2: a second accounting department: its lead posts entries and gets each journal alert with a link to its own journal', async () => {
+  const acc = Object.fromEntries((await c.acc.req('GET', '/api/acc/accounts')).json.accounts.map((a) => [a.number, a.id]));
+  const dep = ok(await c.admin.req('POST', '/api/departments', { name: 'A4 Books Two' })).id;
+  ok(await c.admin.req('PATCH', `/api/departments/${dep}`, { modules: ['accounting', 'team'] }));
+  const lead = await newUser(demo, c.admin, { role: 'lead', department_id: dep, name: 'A4 Books Lead' });
+  c.books = lead.client; id.books = lead.id; ALL.push('books');
+  await quiet();
+  const e = ok(await c.acc.req('POST', '/api/acc/entries', { date: '2026-10-06', memo: 'A4 books', lines: LINES(acc) }));
+  const n = await one('books', new RegExp(`^Journal entry #${e.entry_no} awaiting verification$`));
+  assert.equal(n.major, 1); assert.equal(n.link, `#/dept/${dep}/accounting`);
+  assert.notEqual((await one('admin', new RegExp(`^Journal entry #${e.entry_no} awaiting verification$`))).major, 1, 'someone can post it: the coordinator is told, not alerted');
+  ok(await c.books.req('POST', `/api/acc/entries/${e.id}/post`, {}));
+  assert.equal((await one('acc', new RegExp(`^Journal entry #${e.entry_no} posted$`))).link, '#/dept/6/accounting');
+  ok(await c.ceo.req('POST', `/api/acc/entries/${e.id}/void`, { note: 'wrong month' }));
+  assert.equal((await one('books', new RegExp(`^Journal entry #${e.entry_no} voided$`))).link, `#/dept/${dep}/accounting`);
+  assert.equal((await one('acc2', new RegExp(`^Journal entry #${e.entry_no} voided$`))).link, '#/dept/6/accounting');
+  ok(await c.admin.req('PATCH', `/api/users/${id.books}`, { active: 0 })); // later tests run with no accounting lead again
+  ALL.splice(ALL.indexOf('books'), 1);
+});
+
+test('I2: a document removed, and someone else removing your own file, are told to the people concerned', async () => {
+  const doc = ok(await c.admin.upload(`/api/upload?kind=document&department=${DESIGN}&title=A4%20old%20vendors`, 'a4-vendors.pdf', Buffer.from('%PDF v'))).id;
+  const mine = ok(await c.dmem.upload('/api/upload?kind=submission', 'a4-draft-model.pdf', Buffer.from('%PDF m'))).id;
+  await quiet();
+  ok(await c.admin.req('DELETE', `/api/files/${doc}`));
+  for (const w of ['dmem', 'dlead', 'ceo']) assert.equal((await one(w, /^Document removed: A4 old vendors$/)).link, '#/documents');
+  await none('smem', /A4 old vendors/); await none('admin', /A4 old vendors/);
+  ok(await c.admin.req('DELETE', `/api/files/${mine}`));
+  const n = await one('dmem', /^Your file was removed: a4-draft-model\.pdf$/);
+  assert.equal(n.link, '#/'); assert.equal(n.type, 'file_removed'); assert.match(n.body, /Coordinator/);
+  await none('dlead', /a4-draft-model/);
+});
+
+test('I2: a photo request for another department: its uploads are one notification for Marketing; a reshoot or an approval reaches its people on their Photo requests page', async () => {
+  const p = ok(await createProject(c.admin, { name: 'A4 reshoot project', department_id: DESIGN })).id;
+  const s = ok(await c.mkt.req('POST', `/api/mkt/projects/${p}/shots`, { title: 'A4 site crew', assigned_department_id: SITE })).id;
+  await quiet();
+  for (const n of [1, 2]) ok(await c.smem.upload(`/api/mkt/upload?line=turnkey&shot=${s}`, `a4-crew-${n}.jpg`, Buffer.from('c' + n)));
+  const up = await one('mkt', /^Omar \(Site engineer\) uploaded/);
+  assert.equal(up.title, 'Omar (Site engineer) uploaded 2 files for: A4 site crew'); assert.equal(up.link, `#/mkt/${p}`);
+  ok(await c.mkt.req('POST', `/api/mkt/shots/${s}/review`, { decision: 'reshoot', note: 'too dark' }));
+  for (const w of ['smem', 'slead']) { const n = await one(w, /^Reshoot needed: A4 site crew$/); assert.equal(n.link, `#/dept/${SITE}/shots`); assert.equal(n.can_open, true); }
+  await none('dmem', /A4 site crew/);
+  ok(await c.smem.upload(`/api/mkt/upload?line=turnkey&shot=${s}`, 'a4-crew-3.jpg', Buffer.from('c3')));
+  ok(await c.mkt.req('POST', `/api/mkt/shots/${s}/review`, { decision: 'approve' }));
+  assert.equal((await one('smem', /^Approved: A4 site crew$/)).link, `#/dept/${SITE}/shots`);
+});
+
+test('M5: downloading a Marketing photo or video tells the coordinator (viewing does not)', async () => {
+  const p = ok(await createProject(c.admin, { name: 'A4 download project', department_id: DESIGN })).id;
+  const m = ok(await c.dmem.upload(`/api/mkt/upload?line=turnkey&project=${p}&title=A4%20lobby%20photo`, 'a4-lobby.jpg', Buffer.from('lob'))).id;
+  await quiet();
+  assert.equal((await c.mkt.req('GET', `/api/mkt/media/${m}/view`)).status, 200);
+  await none('admin', /A4 lobby photo/);
+  assert.equal((await c.mkt.req('GET', `/api/mkt/media/${m}/download`)).status, 200);
+  const n = await one('admin', /^Salma \(Marketing\) downloaded A4 lobby photo$/);
+  assert.equal(n.link, '#/activity?documents=1'); assert.match(n.body, /Marketing photo · A4 download project/);
+  await none('ceo', /A4 lobby photo/); // the CEO only with the Overview switched on
 });
 
 // ---------------------------------------------------------------- marketing
@@ -436,6 +578,15 @@ test('Marketing\'s own work: publishing permission, devices and podcast episodes
   await one('mkt2', /^Podcast episode removed: A4 Episode$/);
   await none('mkt', /A4 Scanner|A4 Episode|A4 permission project/);
   await none('dmem', /A4 Scanner|A4 Episode|Publishing permission/);
+});
+
+test('I2: Marketing removing a colleague\'s trading or podcast file tells that colleague on their content page', async () => {
+  const dv = ok(await c.mkt.req('POST', '/api/mkt/devices', { name: 'A4 Chair' })).id;
+  const m = ok(await c.mkt2.upload(`/api/mkt/upload?line=trading&device=${dv}&title=A4%20chair%20front`, 'a4-chair.jpg', Buffer.from('ch'))).id;
+  await quiet();
+  ok(await c.mkt.req('DELETE', `/api/mkt/media/${m}`));
+  assert.equal((await one('mkt2', /^Your photo was removed: A4 chair front$/)).link, `#/dept/${MARKETING}/marketing`);
+  await none('mkt', /A4 chair front/);
 });
 
 // ---------------------------------------------------------------- C11: nothing about another department's item

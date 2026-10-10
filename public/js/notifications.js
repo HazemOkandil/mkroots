@@ -74,7 +74,8 @@ async function readAll() {
 
 // ---------------------------------------------------------------- urgent alerts (C7)
 // The server marks a notification major (urgent) for a request to your department or to you, a problem on your department's project or
-// escalated to it, a submission waiting for your verification, the return of your own submission and the 12 h request reminder.
+// escalated to it, a submission or (ruling R4) a journal entry waiting for your verification, the return of your own submission and the
+// 12 h request reminder.
 // Each one names its item (entity_type, entity_id). While any is unread:
 //  - a red banner (role=alert) sits at the top of the app: the newest one and Open, or "N urgent alerts" with Open and Show all;
 //  - the department (where the item lives) carries a red count in the menu, and the phone menu button a red dot;
