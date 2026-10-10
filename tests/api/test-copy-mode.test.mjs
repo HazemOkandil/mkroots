@@ -54,7 +54,7 @@ test('test copy: test-email, backup run, send-login, new person and the flag', a
         const s2 = await admin.req('POST', `/api/users/${uid}/send-login`, { password: 'Typed-By-Admin-1' });
         assert.equal(s2.json.password, 'Typed-By-Admin-1'); assert.equal(s2.json.emailed, false);
         // adding a person with "send email" ticked sends nothing and says why
-        const made = await admin.req('POST', '/api/users', { name: 'Mail Off', email: 'mailoff@example.com', role: 'ceo', send_email: true });
+        const made = await admin.req('POST', '/api/users', { name: 'Mail Off', email: 'mailoff@mk-roots.com', role: 'ceo', send_email: true });
         assert.equal(made.status, 200, made.text); assert.equal(made.json.emailed, false); assert.equal(made.json.emailError, OFF_EMAIL); assert.ok(made.json.password.length >= 8);
         // a notification that would normally be mailed to a real address opens no connection to the mail server
         const dept = (me.json.all_departments.find((d) => d.key === 'design')).id;
@@ -92,7 +92,7 @@ test('live-style start: a notification really does open a connection to the conf
   try {
     const admin = await as(demo, 'admin');
     await pointMailAt(admin, smtp);
-    const owner = await newUser(demo, admin, { role: 'ceo', email: 'owner@example.com', name: 'Real Owner' }); void owner;
+    const owner = await newUser(demo, admin, { role: 'ceo', email: 'owner@mk-roots.com', name: 'Real Owner' }); void owner;
     const dept = (await admin.req('GET', '/api/me')).json.all_departments.find((d) => d.key === 'design').id;
     const p = await createProject(admin, { name: 'Mail probe', doctor: 'Dr X', department_id: dept });
     assert.equal(p.status, 200, p.text);

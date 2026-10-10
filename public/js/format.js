@@ -54,7 +54,7 @@ export const ACTION = {
   task_defined: 'added checklist item', task_removed: 'removed checklist item', log_added: 'logged', log_edited: 'edited a call or visit', media_uploaded: 'uploaded media', media_viewed: 'opened media', media_downloaded: 'downloaded media', media_deleted: 'deleted media', shot_added: 'requested a shot', shot_approved: 'approved a shot', shot_reshoot: 'asked for a reshoot', permission_set: 'set publishing permission', device_added: 'added a device', episode_added: 'added an episode', entry_drafted: 'drafted journal entry', entry_posted: 'posted journal entry', entry_voided: 'voided journal entry', account_added: 'added account', department_updated: 'changed department', department_removed: 'removed department', settings_changed: 'changed settings',
 };
 // Login activity: what each logins.event means (spec 17.6 names the My account one). The cell's first letter is capitalised by CSS only.
-export const LOGIN_EVENT = { login: 'Signed in', logout: 'Signed out', failed: 'Wrong password', pw_change_failed: 'wrong current password (My account)', signed_out_by_admin: 'Signed out by coordinator' };
+export const LOGIN_EVENT = { login: 'Signed in', logout: 'Signed out', failed: 'Wrong password', pw_change_failed: 'wrong current password (My account)', signed_out_by_admin: 'Signed out by coordinator', blocked_email: 'Refused: not a company email' };
 export const WRONG_PASSWORD_EVENTS = ['failed', 'pw_change_failed']; // what "Wrong passwords only" keeps
 // One meaning of "verified" everywhere (U4). With checklist items: "N of M checklist items verified · K waiting for verification · X extra verified" (zero parts hidden).
 // Without them: "N verified submissions" (or "1 verified submission"), plus the waiting part.

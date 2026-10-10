@@ -461,3 +461,60 @@ test('Backup: "Run backup now" answers at once, asks /api/settings every 5 s unt
     } finally { await page.close(); }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test('Company email only (C5): Email tab saves normalised domains and says how many accounts are stuck; People lists them with a Change email button; an empty list is refused', { timeout: 120000 }, async () => {
+  const DEMO_DOMAINS = 'mk-roots.com,dentflow.local';
+  const admin = await as(demo, 'admin');
+  assert.equal((await admin.req('PATCH', '/api/settings', { email_domains: DEMO_DOMAINS + ',partner.test' })).status, 200);
+  const design = (await admin.req('GET', '/api/me')).json.departments.find((x) => x.key === 'design').id;
+  const made = await admin.req('POST', '/api/users', { name: 'Stuck Partner', email: 'ui.blocked@partner.test', role: 'member', department_id: design, password: 'TempUser!2026a' });
+  assert.equal(made.status, 200, made.text);
+  const page = await openApp();
+  try {
+    // nobody is stuck yet: no warning on People, and the one gold button is Add person
+    await goHash(page, '#/setup/people', `!!document.querySelector('[data-act=new-user]')`);
+    assert.equal(await page.eval(`!!document.querySelector('[data-blocked-accounts]')`), false, 'no warning while every address is allowed');
+    // Email tab: the field, normalised on save, the answer names the stuck account
+    await goHash(page, '#/setup/email', `!!document.querySelector('form[data-form=settings-email2] [name=email_domains]')`);
+    assert.equal(await page.eval(`document.querySelector('form[data-form=settings-email2] [name=email_domains]').value`), DEMO_DOMAINS + ',partner.test');
+    assert.equal(await page.eval(`document.querySelector('form[data-form=settings-email2] [name=email_domains]').closest('label').textContent.trim()`), 'Company email domains');
+    await page.eval(`(() => { const i = document.querySelector('form[data-form=settings-email2] [name=email_domains]'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await page.type('form[data-form=settings-email2] [name=email_domains]', ' @MK-Roots.com , dentflow.local ');
+    assert.equal(await page.eval(`import('/js/core.js').then((m) => m.S.dirty)`), true, 'typing in the field marks the page as having unsaved changes (the Task 29 guard)');
+    const from = page.requests.length;
+    await page.click('form[data-form=settings-email2] [type=submit]');
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.trim() === "Saved. 1 account can't sign in until the email is changed (see People).")`, 6000);
+    assert.equal(writes(page, from, /\/api\/settings$/).length, 1, 'one PATCH');
+    assert.equal((await admin.req('GET', '/api/settings')).json.email_domains, DEMO_DOMAINS);
+    // an empty list is refused by the server, nothing changes (the browser's own "required" is lifted to reach the server)
+    await goHash(page, '#/setup/email', `!!document.querySelector('form[data-form=settings-email2] [name=email_domains]')`);
+    await page.eval(`(() => { const i = document.querySelector('form[data-form=settings-email2] [name=email_domains]'); i.required = false; i.value = '  '; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await page.click('form[data-form=settings-email2] [type=submit]');
+    await page.waitFor(`document.querySelector('form[data-form=settings-email2] .form-error')?.textContent.trim() !== ''`, 5000);
+    assert.equal(await text(page, 'form[data-form=settings-email2] .form-error'), 'Enter at least one company email domain, for example mk-roots.com.');
+    assert.equal((await admin.req('GET', '/api/settings')).json.email_domains, DEMO_DOMAINS, 'unchanged after the refusal');
+    // People: the warning names the stuck account, offers Change email, and adds no second gold button
+    await goHash(page, '#/setup/people', `!!document.querySelector('[data-blocked-accounts]')`);
+    const w = await text(page, '[data-blocked-accounts]');
+    assert.ok(w.startsWith("These accounts can't sign in until their email is changed"), w);
+    assert.ok(w.includes('ui.blocked@partner.test') && w.includes('Stuck Partner'), w);
+    assert.ok(!w.includes('admin@dentflow.local'), 'the coordinator can sign in, so is not listed');
+    assert.equal(await page.eval(`document.querySelectorAll('[data-blocked-accounts] .btn.primary').length`), 0, 'the warning has no gold button');
+    assert.equal(await page.eval(`document.querySelectorAll('#app .btn.primary').length`), 1, 'one gold button: Add person');
+    assert.equal(await text(page, '#app .btn.primary'), 'Add person');
+    assert.equal(await text(page, '[data-blocked-accounts] [data-act=edit-user]'), 'Change email');
+    assert.equal(await page.eval(`[...document.querySelectorAll('#app table.tbl tbody tr')].filter((r) => r.textContent.includes("can't sign in")).length`), 1, 'the table row says it too');
+    // Change email -> the usual Edit dialog; a wrong domain is refused in the dialog, a company address fixes it and the warning goes
+    await page.click('[data-blocked-accounts] [data-act=edit-user]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=edit-user]')`);
+    await sleep(250);
+    await page.eval(`(() => { const i = document.querySelector('#modal-root form[data-form=edit-user] [name=email]'); i.value = 'still.wrong@gmail.com'; })()`);
+    await page.click('#modal-root form[data-form=edit-user] [type=submit]');
+    await page.waitFor(`document.querySelector('#modal-root form[data-form=edit-user] .form-error')?.textContent.trim() !== ''`, 5000);
+    assert.equal(await text(page, '#modal-root form[data-form=edit-user] .form-error'), 'Use a company email address (@mk-roots.com).');
+    await page.eval(`document.querySelector('#modal-root form[data-form=edit-user] [name=email]').value = 'ui.fixed@mk-roots.com'`);
+    await page.click('#modal-root form[data-form=edit-user] [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root .modal') && !document.querySelector('[data-blocked-accounts]')`, 8000);
+    assert.equal(withDb(demo.dataDir, (db) => db.prepare('SELECT email FROM users WHERE id=?').get(made.json.id).email), 'ui.fixed@mk-roots.com');
+    assert.deepEqual(clean(page, [/status of 400/]), []);
+  } finally { await page.close(); await admin.req('PATCH', '/api/settings', { email_domains: DEMO_DOMAINS }); }
+});

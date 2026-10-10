@@ -151,7 +151,7 @@ test('email links: Open DentFlow: <public_url>/?go=<encoded hash>', async () => 
       const design = me.departments.find((x) => x.key === 'design').id;
       const set = await admin.req('PATCH', '/api/settings', { smtp_host: '127.0.0.1', smtp_port: String(smtp.port), smtp_secure: 'none', smtp_from: 'DentFlow <df@example.test>', public_url: 'http://dentflow.example' });
       assert.equal(set.status, 200, set.text);
-      const qa = await newUser(d, admin, { role: 'lead', department_id: design, email: 'qa@example.test' });
+      const qa = await newUser(d, admin, { role: 'lead', department_id: design, email: 'qa@mk-roots.com' });
       assert.equal((await qa.client.req('PATCH', '/api/me', { email_notify: true })).status, 200);
       const slead = await as(d, 'slead');
       const r = await slead.req('POST', '/api/requests', { to_department_id: design, title: 'Email link check', details: 'x' });

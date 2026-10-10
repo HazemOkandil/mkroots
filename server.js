@@ -241,7 +241,17 @@ const canAccessDept = (u, deptId) => isOversight(u) || (u.department_id != null 
 const canVerify = (u, deptId) => isOversight(u) || (u.role === 'lead' && u.department_id === deptId);
 const assertDept = (u, deptId) => { if (!canAccessDept(u, deptId)) forbid('This belongs to another department.'); };
 
-const checkDomain = (email) => { const dom = getSet('email_domain', '').toLowerCase().replace(/^@/, ''); if (dom && !email.toLowerCase().endsWith('@' + dom)) bad(`Use a company email address ending in @${dom}.`); };
+// Acceptance round 1, C5: only company email addresses. The setting email_domains is a comma-separated list (the demo seeds
+// mk-roots.com,dentflow.local). It is stored normalised and can never be empty: with nothing valid stored, mk-roots.com applies.
+// The coordinator (role admin) is exempt at sign-in only, so nobody can lock everyone out.
+const DEFAULT_EMAIL_DOMAIN = 'mk-roots.com';
+const DOMAIN_RE = /^(?=.{3,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+const parseDomains = (v) => [...new Set((Array.isArray(v) ? v : String(v ?? '').split(/[,;\s]+/)).map((x) => String(x).trim().toLowerCase().replace(/^@/, '')).filter(Boolean))];
+const emailDomains = () => { const l = parseDomains(getSet('email_domains', '')).filter((x) => DOMAIN_RE.test(x)); return l.length ? l : [DEFAULT_EMAIL_DOMAIN]; };
+const emailAllowed = (email) => { const e = String(email || '').trim().toLowerCase(), i = e.lastIndexOf('@'); return i > 0 && emailDomains().includes(e.slice(i + 1)); };
+const emailRule = () => `Use a company email address (@${emailDomains()[0]}).`;
+const checkDomain = (email) => { if (!emailAllowed(email)) bad(emailRule()); };
+const blockedCount = () => q.all(`SELECT email FROM users WHERE active=1 AND role<>'admin'`).filter((r) => !emailAllowed(r.email)).length;
 const requireAdmin = (u) => { if (u.role !== 'admin') forbid('Only the coordinator (admin) can do this.'); };
 const seesOverview = (u) => u.role === 'admin' || (u.role === 'ceo' && getSet('ceo_overview', '0') === '1');
 const overviewIds = () => q.all(`SELECT id, role FROM users WHERE active=1 AND role IN ('admin','ceo')`).filter(seesOverview).map((r) => r.id);
@@ -401,6 +411,7 @@ if (!fs.existsSync(DATA_NOTE) && q.get(`SELECT id FROM users LIMIT 1`)) {
 }
 
 // ---------------------------------------------------------------- demo data (optional: node server.js --demo)
+if (DEMO && !getSet('email_domains')) putSet('email_domains', `${DEFAULT_EMAIL_DOMAIN},dentflow.local`); // the sample accounts are @dentflow.local (C5); runs on every demo start, a saved list is never replaced
 if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
   const d = Object.fromEntries(q.all(`SELECT key,id FROM departments`).map(r => [r.key, r.id]));
   const mk = (name, email, role, dep) => q.run(`INSERT INTO users (name,email,password,role,department_id,created_at) VALUES (?,?,?,?,?,?)`,
@@ -624,6 +635,13 @@ route('POST', '/api/login', async (ctx) => {
   // The hash ran on the thread pool, so the account may have changed meanwhile (deactivated, or given a new password by the coordinator).
   // Only the account as it is now counts: still active, and still the very hash that was just checked. Nothing awaits from here on.
   if (ok && !sameAccount(u)) ok = false;
+  if (ok) { // C5: the right password is not enough outside the company domains (the coordinator is exempt). Same row read, no await since.
+    const cur = q.get(`SELECT role, email FROM users WHERE id=?`, u.id);
+    if (cur.role !== 'admin' && !emailAllowed(cur.email)) {
+      q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, u.id, em, 'blocked_email', ip, device, now()); // not 'failed': the password was right, and it is not a wrong guess to count
+      throw new HttpError(403, emailRule());
+    }
+  }
   if (!ok) {
     q.run(`INSERT INTO logins (user_id,email,event,ip,device,created_at) VALUES (?,?,?,?,?,?)`, u ? u.id : null, em, 'failed', ip, device, now());
     if (failCount() === 8) notify(overviewIds(), 'security', `Account locked for 15 minutes: 8 failed sign-ins for ${em}`, `${device} · ${ip}`, '#/logins'); // the 8th failure alerts, exactly once
@@ -1250,7 +1268,7 @@ route('GET', '/api/activity', (ctx) => {
 // ---------------------------------------------------------------- people, templates, departments (admin)
 route('GET', '/api/users', (ctx) => {
   const u = new URL(ctx.req.url, 'http://x'); const did = int(u.searchParams.get('department'));
-  if (isOversight(ctx.user) && !did) return { users: q.all(`SELECT id,name,email,COALESCE(phone,'') AS phone,role,department_id,active,email_notify,created_at FROM users ORDER BY active DESC, role='admin' DESC, role='ceo' DESC, department_id, role='lead' DESC, name`) };
+  if (isOversight(ctx.user) && !did) return { users: q.all(`SELECT id,name,email,COALESCE(phone,'') AS phone,role,department_id,active,email_notify,created_at FROM users ORDER BY active DESC, role='admin' DESC, role='ceo' DESC, department_id, role='lead' DESC, name`).map((r) => ({ ...r, email_allowed: emailAllowed(r.email) })), email_domains: emailDomains().join(',') }; // C5: false = outside the company domains (cannot sign in unless admin)
   // Members may look up names in any department, so they can tag people on requests.
   return { users: q.all(`SELECT id,name,role,department_id FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, did || ctx.user.department_id) };
 });
@@ -1281,6 +1299,7 @@ route('POST', '/api/users', async (ctx) => {
 route('POST', '/api/users/:id/send-login', async (ctx) => {
   requireAdmin(ctx.user); const u = q.get(`SELECT * FROM users WHERE id=?`, int(ctx.params.id)) || notFound('Person not found.');
   const cfg = mailCfg(); if (!TEST_COPY && (!cfg.host || !cfg.from)) bad('Set up the mail server in Setup → Email first.');
+  if (!TEST_COPY && !emailAllowed(u.email)) bad(emailRule()); // C5: a new password is only ever emailed to a company address, and nothing changes if it cannot be
   const password = String(ctx.body.password || '') || crypto.randomBytes(6).toString('base64url');
   if (password.length < 8) bad('Password must be at least 8 characters.');
   const hash = await hashPasswordAsync(password);
@@ -1494,7 +1513,7 @@ function queueEmail(userIds, type, title, body, link) {
   if (TEST_COPY) return;
   const cfg = mailCfg(); if (!cfg.host || !cfg.from || !userIds.length) return;
   const cats = getSet('email_types', 'requests,problems,submissions').split(','); if (!cats.includes(EMAIL_CATS[type] || 'updates')) return;
-  const rows = q.all(`SELECT email FROM users WHERE active=1 AND email_notify=1 AND id IN (${userIds.map(() => '?').join(',')})`, ...userIds).filter((r) => !/@dentflow\.local$/.test(r.email));
+  const rows = q.all(`SELECT email FROM users WHERE active=1 AND email_notify=1 AND id IN (${userIds.map(() => '?').join(',')})`, ...userIds).filter((r) => !/@dentflow\.local$/.test(r.email) && emailAllowed(r.email)); // C5: alert emails only go to company addresses
   if (!rows.length) return;
   const base = getSet('public_url', '').replace(/\/+$/, '');
   // The screen travels as ?go=<hash> (17.19): a #fragment never reaches a server, so a sign-in step in front of DentFlow (Stage 2) would lose it.
@@ -1569,22 +1588,31 @@ if (!TEST_COPY) setInterval(() => { // a test copy never backs up (it would writ
 }, BACKUP_CHECK_MS).unref();
 
 // ---------------------------------------------------------------- settings (coordinator)
-const SETTING_KEYS = ['ceo_overview', 'email_domain', 'public_url', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_from', 'smtp_strict', 'email_types', 'backup_dir', 'backup_hour', 'backup_keep'];
+const SETTING_KEYS = ['ceo_overview', 'public_url', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_from', 'smtp_strict', 'email_types', 'backup_dir', 'backup_hour', 'backup_keep'];
 route('GET', '/api/settings', (ctx) => {
   requireAdmin(ctx.user);
   const o = {}; for (const k of SETTING_KEYS) o[k] = getSet(k, '');
   o.email_types = o.email_types || 'requests,problems,submissions'; o.smtp_secure = o.smtp_secure || 'starttls'; o.smtp_strict = o.smtp_strict || '1'; o.backup_keep = o.backup_keep || '30';
   o.has_smtp_pass = !!getSet('smtp_pass'); o.email_last_ok = getSet('email_last_ok'); o.email_last_error = getSet('email_last_error'); o.backup_last = getSet('backup_last');
+  o.email_domains = emailDomains().join(','); // C5: always at least one
   o.data_dir = DATA_DIR; o.hidden_departments = q.all(`SELECT id,name FROM departments WHERE active=0 ORDER BY sort`);
   return o;
 });
 route('PATCH', '/api/settings', (ctx) => {
   requireAdmin(ctx.user); const b = ctx.body;
+  // C5: the allowed email domains are checked first, so a refused list changes nothing at all; the list is stored normalised and is never empty
+  let domainList = null;
+  if (b.email_domains !== undefined) {
+    domainList = parseDomains(b.email_domains);
+    if (!domainList.length) bad(`Enter at least one company email domain, for example ${DEFAULT_EMAIL_DOMAIN}.`);
+    const wrong = domainList.find((x) => !DOMAIN_RE.test(x)); if (wrong) bad(`“${wrong.slice(0, 60)}” is not an email domain. Write it like ${DEFAULT_EMAIL_DOMAIN}.`);
+  }
   for (const k of SETTING_KEYS) if (b[k] !== undefined) putSet(k, str(b[k], 500));
+  if (domainList) putSet('email_domains', domainList.join(','));
   if (b.smtp_pass) putSet('smtp_pass', String(b.smtp_pass).slice(0, 200));
   if (b.clear_smtp_pass) putSet('smtp_pass', '');
   log(ctx.user, 'settings_changed', { detail: Object.keys(b).filter((k) => k !== 'smtp_pass').join(', ') });
-  return { ok: true };
+  return { ok: true, blocked: blockedCount() }; // blocked: active people (not coordinators) whose email is outside the list
 });
 route('POST', '/api/settings/test-email', async (ctx) => {
   requireAdmin(ctx.user); if (TEST_COPY) bad(TEST_COPY_NO_EMAIL);
