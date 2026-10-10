@@ -52,7 +52,7 @@ test('one Papers place: no Documents in the menu or the tabs; the Papers tab sho
   // nothing uploaded yet anywhere: an empty department opens on Projects
   let page = await open('ilead', `#/dept/${INST}/papers`);
   try {
-    assert.deepEqual((await filters(page)).map((f) => [f.label, f.active]), [['Projects', true], ['Department documents', false], ['Company documents', false]]);
+    assert.deepEqual((await filters(page)).map((f) => [f.label, f.active]), [['Project papers', true], ['Department documents', false], ['Company documents', false]]);
     assert.equal(await count(page, '.rail a[href="#/documents"]'), 0);
   } finally { await page.close(); }
   for (const who of ['dmem', 'admin', 'ceo']) {
@@ -75,6 +75,13 @@ test('one Papers place: no Documents in the menu or the tabs; the Papers tab sho
     assert.equal(await count(page, `#app .tabs:not(.sub) .tab.active[href="#/dept/${MARKETING}/papers"]`), 1);
     assert.deepEqual((await filters(page)).map((f) => f.label), ['Department documents', 'Company documents']);
     assert.equal(await count(page, '[data-act=upload-paper], [data-act=share-document]'), 0);
+    // fix M3: a filter that is not offered (an old bookmark; Marketing has no Papers tool) opens the default, and the address says so
+    // without a new history entry
+    const len = await page.eval('history.length');
+    await go(page, `#/dept/${MARKETING}/papers?show=projects`);
+    assert.equal(await hash(page), `#/dept/${MARKETING}/papers?show=department`);
+    assert.equal(await page.eval('history.length'), len + 1, 'only the visit itself is in the history');
+    assert.equal((await filters(page)).find((f) => f.active).label, 'Department documents');
   } finally { await page.close(); }
   // with both tools off the tab is gone
   const dmods = (await C.admin.req('GET', '/api/me')).json.all_departments.find((d) => d.id === SALES).modules;
@@ -85,7 +92,7 @@ test('one Papers place: no Documents in the menu or the tabs; the Papers tab sho
   } finally { assert.equal((await C.admin.req('PATCH', `/api/departments/${SALES}`, { modules: dmods })).status, 200); }
 });
 
-test('the filter: Projects, Department documents, Company documents; each shows its own files, and the first with items opens', { timeout: 120000 }, async () => {
+test('the filter: Project papers, Department documents, Company documents; each shows its own files; Project papers opens first where offered', { timeout: 120000 }, async () => {
   await up('dmem', `kind=paper&project=${designP}&title=A8B%20project%20paper`, 'a8b-p.pdf');
   await up('admin', `kind=document&department=${DESIGN}&title=A8B%20design%20doc`, 'a8b-d.pdf');
   await up('admin', `kind=document&department=${SITE}&title=A8B%20site%20doc`, 'a8b-s.pdf');
@@ -94,7 +101,7 @@ test('the filter: Projects, Department documents, Company documents; each shows 
   const page = await open('dmem', `#/dept/${DESIGN}/papers`);
   try {
     let f = await filters(page);
-    assert.deepEqual(f.map((x) => [x.label, x.href, x.active]), [['Projects', `#/dept/${DESIGN}/papers?show=projects`, true],
+    assert.deepEqual(f.map((x) => [x.label, x.href, x.active]), [['Project papers', `#/dept/${DESIGN}/papers?show=projects`, true],
       ['Department documents', `#/dept/${DESIGN}/papers?show=department`, false], ['Company documents', `#/dept/${DESIGN}/papers?show=company`, false]]);
     assert.deepEqual(await rows(page), ['A8B project paper']);
     await page.click('#app .papers-filter .tab[href$="show=department"]');
@@ -112,11 +119,14 @@ test('the filter: Projects, Department documents, Company documents; each shows 
     }
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
-  // Sales: no papers and no Sales documents, a company one: the Company documents filter opens first
+  // fix I1: Sales has the Papers tool, no papers and no Sales documents, and one company document: it still opens on Project papers, with
+  // Upload paper on the first screen (the go-live situation)
   const s = await open('sales', `#/dept/${SALES}/papers`);
   try {
-    assert.deepEqual((await filters(s)).map((x) => [x.label, x.active]), [['Projects', false], ['Department documents', false], ['Company documents', true]]);
-    assert.deepEqual(await rows(s), ['A8B company doc']);
+    assert.deepEqual((await filters(s)).map((x) => [x.label, x.active]), [['Project papers', true], ['Department documents', false], ['Company documents', false]]);
+    assert.deepEqual(await gold(s), ['Upload paper']);
+    assert.deepEqual(await rows(s), []);
+    assert.equal(await hash(s), `#/dept/${SALES}/papers`, 'no filter in the address: nothing rewritten');
   } finally { await s.close(); }
   // the coordinator's company-wide Papers page: every department's papers and documents
   const a = await open('admin', '#/papers');
@@ -157,6 +167,10 @@ test('old Documents addresses and stored notification links land on Papers with 
       assert.deepEqual(await rows(page), ['A8B design doc'], title);
       await go(page, `#/dept/${DESIGN}/requests`);
     }
+    // fix M1: the links 1.2 stores now (1.1 opens them as its Documents page) land on the filter they name
+    for (const [link, show, row] of [['#/documents?show=company', 'company', 'A8B company doc'], ['#/documents?show=department', 'department', 'A8B design doc']]) {
+      await go(page, link); assert.equal(await hash(page), `#/dept/${DESIGN}/papers?show=${show}`, link); assert.deepEqual(await rows(page), [row]);
+    }
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
   // only company documents for Sales: the old address opens Company documents
@@ -166,6 +180,7 @@ test('old Documents addresses and stored notification links land on Papers with 
   page = await open('admin', '#/documents');
   try {
     assert.equal(await hash(page), '#/papers?show=department');
+    await go(page, '#/documents?show=company'); assert.equal(await hash(page), '#/papers?show=company');
     await go(page, `#/dept/${SITE}/documents`); assert.equal(await hash(page), `#/dept/${SITE}/papers?show=department`);
     assert.deepEqual(await rows(page), ['A8B site doc']);
     assert.deepEqual(clean(page), []);
@@ -194,7 +209,11 @@ test('upload buttons follow the unchanged rules; one gold button per screen', { 
         assert.deepEqual(await gold(page), ['Share a document'], `${who} ${show}`);
         assert.equal(await count(page, '[data-act=upload-paper]'), 0);
       }
-      for (const show of ['projects', 'department', 'company']) { await go(page, `#/papers?show=${show}`); assert.deepEqual(await gold(page), ['Share a document'], `${who} company page ${show}`); }
+      // fix M5: on the company-wide page Share a document is the main button on the documents filters only; on Project papers it is a
+      // normal button
+      await go(page, '#/papers?show=projects'); assert.deepEqual(await gold(page), [], `${who} company page projects`);
+      assert.equal(await count(page, '#app .btn:not(.primary)[data-act=share-document]'), 1);
+      for (const show of ['department', 'company']) { await go(page, `#/papers?show=${show}`); assert.deepEqual(await gold(page), ['Share a document'], `${who} company page ${show}`); }
       assert.deepEqual(clean(page), []);
     } finally { await page.close(); }
   }
@@ -214,8 +233,48 @@ test('upload buttons follow the unchanged rules; one gold button per screen', { 
     await page.waitFor(`!!document.querySelector('#modal-root form[data-form=upload-document]')`);
     assert.equal(await page.eval(`document.querySelector('#modal-root [name=department]').value`), 'all');
     await page.click('#modal-root [data-act=modal-close]');
+    // fix M5: from the company-wide Department documents a department must be chosen first; nothing is sent until it is
+    await go(page, '#/papers?show=department');
+    await page.click('#app [data-act=share-document]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=upload-document]')`);
+    assert.deepEqual(await page.eval(`(() => { const s = document.querySelector('#modal-root [name=department]'); return [s.value, s.options[s.selectedIndex].textContent]; })()`), ['', 'Choose a department']);
+    await page.type('#modal-root [name=title]', 'A8B no scope');
+    await page.eval(`(() => { const i = document.querySelector('#modal-root input[type=file]'); const dt = new DataTransfer(); dt.items.add(new File(['%PDF-1.4 y'], 'a8b-none.pdf', { type: 'application/pdf' })); i.files = dt.files; i.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await page.click('#modal-root [type=submit]');
+    await page.waitFor(`(document.querySelector('#modal-root .form-error')?.textContent || '').trim() === 'Choose who can see it.'`);
+    assert.equal((await C.admin.req('GET', '/api/papers')).json.documents.some((x) => x.title === 'A8B no scope'), false, 'nothing was shared');
+    await page.eval(`(() => { const s = document.querySelector('#modal-root [name=department]'); s.value = '${SITE}'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`);
+    await page.click('#modal-root [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root form') && [...document.querySelectorAll('#app .file-row')].some((r) => r.textContent.includes('A8B no scope'))`, 10000);
+    assert.equal((await C.admin.req('GET', '/api/papers')).json.documents.filter((x) => x.title === 'A8B no scope' && x.department_id === SITE).length, 1);
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
+});
+
+// fix M2: a full list says so. 500 papers in Installation: its own tab holds the newest 200, the company-wide page the newest 500.
+test('a list that hits its cap says "N+" and how to find older papers', { timeout: 60000 }, async () => {
+  const ilead = (await C.ilead.req('GET', '/api/me')).json.user.id;
+  withDb(demo.dataDir, (db) => {
+    const st = db.prepare(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`);
+    db.exec('BEGIN'); for (let i = 0; i < 500; i++) st.run(`cap-${i}.pdf`, `cap${i}.pdf`, 'application/pdf', 10, 'paper', `Cap paper ${i}`, INST, null, ilead, new Date(Date.UTC(2026, 0, 1) + i * 60000).toISOString()); db.exec('COMMIT');
+  });
+  const note = (n) => `Showing the newest ${n} papers. Older papers that belong to a project are on that project's Papers tab.`;
+  let page = await open('ilead', `#/dept/${INST}/papers`);
+  try {
+    assert.equal(await page.eval(`document.querySelector('#app .papers-filter .tab.active .count')?.textContent`), '200+');
+    assert.match(await page.eval(`document.querySelector('#app .tabs:not(.sub) .tab.active .count')?.textContent`), /^\d+\+$/);
+    assert.equal(await page.eval(`document.querySelector('#app .papers-cap')?.textContent`), note(200));
+    assert.equal(await count(page, '#app .file-row'), 200);
+    await go(page, `#/dept/${INST}/papers?show=company`); assert.equal(await count(page, '#app .papers-cap'), 0, 'only under the papers list');
+  } finally { await page.close(); }
+  page = await open('admin', '#/papers?show=projects');
+  try {
+    assert.equal(await page.eval(`document.querySelector('#app .papers-filter .tab.active .count')?.textContent`), '500+');
+    assert.equal(await page.eval(`document.querySelector('#app .papers-cap')?.textContent`), note(500));
+  } finally { await page.close(); }
+  // below the cap: no note, the plain count
+  page = await open('dmem', `#/dept/${DESIGN}/papers`);
+  try { assert.equal(await count(page, '#app .papers-cap'), 0); assert.match(await page.eval(`document.querySelector('#app .papers-filter .tab.active .count')?.textContent`), /^\d+$/); } finally { await page.close(); }
 });
 
 test('"Seen by" stays on file rows in the merged page; listing is not seeing', { timeout: 60000 }, async () => {

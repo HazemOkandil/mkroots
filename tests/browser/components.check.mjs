@@ -69,7 +69,7 @@ const drawerActs = (id, tabs) => Object.fromEntries(tabs.map((t) => [`project-${
 const ACC_ACTS = Object.fromEntries(['journal', 'accounts', 'trial', 'pnl'].map((s) => [`dept-accounting-accounting-${s}`, 'app']));
 // every Finance page (Task 18): "New entry" is its one gold button
 const FIN_ACTS = Object.fromEntries(['overview', 'projects', 'journal', 'accounts', 'trial', 'pnl'].flatMap((s) => ['ar', 'en'].map((l) => [`finance-${s}-${l}`, 'app'])));
-const OVERSIGHT_ACTS = { papers: 'app',...FIN_ACTS,...deptActs('design', ['projects', 'requests', 'problems', 'papers']), 'dept-reception-log': 'app', ...ACC_ACTS,
+const OVERSIGHT_ACTS = { 'papers-department': 'app', 'papers-company': 'app', 'dept-design-papers-department': 'app', 'dept-design-papers-company': 'app', ...FIN_ACTS, ...deptActs('design', ['projects', 'requests', 'problems', 'papers']), 'dept-reception-log': 'app', ...ACC_ACTS,
   'dept-marketing-marketing-trading': 'app', 'dept-marketing-marketing-podcast': 'app', ...drawerActs(1, ['tasks', 'papers', 'problems', 'requests']), ...drawerActs(5, ['levels']), 'mkt-project-1': 'app' };
 const EXACT = {
   admin: { ...OVERSIGHT_ACTS, ...Object.fromEntries(['people', 'departments', 'email', 'backup', 'access', 'branding'].map((s) => [`setup-${s}`, 'app'])) },

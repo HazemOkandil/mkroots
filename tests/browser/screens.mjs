@@ -39,6 +39,9 @@ const overviewScreens = () => [
 ];
 // C10: the company-wide Papers page (the coordinator and CEO; everyone else has Papers as a department tab, in deptScreens)
 const papersScreen = () => ({ name: 'papers', hash: '#/papers' });
+// fix round M7: the documents filters of Papers, opened by address (the company-wide page, and a department's Papers tab)
+const papersFilterScreens = () => ['department', 'company'].map((s) => ({ name: `papers-${s}`, hash: `#/papers?show=${s}` }));
+const deptPapersFilters = (key) => ['department', 'company'].map((s) => ({ name: `dept-${key}-papers-${s}`, hash: `#/dept/${DEPTS[key]}/papers?show=${s}` }));
 const financeScreens = () => FIN_SUBS.flatMap((sub) => ['ar', 'en'].map((lang) => ({
   name: `finance-${sub}-${lang}`, hash: `#/finance/${sub}`, setup: click(`[data-act=fin-lang][data-v=${lang}]`), ready: `document.querySelector('.fin')?.getAttribute('lang') === '${lang}'`,
 })));
@@ -77,12 +80,12 @@ const logSearchScreen = () => ({ name: 'dept-reception-log-search', hash: '#/dep
   ready: `/ found$|^No entries match$/.test((document.querySelector('#app [data-log-count]')?.textContent || '').trim())` });
 
 export const ROLE_SCREENS = {
-  admin: [...overviewScreens(), papersScreen(), ...financeScreens(), ...setupScreens(SETUP_SECTIONS), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject(),
+  admin: [...overviewScreens(), papersScreen(), ...papersFilterScreens(), ...financeScreens(), ...setupScreens(SETUP_SECTIONS), ...ALL_DEPTS, ...deptPapersFilters('design'), ...OVERSIGHT_DRAWERS, mktProject(),
     newProjectForm('design'), markDoneForm(), signForm(), logSearchScreen()],
   // the CEO does not see the Overview, Activity or Login activity unless the coordinator allows it, and Setup shows only the standard tasks
-  ceo: [papersScreen(), ...financeScreens(), ...setupScreens(['tasks']), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject(), newProjectForm('design'), markDoneForm()],
+  ceo: [papersScreen(), ...papersFilterScreens(), ...financeScreens(), ...setupScreens(['tasks']), ...ALL_DEPTS, ...deptPapersFilters('design'), ...OVERSIGHT_DRAWERS, mktProject(), newProjectForm('design'), markDoneForm()],
   dlead: [...deptScreens('design'), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), newProjectForm('design'), markDoneForm(), signForm(), submitForm()],
-  dmem: [...deptScreens('design'), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), signForm(), submitForm()],
+  dmem: [...deptScreens('design'), ...deptPapersFilters('design'), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), signForm(), submitForm()],
   slead: [...deptScreens('site'), ...drawerScreens(5, SITE_DRAWER_TABS), newProjectForm('site')],
   smem: [...deptScreens('site'), ...drawerScreens(5, SITE_DRAWER_TABS)],
   ilead: [...deptScreens('installation'), ...drawerScreens(4, SITE_DRAWER_TABS), newProjectForm('installation')],
@@ -102,6 +105,7 @@ const esc = (s) => JSON.stringify(s);
 // What the page must show before the screen counts as open (derived from the hash, written for the 1.1 markup).
 export function readyExpr(hash) {
   let m;
+  if (/\?show=\w+$/.test(hash)) return `!!document.querySelector('.papers-filter .tab.active[href=${esc(hash)}]')`; // a Papers filter (C10): that filter is the active one
   if ((m = /^#\/dept\/(\d+)\/(\w+)/.exec(hash))) return `!!document.querySelector('.shell .tabs .tab.active[href=${esc(`#/dept/${m[1]}/${m[2]}`)}]')`;
   if ((m = /^#\/setup\/(\w+)/.exec(hash)) || (m = /^#\/logins\/(\w+)/.exec(hash))) return `!!document.querySelector('.shell .tabs .tab.active[href=${esc(hash)}]')`;
   if ((m = /^#\/project\/(\d+)\/(\w+)/.exec(hash))) return `!!document.querySelector('#drawer-root .tab.active[href=${esc(hash)}]')`;

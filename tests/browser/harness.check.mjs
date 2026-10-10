@@ -215,7 +215,7 @@ test('the screen list covers every role, with unique kebab-case names and the pi
     for (const s of list) { assert.match(s.name, /^[a-z0-9]+(-[a-z0-9]+)*$/, `${who}/${s.name}`); assert.match(s.hash, /^#\//, `${who}/${s.name}`); }
   }
   const admin = ROLE_SCREENS.admin.map((s) => s.name);
-  for (const must of ['overview', 'activity', 'logins-signins', 'logins-sessions', 'papers','finance-overview-ar', 'finance-overview-en', 'setup-people', 'setup-tasks', 'setup-departments', 'setup-email', 'setup-backup', 'setup-access', 'setup-branding',
+  for (const must of ['overview', 'activity', 'logins-signins', 'logins-sessions', 'papers', 'papers-department', 'papers-company', 'finance-overview-ar', 'finance-overview-en', 'setup-people', 'setup-tasks', 'setup-departments', 'setup-email', 'setup-backup', 'setup-access', 'setup-branding',
     'project-1-overview', 'project-1-tasks', 'project-5-levels', 'project-1-papers', 'project-1-problems', 'project-1-requests', 'project-1-shots', 'project-1-finance', 'mkt-project-1', 'dept-marketing-marketing-trading', 'dept-accounting-accounting-pnl']) assert.ok(admin.includes(must), `admin is missing ${must}`);
 });
 

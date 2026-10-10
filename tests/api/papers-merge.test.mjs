@@ -39,7 +39,7 @@ after(async () => { await demo.stop(); assert.deepEqual(demo.errors(), []); });
 test('GET /api/papers: the coordinator and CEO get every paper and every document, with department and project names', async () => {
   for (const w of ['admin', 'ceo']) {
     const r = ok(await C[w].req('GET', '/api/papers'));
-    assert.deepEqual(Object.keys(r).sort(), ['documents', 'papers']);
+    assert.deepEqual(Object.keys(r).sort(), ['documents', 'papers', 'papers_limit']); assert.equal(r.papers_limit, 500);
     for (const id of [F.designProj, F.designDept, F.siteProj, F.siteDept]) assert.ok(ids(r.papers).includes(id), `${w}: paper ${id}`);
     for (const id of [F.designDoc, F.siteDoc, F.mktDoc, F.companyDoc]) assert.ok(ids(r.documents).includes(id), `${w}: document ${id}`);
     assert.ok(r.papers.every((f) => f.kind === 'paper') && r.documents.every((f) => f.kind === 'document'), 'each list holds its own kind only');
@@ -127,17 +127,17 @@ test('notification links open the merged Papers page with the right filter', asy
   await quiet('dmem', 'dlead', 'ceo');
   // a department document, a company document
   const dd = await up('admin', `kind=document&department=${DESIGN}&title=A8%20link%20dept%20doc`, 'a8-l1.pdf');
-  let n = await one('dmem', /A8 link dept doc/); assert.equal(n.link, '#/papers?show=department'); assert.equal(n.can_open, true);
-  assert.equal((await one('ceo', /A8 link dept doc/)).link, '#/papers?show=department');
+  let n = await one('dmem', /A8 link dept doc/); assert.equal(n.link, '#/documents?show=department'); assert.equal(n.can_open, true);
+  assert.equal((await one('ceo', /A8 link dept doc/)).link, '#/documents?show=department');
   await quiet('dmem', 'dlead', 'ceo');
   const cd = await up('admin', 'kind=document&department=all&title=A8%20link%20company%20doc', 'a8-l2.pdf');
-  n = await one('dmem', /A8 link company doc/); assert.equal(n.link, '#/papers?show=company');
+  n = await one('dmem', /A8 link company doc/); assert.equal(n.link, '#/documents?show=company');
   await quiet('dmem', 'dlead', 'ceo');
   // removed
   ok(await C.admin.req('DELETE', `/api/files/${dd}`));
-  assert.equal((await one('dmem', /^Document removed: A8 link dept doc$/)).link, '#/papers?show=department');
+  assert.equal((await one('dmem', /^Document removed: A8 link dept doc$/)).link, '#/documents?show=department');
   ok(await C.admin.req('DELETE', `/api/files/${cd}`));
-  assert.equal((await one('dmem', /^Document removed: A8 link company doc$/)).link, '#/papers?show=company');
+  assert.equal((await one('dmem', /^Document removed: A8 link company doc$/)).link, '#/documents?show=company');
   // a department paper (no project) opens the Projects filter of that department; a project paper stays in its project
   await quiet('dlead');
   await up('dmem', `kind=paper&department=${DESIGN}&title=A8%20link%20dept%20paper`, 'a8-l3.pdf');
@@ -145,4 +145,21 @@ test('notification links open the merged Papers page with the right filter', asy
   await quiet('dlead');
   await up('dmem', `kind=paper&project=${designP}&title=A8%20link%20project%20paper`, 'a8-l4.pdf');
   assert.equal((await one('dlead', /uploaded A8 link project paper/)).link, `#/project/${designP}/papers`);
+});
+
+// Fix round M1: a rollback to 1.1 must never leave a dead link. 1.1's router drops the ?query and knows '#/documents' (everyone),
+// '#/dept/<id>/papers' and '#/project/<id>/papers'; it has no '#/papers'. Every paper and document notification stored so far uses one of those.
+test('stored paper and document links are addresses 1.1 also opens', () => {
+  const rows = withDb(demo.dataDir, (db) => db.prepare(`SELECT type, link FROM notifications WHERE type IN ('paper','document')`).all());
+  assert.ok(rows.some((r) => r.type === 'document') && rows.some((r) => r.type === 'paper'), `${rows.length} rows`);
+  for (const r of rows) {
+    assert.match(r.link, /^#\/(documents|dept\/\d+\/papers|project\/\d+\/papers)(\?show=(department|company|projects))?$/, `${r.type}: ${r.link}`);
+    if (r.type === 'document') assert.match(r.link, /^#\/documents\?show=(department|company)$/, r.link);
+  }
+});
+
+test('fix M2: each reply says how many papers its list can hold', async () => {
+  assert.equal(ok(await C.dmem.req('GET', '/api/papers')).papers_limit, 200);
+  assert.equal(ok(await C.dmem.req('GET', `/api/departments/${DESIGN}/workspace`)).papers_limit, 200);
+  assert.equal(ok(await C.ceo.req('GET', '/api/papers')).papers_limit, 500);
 });

@@ -323,8 +323,8 @@ function readers(ids) {
 // C11 (Task A4): who can open the page a notification links to? The last check in notify(), so a mistake in a route can never tell
 // someone about another department's item or hand them a link that leads nowhere. A department page needs that department (or the
 // coordinator and CEO); a project page the project's department (canOpenLink, Task 22); a content page Marketing and a project of the
-// content feed; Finance needs Accounting; Overview, Activity and Sign-ins the Overview; Setup the coordinator or CEO. '#/', '#/papers'
-// (C10: each person's own Papers; the old '#/documents' too) and an empty link open for everyone. Fix round M1: everything about the link is read once per call; the returned test (u) => boolean
+// content feed; Finance needs Accounting; Overview, Activity and Sign-ins the Overview; Setup the coordinator or CEO. '#/', '#/documents'
+// (C10: each person's own Papers, as '#/papers' is) and an empty link open for everyone. Fix round M1: everything about the link is read once per call; the returned test (u) => boolean
 // then costs nothing per recipient.
 function linkGate(link) {
   const m = /^#\/([a-z]+)(?:\/(\d+))?/.exec(String(link || '')); if (!m) return () => true;
@@ -927,10 +927,14 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
       JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
       WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id))),
     papers: withSeen(ctx.user, 'file', withProjectVisible(ctx.user, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
-      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT 200`, id)), fileSeen),
+      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT ${PAPERS_DEPT_LIMIT}`, id)), fileSeen),
+    papers_limit: PAPERS_DEPT_LIMIT, // C10 fix M2: the app says "Showing the newest 200" when the list is full
     documents: (!isOversight(ctx.user) && !deptMods(id).includes('documents')) ? [] : documentRows(ctx.user, id), // A5: the Documents tool applies here too
   };
 });
+// C10 fix M2: the newest papers a list carries (a department's own, or every department's for the coordinator and CEO); papers_limit in the
+// reply lets the app say so when a list is full. Every paper of a project is still on that project's own Papers tab (no limit).
+const PAPERS_DEPT_LIMIT = 200, PAPERS_ALL_LIMIT = 500;
 function documentRows(user, deptId) {
   const scope = isOversight(user) && deptId == null ? '1=1' : '(f.department_id IS NULL OR f.department_id=?)';
   const params = isOversight(user) && deptId == null ? [] : [deptId ?? user.department_id];
@@ -943,12 +947,12 @@ route('GET', '/api/documents', (ctx) => ({ documents: (!isOversight(ctx.user) &&
 // switches between. The data stays in its own kinds. C11: anyone else gets exactly what their own department's workspace sends (its
 // papers; its documents and the company ones while the Documents tool is on), so nothing of another department ever arrives here.
 route('GET', '/api/papers', (ctx) => {
-  const u = ctx.user, ov = isOversight(u);
+  const u = ctx.user, ov = isOversight(u), limit = ov ? PAPERS_ALL_LIMIT : PAPERS_DEPT_LIMIT;
   const papers = !ov && u.department_id == null ? [] : withSeen(u, 'file', withProjectVisible(u, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name, d.name AS department_name
     FROM files f JOIN users u ON u.id=f.uploaded_by LEFT JOIN projects p ON p.id=f.project_id LEFT JOIN departments d ON d.id=f.department_id
-    WHERE f.kind='paper' AND ${ov ? '1=1' : 'f.department_id=?'} ORDER BY f.created_at DESC LIMIT ${ov ? 500 : 200}`, ...(ov ? [] : [u.department_id]))), fileSeen);
+    WHERE f.kind='paper' AND ${ov ? '1=1' : 'f.department_id=?'} ORDER BY f.created_at DESC LIMIT ${limit}`, ...(ov ? [] : [u.department_id]))), fileSeen);
   const documents = (!ov && !deptMods(u.department_id).includes('documents')) ? [] : documentRows(u, ov ? null : u.department_id);
-  return { papers, documents };
+  return { papers, papers_limit: limit, documents };
 });
 
 // ---------------------------------------------------------------- projects
@@ -1270,10 +1274,12 @@ function finishFileUpload(ctx, plan, stored, size) {
   return { id: fid, name: original, size };
 }
 // C10 (Task A8): links into the one Papers place. A project paper opens in its project; a department paper on its department's Papers
-// tab with the Projects filter. A document opens the Papers page with its filter: '#/papers' is the company-wide page for the coordinator
-// and CEO and, for everyone else, their own department's Papers tab (the app's router), so one link fits every recipient.
+// tab with the Project papers filter. A document opens the Papers page with its filter. Fix round M1: every stored link is also an
+// address 1.1 knows (1.1 drops the ?query), so a rollback never leaves a dead link: '#/documents?show=…' is 1.1's Documents page, and in 1.2
+// the router moves it to '#/papers?show=…' (the company-wide page for the coordinator and CEO, everyone else's own department's Papers tab),
+// so one link fits every recipient. '#/dept/<id>/papers' and '#/project/<id>/papers' are 1.1's Papers tabs.
 const paperLink = (did, pid) => (pid ? `#/project/${pid}/papers` : `#/dept/${did}/papers?show=projects`);
-const docLink = (did) => `#/papers?show=${did == null ? 'company' : 'department'}`;
+const docLink = (did) => `#/documents?show=${did == null ? 'company' : 'department'}`;
 // A5: only people who can open documents are told about them (the coordinator and CEO always can). did null = shared with everyone.
 const docPeople = (did) => (did == null ? q.all(`SELECT id, role, department_id FROM users WHERE active=1`) : q.all(`SELECT id, role, department_id FROM users WHERE active=1 AND (department_id=? OR role IN ('admin','ceo'))`, did))
   .filter((x) => isOversight(x) || deptMods(x.department_id).includes('documents')).map((x) => x.id);
