@@ -1,4 +1,4 @@
-/* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Documents, Team, and Calls & visits. */
+/* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Papers (papers and documents, C10), Team, and Calls & visits. */
 import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
 import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink } from './format.js';
 import { reqRow, escRow, projectOptions, seenOf } from './requests.js';
@@ -92,13 +92,13 @@ async function viewDept(id, tab) {
   const openProb = d.escalations.filter((e) => e.status === 'open').length;
   const mods = toolsOf(dep); // C3: the tools shown. Team only with two or more active people (dep.team_count), for everyone including the coordinator and CEO
   // M6: without the Problems tool, the open problems shown on the Requests tab count there
-  const counts = { projects: d.projects.length, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: d.papers.length, log: d.logs.length, documents: d.documents.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
+  const counts = { projects: d.projects.length, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: ((dep.modules || []).includes('papers') ? d.papers.length : 0) + ((dep.modules || []).includes('documents') ? d.documents.length : 0), log: d.logs.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
   const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
   if (!tabs.some((t) => t[0] === tab)) { // a tab this department does not show (an old #/dept/<id>/team address, or a tool since switched off): its main tool, and the address says so
     const wanted = tab; tab = firstToolOf(dep);
     if (tab && location.hash.split('?')[0] === `#/dept/${dep.id}/${wanted}`) { history.replaceState(null, '', `#/dept/${dep.id}/${tab}`); S.baseParts = ['dept', String(dep.id), tab]; S.baseQ = ''; }
   }
-  let body = '';
+  let body = '', paper = null; // paper: the Papers tab's filter, list and main action (C10)
   if (!tab) body = `<div class="panel">${empty('Nothing to show in ' + esc(dep.name) + ' yet', (dep.modules || []).includes('team')
     ? 'The Team list appears when a second person joins. ' + (isOversight() ? 'Add people in Setup, under People.' : 'The coordinator adds people.')
     : (isOversight() ? 'Switch tools on in Setup, under Departments & tools.' : 'The coordinator switches tools on.'))}</div>`; // also when only project-level tools (Levels, Submissions) are on: they have no tab here
@@ -107,32 +107,55 @@ async function viewDept(id, tab) {
       <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list" data-opens>${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>
       <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>${problemsHere(dep, mods, d.escalations)}`;
   else if (tab === 'problems') body = `<div class="panel list" data-opens>${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems reported', 'Use “Report a problem” when something blocks the work.')}</div>`;
-  else if (tab === 'papers') body = `<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f, { project: true })).join('') : empty('No papers uploaded', 'Upload PDFs, photos and site papers from inside a project, or with the button above.')}</div>`;
-  else if (tab === 'documents') body = `<div class="panel list">${d.documents.length ? d.documents.map((f) => fileRow(f, { scope: true })).join('') : empty('No documents shared with ' + esc(dep.name))}</div><p class="hint mt-12">Vendor lists and resources shared by the coordinator or CEO. Every view and download is recorded.</p>`;
+  else if (tab === 'papers') { paper =papersPage(`#/dept/${dep.id}/papers`, { papers: d.papers, documents: d.documents }, PAPER_FILTERS.map(([k]) => k).filter((k) => (dep.modules || []).includes(k === 'projects' ? 'papers' : 'documents')), dep); body = paper.html; }
   else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span class="fin-door-t"><b>Finance board:</b> income, expenses, cash, budgets and project margins</span><span class="btn sm">Open ${icon('arrow-right', { dir: true })}</span></a>` + await accountingView(dep, S.accSub || 'journal');
   else if (tab === 'marketing') body = await marketingView(dep, S.mktSub || 'pipeline');
   else if (tab === 'shots') body = await shotsTabView(dep);
   else if (tab === 'log') body = logSearchBox(dep.id, d.logs.length) + `<div class="panel list" data-log-list>${logRows(d.logs, false)}</div>`;
   else if (tab === 'team') body = `<div class="panel list">${d.members.map(teamRow).join('') || empty('No one in this department yet')}</div>`;
   const has = (m) => mods.includes(m);
-  const actions = `<div class="row">${canCreate && has('projects') ? `<button class="btn ${tab === 'projects' ? 'primary' : ''}" data-act="new-project" data-dept="${dep.id}">New project</button>` : ''}${tab === 'log' ? `<button class="btn primary" data-act="new-log" data-dept="${dep.id}">Log a call or visit</button>` : ''}${tab === 'accounting' ? `<button class="btn primary" data-act="new-entry">New journal entry</button>` : ''}${has('requests') ? `<button class="btn ${tab === 'requests' ? 'primary' : ''}" data-act="new-request" data-from="${dep.id}">New request</button>` : ''}${has('problems') ? `<button class="btn ${tab === 'problems' ? 'primary' : ''}" data-act="new-problem" data-dept="${dep.id}">Report a problem</button>` : ''}${tab === 'papers' ? `<button class="btn primary" data-act="upload-paper" data-dept="${dep.id}">Upload paper</button>` : ''}</div>`;
+  const actions = `<div class="row">${canCreate && has('projects') ? `<button class="btn ${tab === 'projects' ? 'primary' : ''}" data-act="new-project" data-dept="${dep.id}">New project</button>` : ''}${tab === 'log' ? `<button class="btn primary" data-act="new-log" data-dept="${dep.id}">Log a call or visit</button>` : ''}${tab === 'accounting' ? `<button class="btn primary" data-act="new-entry">New journal entry</button>` : ''}${has('requests') ? `<button class="btn ${tab === 'requests' ? 'primary' : ''}" data-act="new-request" data-from="${dep.id}">New request</button>` : ''}${has('problems') ? `<button class="btn ${tab === 'problems' ? 'primary' : ''}" data-act="new-problem" data-dept="${dep.id}">Report a problem</button>` : ''}${paper ? paper.action : ''}</div>`;
   return { after: () => { projFilter(); logInit(dep.id); }, topClass: tab === 'marketing' ? 'compact' : '',
     eyebrow: 'Department', title: esc(dep.name), sub: leads.length ? 'Lead: ' + leads.map((l) => esc(l.name)).join(', ') : 'No lead assigned yet', actions,
     html: `<div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/dept/${dep.id}/${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>${body}`,
   };
 }
-async function viewDocuments() {
-  const d = await api.get('/api/documents');
-  const upload = isOversight() ? `<div class="panel mb-24"><div class="panel-head"><h3>Share a document</h3><span class="muted small">Vendor lists, price sheets, resources</span></div>
-    <form class="panel-body" data-form="upload-document"><div class="two"><label class="field"><span>Title</span><input class="input" name="title" placeholder="e.g. Approved vendor list 2026" required></label>
-    <label class="field"><span>Who can see it</span><select class="select" name="department">${deptOptions('all', true)}</select></label></div>${dropzone('Drop the file here or click to choose', true)}<div class="form-error"></div>
-    <div class="form-actions"><button class="btn primary" type="submit">Share document</button></div></form></div>` : '';
-  return { eyebrow: 'Shared resources', title: 'Documents', sub: isOversight() ? 'Everything shared with the departments. Every view and download is recorded in the activity feed.' : 'Shared with your department by the coordinator and CEO.',
-    html: `${upload}<div class="panel list">${d.documents.length ? d.documents.map((f) => fileRow(f, { scope: true })).join('') : empty('No documents shared yet')}</div>` };
+// C10 (Task A8): Papers, the one place for papers and documents (the data stays in its own kinds: files of kind 'paper' and 'document').
+// Its filter: Projects (papers: the department's own, or every department's on the company-wide page), Department documents and Company
+// documents (documents with and without a department). A department offers Projects with the Papers tool and the two documents filters
+// with the Documents tool; the company-wide page offers all three. The address names the filter (?show=); without one, the first filter
+// with items opens, otherwise the first offered. show=documents (an old Documents address) opens Department documents, or Company documents
+// when only those have items, and the address is corrected to say so. Upload rules are unchanged: Upload paper (the Papers tool, in a
+// department) on Projects; Share a document (the coordinator and CEO only) on the documents filters, and everywhere on the company-wide page.
+const PAPER_FILTERS = [['projects', 'Projects'], ['department', 'Department documents'], ['company', 'Company documents']];
+function papersPage(base, d, offered, dep) {
+  const lists = { projects: d.papers, department: d.documents.filter((f) => f.department_id != null), company: d.documents.filter((f) => f.department_id == null) };
+  const want = new URLSearchParams(S.baseQ || '').get('show');
+  let show = offered.includes(want) ? want : null;
+  if (want === 'documents') show = ['department', 'company'].find((k) => offered.includes(k) && lists[k].length) || (offered.includes('department') ? 'department' : null);
+  show = show || offered.find((k) => lists[k].length) || offered[0] || 'projects';
+  if (want === 'documents' && location.hash.split('?')[0] === base) { history.replaceState(null, '', `${base}?show=${show}`); S.baseQ = `show=${show}`; }
+  const strip = offered.length > 1 ? `<div class="tabs sub papers-filter" role="group" aria-label="Show">${offered.map((k) => { const on = k === show, n = lists[k].length;
+    return `<a class="tab ${on ? 'active' : ''}" href="${esc(base)}?show=${k}"${on ? ' aria-current="true"' : ''}>${PAPER_FILTERS.find((x) => x[0] === k)[1]}${n ? `<span class="count">${n}</span>` : ''}</a>`; }).join('')}</div>` : '';
+  const rows = lists[show] || [];
+  const list = show === 'projects'
+    ? (rows.length ? rows.map((f) => fileRow(f, { project: true, scope: !dep })).join('') : empty('No papers uploaded', dep ? 'Upload PDFs, photos and site papers from inside a project, or with the button above.' : 'Papers uploaded in the departments and their projects appear here.'))
+    : (rows.length ? rows.map((f) => fileRow(f, { scope: true })).join('') : empty(show === 'company' ? 'No company documents yet' : dep ? `No documents for ${esc(dep.name)} yet` : 'No department documents yet', 'The coordinator and CEO share vendor lists and resources here.'));
+  const hint = show === 'projects' ? '' : '<p class="hint mt-12">Shared by the coordinator or CEO. Every view and download is recorded.</p>';
+  const action = isOversight() && (!dep || show !== 'projects') ? `<button class="btn primary" data-act="share-document" data-dept="${dep && show === 'department' ? dep.id : 'all'}">Share a document</button>`
+    : dep && show === 'projects' && (dep.modules || []).includes('papers') ? `<button class="btn primary" data-act="upload-paper" data-dept="${dep.id}">Upload paper</button>` : '';
+  return { show, action, html: `${strip}<div class="panel list">${list}</div>${hint}` };
+}
+// The company-wide Papers page: the coordinator's and CEO's menu link (anyone else is sent to their own department's Papers tab, core.js).
+async function viewPapers() {
+  const d = await api.get('/api/papers');
+  const page = papersPage('#/papers', d, isOversight() ? PAPER_FILTERS.map(([k]) => k) : ['department', 'company'], null);
+  return { title: 'Papers', sub: isOversight() ? 'Project papers from every department, and the documents shared with them. Every view and download is recorded in the activity feed.' : 'Documents shared by the coordinator and CEO.',
+    actions: page.action ? `<div class="row">${page.action}</div>` : '', html: page.html };
 }
 
 VIEWS.dept = (a, b) => viewDept(Number(a), b || firstTool(a)); // a department opens on its main tool (Accounting and Marketing first, then the standard order)
-VIEWS.documents = () => viewDocuments();
+VIEWS.papers = () => viewPapers();
 
 Object.assign(ACT, {
   'toggle-archived': (el) => { SHOW_ARCH[el.dataset.dept] = !SHOW_ARCH[el.dataset.dept]; reload(); },
@@ -141,6 +164,12 @@ Object.assign(ACT, {
     ${pid ? `<input type="hidden" name="project_id" value="${pid}">` : `<label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">Not tied to a project</option>${projectOptions()}</select></label>`}
     <label class="field"><span>Title</span><input class="input" name="title" placeholder="e.g. Floor 2 electrical drawing, rev B" required></label>${dropzone('Drop the file here or click to choose', true)}
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Upload</button></div></form>`); },
+  // C10: sharing a document (the coordinator and CEO; the server refuses anyone else) from the Papers page. Who can see it starts as the
+  // filter it was opened from: this department, or all departments.
+  'share-document': (el) => modal(`<h2>Share a document</h2><p class="lead">Vendor lists, price sheets and resources. Every view and download is recorded.</p><form data-form="upload-document">
+    <label class="field"><span>Title</span><input class="input" name="title" placeholder="e.g. Approved vendor list 2026" required></label>
+    <label class="field"><span>Who can see it</span><select class="select" name="department">${deptOptions(el.dataset.dept || 'all', true)}</select></label>${dropzone('Drop the file here or click to choose', true)}
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Share document</button></div></form>`),
   'file-del': (el) => confirmModal('Delete this file?', 'It is removed from the system for everyone.', 'Delete', async () => { await api.del(`/api/files/${el.dataset.id}`); toast('File deleted'); reload(); }, true),
   'new-log': (el) => modal(`<h2>Log a call or visit</h2><p class="lead">Recorded with your name and the time. The coordinator can see every entry.</p><form data-form="add-log"><input type="hidden" name="department_id" value="${el.dataset.dept}">
     <label class="field"><span>Type</span><select class="select" name="kind">${Object.entries(LOG_KIND).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
@@ -160,7 +189,7 @@ Object.assign(FORM, {
   'add-log': async (f, d) => { await api.post('/api/logs', d); after('Saved to the log'); },
   'edit-log': async (f, d) => { await api.patch(`/api/logs/${d.id}`, { kind: d.kind, contact: d.contact, phone: d.phone, subject: d.subject, notes: d.notes }); after('Entry updated'); },
   'upload-paper': async (f, d) => { const up = await withFile(f, { kind: 'paper', project: d.project_id || '', department: d.department_id || (S.proj ? S.proj.project.department_id : ''), title: d.title }); if (!up) throw new Error('Choose a file to upload.'); after('Paper uploaded'); },
-  'upload-document': async (f, d) => { const up = await withFile(f, { kind: 'document', department: d.department, title: d.title }); if (!up) throw new Error('Choose a file to upload.'); f.reset(); toast('Document shared'); reload(); },
+  'upload-document': async (f, d) => { const up = await withFile(f, { kind: 'document', department: d.department, title: d.title }); if (!up) throw new Error('Choose a file to upload.'); after('Document shared'); },
 });
 document.addEventListener('input', (ev) => { if (ev.target.matches('[data-filter=projects]')) projFilter();
   if (ev.target.matches('[data-log-q]')) { const dep = ev.target.dataset.dept; LQ[dep] = ev.target.value; clearTimeout(logTimer); logTimer = setTimeout(() => logSearch(dep, ev.target.value.trim()), 250); } });

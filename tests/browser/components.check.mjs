@@ -69,7 +69,7 @@ const drawerActs = (id, tabs) => Object.fromEntries(tabs.map((t) => [`project-${
 const ACC_ACTS = Object.fromEntries(['journal', 'accounts', 'trial', 'pnl'].map((s) => [`dept-accounting-accounting-${s}`, 'app']));
 // every Finance page (Task 18): "New entry" is its one gold button
 const FIN_ACTS = Object.fromEntries(['overview', 'projects', 'journal', 'accounts', 'trial', 'pnl'].flatMap((s) => ['ar', 'en'].map((l) => [`finance-${s}-${l}`, 'app'])));
-const OVERSIGHT_ACTS = { documents: 'app', ...FIN_ACTS,...deptActs('design', ['projects', 'requests', 'problems', 'papers']), 'dept-reception-log': 'app', ...ACC_ACTS,
+const OVERSIGHT_ACTS = { papers: 'app',...FIN_ACTS,...deptActs('design', ['projects', 'requests', 'problems', 'papers']), 'dept-reception-log': 'app', ...ACC_ACTS,
   'dept-marketing-marketing-trading': 'app', 'dept-marketing-marketing-podcast': 'app', ...drawerActs(1, ['tasks', 'papers', 'problems', 'requests']), ...drawerActs(5, ['levels']), 'mkt-project-1': 'app' };
 const EXACT = {
   admin: { ...OVERSIGHT_ACTS, ...Object.fromEntries(['people', 'departments', 'email', 'backup', 'access', 'branding'].map((s) => [`setup-${s}`, 'app'])) },
@@ -319,7 +319,7 @@ test('phone 390: the Overview numbers sit in two equal columns; the notification
     assert.ok(Math.abs(n.l - 16) <= 0.5 && Math.abs(n.r - 16) <= 0.5, 'margins ' + J(n));
     await page.click('[data-act=notif-close]');
     // every phone header: menu and bell on the first line, the title on a full-width line of its own
-    for (const [hash, ready] of [['#/overview', `!!document.querySelector('.shell .stats .stat')`], [`#/dept/${DESIGN}/projects`, `!!document.querySelector('.shell .tabs .tab.active')`], ['#/setup/people', `!!document.querySelector('.shell table.tbl')`], ['#/documents', `!!document.querySelector('.shell h1')`], ['#/mkt/1', `!!document.querySelector('.top-actions a.btn')`]]) {
+    for (const [hash, ready] of [['#/overview', `!!document.querySelector('.shell .stats .stat')`], [`#/dept/${DESIGN}/projects`, `!!document.querySelector('.shell .tabs .tab.active')`], ['#/setup/people', `!!document.querySelector('.shell table.tbl')`], ['#/papers', `!!document.querySelector('.shell h1')`], ['#/mkt/1', `!!document.querySelector('.top-actions a.btn')`]]) {
       await goHash(page, hash, ready);
       const h = await page.eval(`(() => { const t = document.querySelector('.top-title').getBoundingClientRect(), m = document.querySelector('.menu-btn').getBoundingClientRect(), b = document.querySelector('.bell').getBoundingClientRect(); return { w: t.width, iw: innerWidth, titleTop: t.top, menuBottom: m.bottom, bellBottom: b.bottom }; })()`);
       assert.ok(h.w >= 0.6 * h.iw, `${hash}: the title is ${h.w}px wide on a ${h.iw}px phone`);

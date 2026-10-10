@@ -13,14 +13,15 @@ export const SIGNIN_SIZES = [[1920, 1080], [1366, 768], [390, 844], [375, 667]];
 export const DEPTS = { design: 1, site: 2, installation: 3, marketing: 4, sales: 5, accounting: 6, reception: 7 };
 // the tool tabs each department shows (its tools, in the app's own tab order). C3 (acceptance round 1): the Team tab shows only in a
 // department with two or more active people, and the demo has two only in Design and Site, so every other department lists no Team screen.
+// C10 (Task A8): Documents is part of Papers, so there is no Documents tab; Marketing (Documents tool, no Papers tool) shows Papers.
 export const DEPT_TABS = { // harness.check.mjs asserts the Team entries below match team_count from the API
-  design: ['projects', 'shots', 'requests', 'problems', 'papers', 'documents', 'team'],
-  site: ['projects', 'shots', 'requests', 'problems', 'papers', 'documents', 'team'],
-  installation: ['projects', 'shots', 'requests', 'problems', 'papers', 'documents'],
-  marketing: ['projects', 'marketing', 'requests', 'problems', 'documents'],
-  sales: ['projects', 'requests', 'problems', 'papers', 'documents'],
-  accounting: ['projects', 'accounting', 'requests', 'problems', 'papers', 'documents'],
-  reception: ['log', 'requests', 'papers', 'documents'],
+  design: ['projects', 'shots', 'requests', 'problems', 'papers', 'team'],
+  site: ['projects', 'shots', 'requests', 'problems', 'papers', 'team'],
+  installation: ['projects', 'shots', 'requests', 'problems', 'papers'],
+  marketing: ['projects', 'marketing', 'requests', 'problems', 'papers'],
+  sales: ['projects', 'requests', 'problems', 'papers'],
+  accounting: ['projects', 'accounting', 'requests', 'problems', 'papers'],
+  reception: ['log', 'requests', 'papers'],
 };
 const ACC_SUBS = ['journal', 'accounts', 'trial', 'pnl'];
 const MKT_SUBS = ['pipeline', 'trading', 'podcast'];
@@ -36,7 +37,8 @@ const overviewScreens = () => [
   { name: 'logins-signins', hash: '#/logins/signins' },
   { name: 'logins-sessions', hash: '#/logins/sessions' },
 ];
-const documentsScreen = () => ({ name: 'documents', hash: '#/documents' });
+// C10: the company-wide Papers page (the coordinator and CEO; everyone else has Papers as a department tab, in deptScreens)
+const papersScreen = () => ({ name: 'papers', hash: '#/papers' });
 const financeScreens = () => FIN_SUBS.flatMap((sub) => ['ar', 'en'].map((lang) => ({
   name: `finance-${sub}-${lang}`, hash: `#/finance/${sub}`, setup: click(`[data-act=fin-lang][data-v=${lang}]`), ready: `document.querySelector('.fin')?.getAttribute('lang') === '${lang}'`,
 })));
@@ -75,19 +77,19 @@ const logSearchScreen = () => ({ name: 'dept-reception-log-search', hash: '#/dep
   ready: `/ found$|^No entries match$/.test((document.querySelector('#app [data-log-count]')?.textContent || '').trim())` });
 
 export const ROLE_SCREENS = {
-  admin: [...overviewScreens(), documentsScreen(), ...financeScreens(), ...setupScreens(SETUP_SECTIONS), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject(),
+  admin: [...overviewScreens(), papersScreen(), ...financeScreens(), ...setupScreens(SETUP_SECTIONS), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject(),
     newProjectForm('design'), markDoneForm(), signForm(), logSearchScreen()],
   // the CEO does not see the Overview, Activity or Login activity unless the coordinator allows it, and Setup shows only the standard tasks
-  ceo: [documentsScreen(), ...financeScreens(), ...setupScreens(['tasks']), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject(), newProjectForm('design'), markDoneForm()],
-  dlead: [...deptScreens('design'), documentsScreen(), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), newProjectForm('design'), markDoneForm(), signForm(), submitForm()],
-  dmem: [...deptScreens('design'), documentsScreen(), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), signForm(), submitForm()],
-  slead: [...deptScreens('site'), documentsScreen(), ...drawerScreens(5, SITE_DRAWER_TABS), newProjectForm('site')],
-  smem: [...deptScreens('site'), documentsScreen(), ...drawerScreens(5, SITE_DRAWER_TABS)],
-  ilead: [...deptScreens('installation'), documentsScreen(), ...drawerScreens(4, SITE_DRAWER_TABS), newProjectForm('installation')],
-  sales: [...deptScreens('sales'), documentsScreen()],
-  mkt: [...deptScreens('marketing'), documentsScreen(), mktProject()],
-  acc: [...deptScreens('accounting'), documentsScreen(), ...financeScreens()],
-  rec: [...deptScreens('reception'), documentsScreen(), logSearchScreen()],
+  ceo: [papersScreen(), ...financeScreens(), ...setupScreens(['tasks']), ...ALL_DEPTS, ...OVERSIGHT_DRAWERS, mktProject(), newProjectForm('design'), markDoneForm()],
+  dlead: [...deptScreens('design'), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), newProjectForm('design'), markDoneForm(), signForm(), submitForm()],
+  dmem: [...deptScreens('design'), ...drawerScreens(1, ['overview', 'tasks', 'papers', 'problems', 'requests', 'shots']), signForm(), submitForm()],
+  slead: [...deptScreens('site'), ...drawerScreens(5, SITE_DRAWER_TABS), newProjectForm('site')],
+  smem: [...deptScreens('site'), ...drawerScreens(5, SITE_DRAWER_TABS)],
+  ilead: [...deptScreens('installation'), ...drawerScreens(4, SITE_DRAWER_TABS), newProjectForm('installation')],
+  sales: [...deptScreens('sales')],
+  mkt: [...deptScreens('marketing'), mktProject()],
+  acc: [...deptScreens('accounting'), ...financeScreens()],
+  rec: [...deptScreens('reception'), logSearchScreen()],
 };
 for (const who of Object.keys(DEMO)) if (!ROLE_SCREENS[who]) throw new Error(`ROLE_SCREENS has no entry for ${who}`);
 

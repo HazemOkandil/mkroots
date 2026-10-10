@@ -323,8 +323,8 @@ function readers(ids) {
 // C11 (Task A4): who can open the page a notification links to? The last check in notify(), so a mistake in a route can never tell
 // someone about another department's item or hand them a link that leads nowhere. A department page needs that department (or the
 // coordinator and CEO); a project page the project's department (canOpenLink, Task 22); a content page Marketing and a project of the
-// content feed; Finance needs Accounting; Overview, Activity and Sign-ins the Overview; Setup the coordinator or CEO. '#/', '#/documents'
-// and an empty link open for everyone. Fix round M1: everything about the link is read once per call; the returned test (u) => boolean
+// content feed; Finance needs Accounting; Overview, Activity and Sign-ins the Overview; Setup the coordinator or CEO. '#/', '#/papers'
+// (C10: each person's own Papers; the old '#/documents' too) and an empty link open for everyone. Fix round M1: everything about the link is read once per call; the returned test (u) => boolean
 // then costs nothing per recipient.
 function linkGate(link) {
   const m = /^#\/([a-z]+)(?:\/(\d+))?/.exec(String(link || '')); if (!m) return () => true;
@@ -938,6 +938,18 @@ function documentRows(user, deptId) {
     LEFT JOIN departments d ON d.id=f.department_id WHERE f.kind='document' AND ${scope} ORDER BY f.created_at DESC`, ...params), fileSeen);
 }
 route('GET', '/api/documents', (ctx) => ({ documents: (!isOversight(ctx.user) && !deptMods(ctx.user.department_id).includes('documents')) ? [] : documentRows(ctx.user, isOversight(ctx.user) ? null : ctx.user.department_id) }));
+// C10 (Task A8): Documents and Papers are one place called Papers. This is the company-level Papers page (the coordinator's and CEO's
+// menu link): papers (kind 'paper') and documents (kind 'document', department ones and company-wide ones), in the lists its filter
+// switches between. The data stays in its own kinds. C11: anyone else gets exactly what their own department's workspace sends (its
+// papers; its documents and the company ones while the Documents tool is on), so nothing of another department ever arrives here.
+route('GET', '/api/papers', (ctx) => {
+  const u = ctx.user, ov = isOversight(u);
+  const papers = !ov && u.department_id == null ? [] : withSeen(u, 'file', withProjectVisible(u, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name, d.name AS department_name
+    FROM files f JOIN users u ON u.id=f.uploaded_by LEFT JOIN projects p ON p.id=f.project_id LEFT JOIN departments d ON d.id=f.department_id
+    WHERE f.kind='paper' AND ${ov ? '1=1' : 'f.department_id=?'} ORDER BY f.created_at DESC LIMIT ${ov ? 500 : 200}`, ...(ov ? [] : [u.department_id]))), fileSeen);
+  const documents = (!ov && !deptMods(u.department_id).includes('documents')) ? [] : documentRows(u, ov ? null : u.department_id);
+  return { papers, documents };
+});
 
 // ---------------------------------------------------------------- projects
 route('POST', '/api/projects', (ctx) => {
@@ -1252,12 +1264,16 @@ function finishFileUpload(ctx, plan, stored, size) {
       { ...same, many: (n) => `${ctx.user.name} uploaded ${n} papers` });
   } else if (kind === 'document') {
     log(ctx.user, 'document_uploaded', { entity_type: 'file', entity_id: fid, department_id: did, detail: title || original });
-    notifyBatch(docPeople(did), 'document', `New document: ${title || original}`, did == null ? 'Shared with all departments' : `Shared with ${deptName(did)}`, `#/documents`, ctx.user.id,
+    notifyBatch(docPeople(did), 'document', `New document: ${title || original}`, did == null ? 'Shared with all departments' : `Shared with ${deptName(did)}`, docLink(did), ctx.user.id,
       { ...same, many: (n) => `${n} new documents` });
   }
   return { id: fid, name: original, size };
 }
-const paperLink = (did, pid) => (pid ? `#/project/${pid}/papers` : `#/dept/${did}/papers`);
+// C10 (Task A8): links into the one Papers place. A project paper opens in its project; a department paper on its department's Papers
+// tab with the Projects filter. A document opens the Papers page with its filter: '#/papers' is the company-wide page for the coordinator
+// and CEO and, for everyone else, their own department's Papers tab (the app's router), so one link fits every recipient.
+const paperLink = (did, pid) => (pid ? `#/project/${pid}/papers` : `#/dept/${did}/papers?show=projects`);
+const docLink = (did) => `#/papers?show=${did == null ? 'company' : 'department'}`;
 // A5: only people who can open documents are told about them (the coordinator and CEO always can). did null = shared with everyone.
 const docPeople = (did) => (did == null ? q.all(`SELECT id, role, department_id FROM users WHERE active=1`) : q.all(`SELECT id, role, department_id FROM users WHERE active=1 AND (department_id=? OR role IN ('admin','ceo'))`, did))
   .filter((x) => isOversight(x) || deptMods(x.department_id).includes('documents')).map((x) => x.id);
@@ -1303,7 +1319,7 @@ route('DELETE', '/api/files/:id', (ctx) => {
   // request's own file is the uploader's own business: only they are told, and only when someone else removed it.
   const label = f.title || f.original_name, by = `by ${ctx.user.name}`;
   if (f.kind === 'paper') notify([f.uploaded_by, ...oversightIds(), ...deptHeads(f.department_id)], 'paper', `Paper removed: ${label}`, by, paperLink(f.department_id, f.project_id), ctx.user.id);
-  else if (f.kind === 'document') notify([f.uploaded_by, ...docPeople(f.department_id)], 'document', `Document removed: ${label}`, by, '#/documents', ctx.user.id);
+  else if (f.kind === 'document') notify([f.uploaded_by, ...docPeople(f.department_id)], 'document', `Document removed: ${label}`, by, docLink(f.department_id), ctx.user.id);
   else notify([f.uploaded_by], 'file_removed', `Your file was removed: ${label}`, by, f.project_id ? `#/project/${f.project_id}/tasks` : '#/', ctx.user.id);
   return { ok: true };
 });

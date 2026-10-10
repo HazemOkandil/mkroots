@@ -208,7 +208,7 @@ test('"Your access was updated" is for real access changes only', { timeout: 120
   try {
     await spyToasts(page); await syncMe(page); await page.settle();
     assert.deepEqual((await toasts(page)).filter((t) => t === ACCESS), [], 'nothing changed yet, nothing said');
-    assert.equal((await admin.req('PATCH', '/api/departments/1', { modules: mods.filter((m) => m !== 'papers') })).status, 200);
+    assert.equal((await admin.req('PATCH', '/api/departments/1', { modules: mods.filter((m) => m !== 'papers' && m !== 'documents') })).status, 200); // C10: Papers shows while either tool is on
     await syncMe(page); await page.settle(); await syncMe(page); await page.settle();
     assert.deepEqual((await toasts(page)).filter((t) => t === ACCESS), [ACCESS], 'said once');
     assert.equal(await page.eval(`!!document.querySelector('.tabs .tab[href="#/dept/1/papers"]')`), false, 'the tab is gone');

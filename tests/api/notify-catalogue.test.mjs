@@ -253,7 +253,7 @@ test('several documents shared together are one notification for each person who
   await quiet();
   for (const n of [1, 2]) ok(await c.admin.upload(`/api/upload?kind=document&department=${DESIGN}&title=A4%20doc%20${n}`, `a4-doc-${n}.pdf`, Buffer.from('%PDF doc ' + n)));
   const n = await one('dmem', /A4 doc|new documents/);
-  assert.equal(n.title, '2 new documents'); assert.equal(n.link, '#/documents');
+  assert.equal(n.title, '2 new documents'); assert.equal(n.link, '#/papers?show=department'); // C10 (Task A8): the merged Papers page, Department documents
   await none('smem', /A4 doc|new documents/);
 });
 
@@ -474,7 +474,7 @@ test('I2: a document removed, and someone else removing your own file, are told 
   const mine = ok(await c.dmem.upload('/api/upload?kind=submission', 'a4-draft-model.pdf', Buffer.from('%PDF m'))).id;
   await quiet();
   ok(await c.admin.req('DELETE', `/api/files/${doc}`));
-  for (const w of ['dmem', 'dlead', 'ceo']) assert.equal((await one(w, /^Document removed: A4 old vendors$/)).link, '#/documents');
+  for (const w of ['dmem', 'dlead', 'ceo']) assert.equal((await one(w, /^Document removed: A4 old vendors$/)).link, '#/papers?show=department'); // C10
   await none('smem', /A4 old vendors/); await none('admin', /A4 old vendors/);
   ok(await c.admin.req('DELETE', `/api/files/${mine}`));
   const n = await one('dmem', /^Your file was removed: a4-draft-model\.pdf$/);

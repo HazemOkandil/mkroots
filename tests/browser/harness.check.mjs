@@ -215,7 +215,7 @@ test('the screen list covers every role, with unique kebab-case names and the pi
     for (const s of list) { assert.match(s.name, /^[a-z0-9]+(-[a-z0-9]+)*$/, `${who}/${s.name}`); assert.match(s.hash, /^#\//, `${who}/${s.name}`); }
   }
   const admin = ROLE_SCREENS.admin.map((s) => s.name);
-  for (const must of ['overview', 'activity', 'logins-signins', 'logins-sessions', 'documents', 'finance-overview-ar', 'finance-overview-en', 'setup-people', 'setup-tasks', 'setup-departments', 'setup-email', 'setup-backup', 'setup-access', 'setup-branding',
+  for (const must of ['overview', 'activity', 'logins-signins', 'logins-sessions', 'papers','finance-overview-ar', 'finance-overview-en', 'setup-people', 'setup-tasks', 'setup-departments', 'setup-email', 'setup-backup', 'setup-access', 'setup-branding',
     'project-1-overview', 'project-1-tasks', 'project-5-levels', 'project-1-papers', 'project-1-problems', 'project-1-requests', 'project-1-shots', 'project-1-finance', 'mkt-project-1', 'dept-marketing-marketing-trading', 'dept-accounting-accounting-pnl']) assert.ok(admin.includes(must), `admin is missing ${must}`);
 });
 
@@ -231,7 +231,7 @@ test('shootAll writes one picture per screen and size, plus an index', async () 
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-shots-'));
   try {
     const sizes = [[1280, 800], [390, 844]];
-    const idx = await shootAll(demo, out, { sizes, who: ['rec', 'acc'], match: /^(dept-reception-log|dept-accounting-accounting-trial|finance-overview-ar|documents)$/, concurrency: 2 });
+    const idx = await shootAll(demo, out, { sizes, who: ['rec', 'acc'], match: /^(dept-reception-log|dept-accounting-accounting-trial|finance-overview-ar|dept-reception-papers|dept-accounting-papers)$/, concurrency: 2 }); // C10: Papers (with documents) is a department tab
     assert.equal(idx.count, 5 * 2); assert.equal(idx.shots.length, 10);
     for (const s of idx.shots) {
       assert.ok(fs.existsSync(path.join(out, s.file)), s.file); assert.equal(s.ready, true, `${s.who}/${s.name} did not open`); assert.equal(s.problem, false);
@@ -239,7 +239,7 @@ test('shootAll writes one picture per screen and size, plus an index', async () 
     }
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, 'index.json'), 'utf8')).shots.map((s) => s.file), idx.shots.map((s) => s.file));
     const ar = decodePng(fs.readFileSync(path.join(out, 'acc/finance-overview-ar-1280x800.png')));
-    const accDocs = decodePng(fs.readFileSync(path.join(out, 'acc/documents-1280x800.png')));
+    const accDocs = decodePng(fs.readFileSync(path.join(out, 'acc/dept-accounting-papers-1280x800.png')));
     assert.ok(diffRatio(ar, accDocs) > 0.02, 'different screens look different');
   } finally { fs.rmSync(out, { recursive: true, force: true }); }
 });

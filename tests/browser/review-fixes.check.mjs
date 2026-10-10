@@ -53,14 +53,16 @@ test('I1: with an Arabic (Egypt) browser, dates show Western digits and English 
 
 test('M1: an "access updated" refresh waits while someone is typing: the note shows instead, and Refresh redraws', { timeout: 60000 }, async () => {
   const mods = (await admin.req('GET', '/api/me')).json.all_departments.find((x) => x.id === DESIGN).modules;
-  assert.ok(mods.includes('documents'));
+  assert.ok(mods.includes('documents') && mods.includes('papers'));
+  // C10 (Task A8): the access change seen on screen is the Papers tab (shown while the Papers or the Documents tool is on), not a menu link
+  const PAPERS_TAB = `.tabs .tab[href="#/dept/${DESIGN}/papers"]`;
   const page = await openApp('dmem');
   try {
     await page.waitFor(`!!document.querySelector('#app [data-filter=projects]')`, 10000);
-    assert.equal(await page.eval(`!!document.querySelector('.rail a[href="#/documents"]')`), true);
+    assert.equal(await page.eval(`!!document.querySelector('${PAPERS_TAB}')`), true);
     await page.type('#app [data-filter=projects]', 'still typing');
     await page.eval(`window.__field = document.querySelector('#app [data-filter=projects]'); true`);
-    assert.equal((await admin.req('PATCH', `/api/departments/${DESIGN}`, { modules: mods.filter((m) => m !== 'documents') })).status, 200);
+    assert.equal((await admin.req('PATCH', `/api/departments/${DESIGN}`, { modules: mods.filter((m) => m !== 'documents' && m !== 'papers') })).status, 200);
     await page.eval(`import('/js/core.js').then((m) => m.syncMe())`); // what the 15-second poll calls
     await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.includes('Your access was updated by the coordinator'))`, 5000);
     assert.equal(await page.eval(`window.__field.isConnected && document.activeElement === window.__field && window.__field.value`), 'still typing', 'the page was not redrawn under the typing');
@@ -69,13 +71,13 @@ test('M1: an "access updated" refresh waits while someone is typing: the note sh
     assert.equal((await toasts(page)).filter((t) => t.includes('Your access was updated')).length, 1, 'said once, not on every poll');
     await page.click('#refresh-note [data-act=apply-refresh]');
     await page.waitFor(`!window.__field.isConnected && !!document.querySelector('.shell')`, 10000);
-    assert.equal(await page.eval(`!!document.querySelector('.rail a[href="#/documents"]')`), false, 'Refresh shows the new access');
+    assert.equal(await page.eval(`!!document.querySelector('${PAPERS_TAB}')`), false, 'Refresh shows the new access');
     assert.equal(await page.eval(`!!document.querySelector('#refresh-note')`), false);
     // at rest (nobody typing) the page still redraws by itself, as before
     await page.eval(`document.activeElement && document.activeElement.blur(); window.__shell = document.querySelector('.shell'); true`);
     assert.equal((await admin.req('PATCH', `/api/departments/${DESIGN}`, { modules: mods })).status, 200);
     await page.eval(`import('/js/core.js').then((m) => m.syncMe())`);
-    await page.waitFor(`!window.__shell.isConnected && !!document.querySelector('.rail a[href="#/documents"]')`, 10000);
+    await page.waitFor(`!window.__shell.isConnected && !!document.querySelector('${PAPERS_TAB}')`, 10000);
     assert.equal(await page.eval(`!!document.querySelector('#refresh-note')`), false);
     assert.deepEqual(clean(page), []);
   } finally { await admin.req('PATCH', `/api/departments/${DESIGN}`, { modules: mods }); await page.close(); }

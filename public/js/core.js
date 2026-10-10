@@ -29,12 +29,12 @@ export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role =
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
 export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team signs on to each one'], tasks: ['Submissions', 'The verified checklist inside each project'], levels: ['Levels & timelines', 'Progress % per stage, with dates you set'],
-  papers: ['Papers', 'Upload PDFs, photos and site papers'], requests: ['Requests', 'Ask other departments for things, with urgency'], problems: ['Problems', 'Report and escalate blockers'],
-  log: ['Calls & visits', 'Log phone calls, visits and papers received'], documents: ['Documents', 'Vendor lists and files you share'], team: ['Team', 'Who is in the department; shown once two people work there'],
+  papers: ['Papers', 'Project papers: PDFs, photos and site papers, under Papers'], requests: ['Requests', 'Ask other departments for things, with urgency'], problems: ['Problems', 'Report and escalate blockers'],
+  log: ['Calls & visits', 'Log phone calls, visits and papers received'], documents: ['Shared documents', 'Department and company documents from the coordinator and CEO, under Papers'], team: ['Team', 'Who is in the department; shown once two people work there'],
   accounting: ['Accounting', 'Chart of accounts, journal entries with verification, trial balance and P&L per project'],
   marketing: ['Content', 'Project pipeline, capture plans with review, photo and video library, trading devices and podcast'],
   shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'] };
-export const TAB_ORDER = ['projects', 'accounting', 'marketing', 'shots', 'log', 'requests', 'problems', 'papers', 'documents', 'team'];
+export const TAB_ORDER = ['projects', 'accounting', 'marketing', 'shots', 'log', 'requests', 'problems', 'papers', 'team']; // C10: Documents lives inside Papers
 export const modsOf = (id) => (S.allDepts.find((d) => d.id === Number(id)) || {}).modules || [];
 export const deptOf = (id) => S.allDepts.find((d) => d.id === id) || { name: 'Unknown', color: '#888' };
 export const canFinUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('accounting'));
@@ -46,7 +46,11 @@ export const LANDING_ORDER = ['accounting', 'marketing', ...TAB_ORDER.filter((m)
 // members) and sends the number with the department; the coordinator and CEO see the same rule and manage people in Setup → People.
 // `modules` itself stays as saved in Setup. toolsOf() is the list of tools a department actually shows, and landing never picks a hidden one.
 export const teamShown = (dep) => !!dep && (dep.modules || []).includes('team') && Number(dep.team_count) > 1;
-export const toolsOf = (dep) => ((dep && dep.modules) || []).filter((m) => m !== 'team' || teamShown(dep));
+// C10 (Task A8): Documents and Papers are one place called Papers. Its tab shows when the Papers tool (project papers) or the Documents tool
+// (department and company documents) is on; the two switches stay separate in Setup and in the stored list (1.1 reads them), and decide
+// which filters the Papers page offers (papersPage, dept.js).
+export const toolsOf = (dep) => { const l = ((dep && dep.modules) || []).filter((m) => m !== 'team' || teamShown(dep));
+  return l.includes('documents') && !l.includes('papers') ? l.map((m) => (m === 'documents' ? 'papers' : m)) : l.filter((m) => m !== 'documents'); };
 export const firstToolOf = (dep) => LANDING_ORDER.find((m) => toolsOf(dep).includes(m)) || ''; // '' = nothing to show yet
 export const firstTool = (deptId) => firstToolOf(S.allDepts.find((d) => d.id === Number(deptId)));
 // a department with the Levels tool opens its projects on Levels (site and installation work is tracked there), the others on Overview
@@ -54,8 +58,19 @@ export const projectDefaultTab = (deptId) => (modsOf(deptId).includes('levels') 
 export const homeParts = () => {
   if (seesOv()) return ['overview'];
   const id = isOversight() ? (S.depts[0] || {}).id : S.me.department_id;
-  return id == null ? ['documents'] : ['dept', String(id), firstTool(id)].filter(Boolean);
+  return id == null ? ['papers'] : ['dept', String(id), firstTool(id)].filter(Boolean);
 };
+// C10 (Task A8): the addresses that moved. The old Documents page and a department's Documents tab (also stored in notification links)
+// become Papers with show=documents (the page picks Department or Company documents); '#/papers' is the company-wide page for the
+// coordinator and CEO and everyone else's own department's Papers tab. Returns the address to show instead, or null.
+export function movedAddress(parts, query) {
+  const qs = new URLSearchParams(query); const docs = () => { if (!qs.has('show')) qs.set('show', 'documents'); };
+  const tail = () => (String(qs) ? '?' + qs : '');
+  if (parts[0] === 'documents') { docs(); return '#/papers' + tail(); }
+  if (parts[0] === 'dept' && parts[2] === 'documents') { docs(); return `#/dept/${parts[1]}/papers${tail()}`; }
+  if (parts[0] === 'papers' && !isOversight() && S.me.department_id != null) return `#/dept/${S.me.department_id}/papers${tail()}`;
+  return null;
+}
 export const parseHash = () => (location.hash || '').split('?')[0].replace(/^#\/?/, '').split('/').filter(Boolean);
 export const hashQuery = () => (location.hash || '').split('?')[1] || '';
 export const basePath = () => '#/' + (S.baseParts || []).join('/') + (S.baseQ ? '?' + S.baseQ : '');
@@ -134,6 +149,9 @@ export async function render() {
     return;
   }
   HOOKS.signinUnmount?.(); // signed in: the sign-in page's clock, streak and listeners stop
+  // C10: an old Documents address (a bookmark, or a notification link stored before 1.2) is replaced by its Papers address, so Back and
+  // Reload show the new one. At most twice: '#/documents' -> '#/papers?show=documents' -> a member's own department's Papers tab.
+  for (let i = 0, to; i < 2 && (to = movedAddress(parseHash(), hashQuery())); i++) history.replaceState(null, '', to);
   const parts = parseHash();
   const home = homeParts();
   if (parts[0] === 'project') {
@@ -145,7 +163,7 @@ export async function render() {
   let p = parts.length ? parts : home;
   if (!parts.length) history.replaceState(null, '', '#/' + home.join('/')); // the opening page shows its own address (Back never returns to a bare "#/")
   if (!isOversight()) {
-    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'documents' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI());
+    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'papers' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI()); // '#/papers' stays only for someone without a department
     if (!ok) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   } else if (!seesOv() && ['overview', 'activity', 'logins'].includes(p[0])) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   else if (p[0] === 'setup' && !isAdmin() && p[1] && p[1] !== 'tasks') p = ['setup'];
