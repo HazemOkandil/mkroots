@@ -300,10 +300,14 @@ function notify(userIds, type, title, body, link, exceptUserId, opts = {}) {
 }
 // Who gets a new item as major: the people who must act on it, or (nobody there, e.g. a department without a lead) the coordinator and CEO.
 const actors = (ids, exceptUserId) => { const l = ids.filter((id) => id != null && id !== exceptUserId); return l.length ? l : oversightIds(); };
+// C4/C7: the people who must answer a request: the receiving department's lead(s) and the tagged person (if still active), through actors().
+// The one place that decides it for a new request, a reopened one and the 12 h reminder (Task A4 changes the "no lead" rule here).
+const requestActors = (r, exceptUserId) => actors([...leadIds(r.to_department_id),
+  r.tagged_user_id && q.get(`SELECT id FROM users WHERE id=? AND active=1`, r.tagged_user_id) ? r.tagged_user_id : null], exceptUserId);
 // Controller ruling R1: once an item is dealt with (a request accepted, declined or done, a problem resolved, a submission verified,
 // returned or removed), its urgent alerts are read for everyone. A route that also sends a new urgent alert for the same item (a return)
 // calls this first. Only the unread major rows of that one item change; nothing is deleted. Task A3's reminder uses it too.
-const clearMajor = (type, id) => q.run(`UPDATE notifications SET read=1 WHERE major=1 AND read=0 AND entity_type=? AND entity_id=?`, type, id);
+const clearMajor = (type, id) => q.run(`UPDATE notifications SET read=1, read_at=? WHERE major=1 AND read=0 AND entity_type=? AND entity_id=?`, now(), type, id);
 function log(user, action, o = {}) {
   q.run(`INSERT INTO activity (user_id,action,entity_type,entity_id,department_id,project_id,detail,created_at) VALUES (?,?,?,?,?,?,?,?)`,
     user ? user.id : null, action, o.entity_type || '', o.entity_id ?? null, o.department_id ?? null, o.project_id ?? null, o.detail || '', now());
@@ -333,6 +337,12 @@ addCol('requests', 'done_file_id', 'INTEGER REFERENCES files(id) ON DELETE SET N
 // submission the row is about, so opening that item marks it read. users.sound_alerts: NULL (on) or 0/1, "Sound for urgent alerts" in My account.
 addCol('notifications', 'major', 'INTEGER'); addCol('notifications', 'entity_type', 'TEXT'); addCol('notifications', 'entity_id', 'INTEGER');
 addCol('users', 'sound_alerts', 'INTEGER');
+// Acceptance round 1, C4: notifications.read_at = when the row was marked read (the hourly sweep deletes rows read more than 24 h ago);
+// requests.reminded_at = when the 12 h urgent reminder went out in the request's current open period; requests.reopened_at = when the
+// coordinator or CEO last reopened it (a new 12 h clock). All NULL by default; 1.1 never reads or writes them.
+addCol('notifications', 'read_at', 'TEXT'); addCol('requests', 'reminded_at', 'TEXT'); addCol('requests', 'reopened_at', 'TEXT');
+// Every start: rows read before 1.2.0 (or by 1.1 after a rollback) have no read_at; they age from now instead of never.
+q.run(`UPDATE notifications SET read_at=? WHERE read_at IS NULL AND read=1`, now());
 addCol('projects', 'job_type', 'TEXT'); // 1.2 decision 16: 'clinic' | 'lab'; NULL (every project made before 1.2) means clinic, so no backfill is needed
 db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`); // cheap and index-free: runs on every start, only empty values are filled
 db.exec(`
@@ -737,7 +747,7 @@ route('POST', '/api/me/password', async (ctx) => {
     const cur = q.get(`SELECT active FROM users WHERE id=?`, uid);
     throw new HttpError(409, cur && cur.active ? 'Your password was changed by someone else just now. Sign in again.' : 'This account has been switched off. Ask the coordinator.');
   }
-  if (first) q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, uid); // what arrived before the first sign-in is not news
+  if (first) q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=?`, now(), uid); // what arrived before the first sign-in is not news
   return { ok: true };
 });
 
@@ -1190,7 +1200,7 @@ route('POST', '/api/requests', (ctx) => {
   log(ctx.user, 'request_sent', { entity_type: 'request', entity_id: r.lastInsertRowid, department_id: from, project_id: pid, detail: `${title} → ${deptName(to)}` });
   // C7: urgent for the receiving lead(s) and the tagged person (with neither, for the coordinator and CEO, who then answer it)
   notify([...oversightIds(), ...leadIds(to), tag], 'request', `Request from ${deptName(from)}: ${title}`, `Urgency ${urgency}/5 · ${ctx.user.name}`, `#/dept/${to}/requests`, ctx.user.id,
-    { major: actors([...leadIds(to), tag], ctx.user.id), entity: ['request', Number(r.lastInsertRowid)] });
+    { major: requestActors({ to_department_id: to, tagged_user_id: tag }, ctx.user.id), entity: ['request', Number(r.lastInsertRowid)] });
   return { id: r.lastInsertRowid };
 });
 // A13: what a request can move to. Only the coordinator or CEO can reopen one (status 'open').
@@ -1220,8 +1230,15 @@ route('PATCH', '/api/requests/:id', (ctx) => {
     status === 'accepted' ? u.id : status === 'open' ? null : r.accepted_by, status === 'accepted' ? stamp : status === 'open' ? null : r.accepted_at,
     finished ? u.id : null, finished ? stamp : null, doneFile ? doneFile.id : null, r.id);
   if (status !== 'open') clearMajor('request', r.id); // R1: accepted, declined or done: nobody is still alerted about it
+  // C4: a reopen (accepted, done or declined back to open) starts a new 12 h clock and a new open period for the reminder
+  const reopened = status === 'open' && r.status !== 'open';
+  if (reopened) q.run(`UPDATE requests SET reopened_at=?, reminded_at=NULL WHERE id=?`, stamp, r.id);
   log(u, 'request_' + status, { entity_type: 'request', entity_id: r.id, department_id: r.to_department_id, project_id: r.project_id, detail: r.title + (response ? ': ' + response : '') + (doneFile ? ` (file: ${doneFile.original_name})` : '') });
-  notify([r.created_by, ...leadIds(r.from_department_id), ...oversightIds()], 'request', `Request ${status}: ${r.title}`, `${u.name}${response ? ' — ' + response : ''}`, `#/dept/${r.from_department_id}/requests`, u.id, { entity: ['request', r.id] });
+  // ...and the people who must answer it are alerted again (major), exactly like a new request; they get no second, normal copy below
+  const alerted = reopened ? requestActors(r, u.id) : [];
+  if (reopened) notify(alerted, 'request', `Request reopened: ${r.title}`, `From ${deptName(r.from_department_id)} · urgency ${r.urgency}/5 · ${u.name}`, `#/dept/${r.to_department_id}/requests`, u.id,
+    { major: true, entity: ['request', r.id] });
+  notify([r.created_by, ...leadIds(r.from_department_id), ...oversightIds()].filter((id) => !alerted.includes(id)), 'request', `Request ${status}: ${r.title}`, `${u.name}${response ? ' — ' + response : ''}`, `#/dept/${r.from_department_id}/requests`, u.id, { entity: ['request', r.id] });
   return { ok: true };
 });
 
@@ -1309,10 +1326,11 @@ route('POST', '/api/notifications/read', (ctx) => {
   if (ctx.body.entity_type !== undefined) {
     const t = ctx.body.entity_type, id = int(ctx.body.entity_id);
     if (!OPEN_TYPES.includes(t) || !id || typeof ctx.body.entity_id === 'boolean') bad('Name the request, problem or submission that was opened.');
-    return { ok: true, marked: Number(q.run(`UPDATE notifications SET read=1 WHERE user_id=? AND read=0 AND major=1 AND entity_type=? AND entity_id=?`, ctx.user.id, t, id).changes) };
+    return { ok: true, marked: Number(q.run(`UPDATE notifications SET read=1, read_at=? WHERE user_id=? AND read=0 AND major=1 AND entity_type=? AND entity_id=?`, now(), ctx.user.id, t, id).changes) };
   }
-  if (ctx.body.all) q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, ctx.user.id);
-  else if (Array.isArray(ctx.body.ids)) for (const id of ctx.body.ids) q.run(`UPDATE notifications SET read=1 WHERE user_id=? AND id=?`, ctx.user.id, int(id));
+  // C4: read_at is set once, when the row is first read; marking an already read row again never makes it younger
+  if (ctx.body.all) q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=?`, now(), ctx.user.id);
+  else if (Array.isArray(ctx.body.ids)) for (const id of ctx.body.ids) q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=? AND id=?`, now(), ctx.user.id, int(id));
   else if (ctx.body.ids !== undefined) bad('ids must be a list.');
   return { ok: true };
 });
@@ -1659,6 +1677,69 @@ if (!TEST_COPY) setInterval(() => { // a test copy never backs up (it would writ
     if (day) startBackup(day).catch((e) => nightlyFailed(e, day));
   } catch (e) { try { nightlyFailed(e, day || localDay()); } catch (e2) { console.error('  Backup failed:', e2.message); } }
 }, BACKUP_CHECK_MS).unref();
+
+// ---------------------------------------------------------------- hourly clean-up and the 12 h request reminder (acceptance round 1, C4)
+// >>> sweep-schedule (pure, no server state: tests/unit/sweep-schedule.test.mjs runs this block from the source)
+// SWEEP_MS (tests only, like BACKUP_CHECK_MS): missing, non-finite or <= 0 means one hour; the rest is kept within 100 ms .. 1 h.
+const sweepMs = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(3600000, Math.max(100, n)) : 3600000; };
+const REMIND_AFTER_MS = 12 * 3600e3;
+// The start of a request's current open period: when it was sent, when 1.2 last reopened it (reopened_at) or, after a rollback, when 1.1
+// last changed it (1.1 writes resolved_at on every change, a reopen included; 1.2 keeps resolved_at NULL on an open request). ISO times sort as text.
+const remindFrom = (r) => [r.created_at, r.reopened_at, r.resolved_at].filter(Boolean).sort().pop();
+// A reminder is due when the request is still open, 12 h into its open period, and nobody was reminded since that period started.
+const reminderDue = (r, nowMs) => {
+  if (r.status !== 'open') return false;
+  const from = remindFrom(r);
+  return !!from && Date.parse(from) <= nowMs - REMIND_AFTER_MS && !(r.reminded_at && r.reminded_at >= from);
+};
+// <<< sweep-schedule
+const SWEEP_MS = sweepMs(process.env.SWEEP_MS);
+const READ_KEEP_MS = 24 * 3600e3, NOTIF_CAP = 300, LOGIN_KEEP_MS = 180 * 864e5;
+const ISO_TIME = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*'; // only a real timestamp can be "older than": a blank or odd value is never deleted
+// The ONLY rows this deletes: notifications read more than 24 h ago; notifications over 300 for one person (their oldest read ones first,
+// then their oldest unread); sessions past expiry; sign-in records (logins) older than 180 days. Nothing else, ever: activity, requests,
+// problems, submissions, files, media and accounting are records and stay. All of it lands together or not at all.
+function sweepOld(t = Date.now()) {
+  const stamp = new Date(t).toISOString(), before = (ms) => new Date(t - ms).toISOString();
+  return tx(() => {
+    q.run(`UPDATE notifications SET read_at=? WHERE read_at IS NULL AND read=1`, stamp); // a read row without read_at (1.1) ages from now
+    const read = Number(q.run(`DELETE FROM notifications WHERE read=1 AND read_at < ? AND read_at GLOB ?`, before(READ_KEEP_MS), ISO_TIME).changes);
+    let capped = 0;
+    for (const { user_id, n } of q.all(`SELECT user_id, COUNT(*) n FROM notifications GROUP BY user_id HAVING COUNT(*) > ?`, NOTIF_CAP)) {
+      capped += Number(q.run(`DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE user_id=?
+        ORDER BY CASE WHEN read=0 THEN 1 ELSE 0 END, created_at, id LIMIT ?)`, user_id, n - NOTIF_CAP).changes);
+    }
+    const sessions = Number(q.run(`DELETE FROM sessions WHERE expires_at < ?`, stamp).changes);
+    const logins = Number(q.run(`DELETE FROM logins WHERE created_at < ? AND created_at GLOB ?`, before(LOGIN_KEEP_MS), ISO_TIME).changes);
+    return { read, capped, sessions, logins };
+  });
+}
+// Who is reminded: the people who must answer it (requestActors, as for a new request) and always the coordinator.
+const coordinatorIds = () => q.all(`SELECT id FROM users WHERE active=1 AND role='admin'`).map((r) => r.id);
+// One urgent reminder per open period. reminded_at is written in the same transaction as the notifications, guarded by the value just
+// read, so a reminder can never go out twice. Its earlier urgent alerts are read first (R1), so the banner shows the reminder once.
+function remindUnanswered(t = Date.now()) {
+  let sent = 0;
+  for (const r of q.all(`SELECT * FROM requests WHERE status='open'`)) {
+    if (!reminderDue(r, t)) continue;
+    sent += tx(() => {
+      if (!q.run(`UPDATE requests SET reminded_at=? WHERE id=? AND status='open' AND reminded_at IS ?`, new Date(t).toISOString(), r.id, r.reminded_at).changes) return 0;
+      clearMajor('request', r.id);
+      notify([...requestActors(r), ...coordinatorIds()], 'request', `No answer for 12 hours: ${r.title}`,
+        `Request from ${deptName(r.from_department_id)} to ${deptName(r.to_department_id)} · urgency ${r.urgency}/5`, `#/dept/${r.to_department_id}/requests`,
+        { major: true, entity: ['request', r.id] });
+      return 1;
+    });
+  }
+  return sent;
+}
+// Backups (Task 31): VACUUM INTO is synchronous, so a snapshot is always one consistent moment and no sweep can run inside it. The deletions
+// still wait while a backup is running (the next sweep does them), so nothing is removed while the uploads of that backup are being copied.
+// Reminders are ordinary writes, like anyone's work during a backup, and are not held back.
+setInterval(() => {
+  if (!backupRunning) { try { sweepOld(); } catch (e) { console.error('  Clean-up failed:', e.message); } }
+  try { remindUnanswered(); } catch (e) { console.error('  Request reminders failed:', e.message); }
+}, SWEEP_MS).unref();
 
 // ---------------------------------------------------------------- settings (coordinator)
 const SETTING_KEYS = ['ceo_overview', 'public_url', 'smtp_host', 'smtp_port', 'smtp_secure', 'smtp_user', 'smtp_from', 'smtp_strict', 'email_types', 'backup_dir', 'backup_hour', 'backup_keep'];
@@ -2642,7 +2723,6 @@ const server = http.createServer(async (req, res) => {
     send(res, 500, { error: 'Something went wrong on the server.' });
   }
 });
-setInterval(() => { try { q.run(`DELETE FROM sessions WHERE expires_at < ?`, now()); } catch (e) { console.error('  Session cleanup failed:', e.message); } }, 3600e3).unref();
 // one bad request must never take the server down for everyone: log and keep running (installed after start-up, so a broken start still exits)
 process.on('uncaughtException', (e) => console.error('  Unexpected error (DentFlow keeps running):', e));
 process.on('unhandledRejection', (e) => console.error('  Unexpected error (DentFlow keeps running):', e));

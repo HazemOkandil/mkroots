@@ -91,6 +91,9 @@ None of these are set on the office laptop. On a server, set them in /etc/system
 - MAX_MEDIA_MB (default 1024, minimum 50): limit for marketing photos, videos and audio.
 - BACKUP_CHECK_MS (default 300000 = 5 minutes, kept between 100 ms and 1 hour): how often the nightly
   backup timer looks at the clock. For tests only.
+- SWEEP_MS (default 3600000 = 1 hour, kept between 100 ms and 1 hour): how often the clean-up runs
+  (notifications read over 24 h ago, more than 300 per person, expired sessions, sign-ins over
+  180 days) and open requests are checked for the 12 h reminder. For tests only.
 - PIECE_IDLE_MS (default 60000 = 60 s, kept between 1 s and 10 minutes): an upload piece that receives
   nothing for this long is cut off so it can resume. For tests only.
 - REQUIRE_EXISTING_DB (default off): 1 = refuse to start when dentflow.db is missing or has no users
