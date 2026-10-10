@@ -77,6 +77,10 @@ movedGuard();
 dataGuard();
 
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+// C4 (A3 fix N1): decided before the database is opened. True only when there is no database yet (no dentflow.db, or an empty one with
+// no write-ahead log), so the "made by 1.2" marker below can never land on a database that already existed, whatever is in it.
+const DB_IS_NEW = (() => { const size = (f) => { try { return fs.statSync(f).size; } catch { return 0; } };
+  const f = path.join(DATA_DIR, 'dentflow.db'); return size(f) === 0 && size(f + '-wal') === 0; })();
 const db = new DatabaseSync(path.join(DATA_DIR, 'dentflow.db'));
 db.exec('PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
 
@@ -427,11 +431,12 @@ if (!getSet('depts_v2')) {
 }
 
 // C4 (A3 fix I2): the hourly sweep deletes notifications only on a database that has nothing from before 1.2 left to protect: either the
-// backup-gated one-time clean-up has run (its flag, below), or the database was created by 1.2 (this marker, written with the first account
-// and by the demo seed). A database upgraded from 1.1 has neither until the owner's verified backup lets the one-time clean-up run.
+// backup-gated one-time clean-up has run (its flag, below), or this start created the database file (DB_IS_NEW; the marker is written with
+// the first account and by the demo seed, never on a database that existed before). A database upgraded from 1.1 has neither until the
+// owner's verified backup lets the one-time clean-up run.
 const FRESH_DB_FLAG = 'created_by_1_2';
 if (!q.get(`SELECT id FROM users LIMIT 1`)) {
-  if (!getSet(FRESH_DB_FLAG)) putSet(FRESH_DB_FLAG, `${now()} · a new database, nothing from before 1.2`);
+  if (DB_IS_NEW && !getSet(FRESH_DB_FLAG)) putSet(FRESH_DB_FLAG, `${now()} · a new database, nothing from before 1.2`);
   q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at) VALUES (?,?,?,?,?,?,?)`,
     'Coordinator', 'admin@dentflow.local', hashPassword('admin1234'), 'admin', null, 1, now());
   console.log('\n  First run: an admin account was created.');
@@ -450,7 +455,7 @@ if (!fs.existsSync(DATA_NOTE) && q.get(`SELECT id FROM users LIMIT 1`)) {
 // ---------------------------------------------------------------- demo data (optional: node server.js --demo)
 if (DEMO && !getSet('email_domains')) putSet('email_domains', `${DEFAULT_EMAIL_DOMAIN},dentflow.local`); // the sample accounts are @dentflow.local (C5); runs on every demo start, a saved list is never replaced
 if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
-  if (!getSet(FRESH_DB_FLAG)) putSet(FRESH_DB_FLAG, `${now()} · demo data`); // C4: demo data is made here, so the sweep may tidy it from the start
+  if (DB_IS_NEW && !getSet(FRESH_DB_FLAG)) putSet(FRESH_DB_FLAG, `${now()} · demo data`); // C4: demo data is made here, so the sweep may tidy it from the start
   const d = Object.fromEntries(q.all(`SELECT key,id FROM departments`).map(r => [r.key, r.id]));
   const mk = (name, email, role, dep) => q.run(`INSERT INTO users (name,email,password,role,department_id,created_at) VALUES (?,?,?,?,?,?)`,
     name, email, hashPassword('demo1234'), role, dep, now()).lastInsertRowid;

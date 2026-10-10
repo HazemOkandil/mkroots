@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { startDemo } from '../helpers/demo-server.mjs';
 import { as, newUser, Client } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
@@ -308,13 +309,37 @@ test('a database upgraded from 1.1 keeps every notification until the backup-gat
   } finally { await stopAll(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
-test('a brand-new database (no --demo) is marked as made by 1.2, so it is swept from the start', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'dentflow-sweep-new-'));
+test('a truly new data folder is marked as made by 1.2, with and without --demo, so it is swept from the start (N1 c)', async () => {
+  const dirs = [mkdtempSync(join(tmpdir(), 'dentflow-sweep-new-')), mkdtempSync(join(tmpdir(), 'dentflow-sweep-new-demo-'))];
   try {
-    const d = await startOne({ dataDir: dir, args: [] }); await d.stop();
-    assert.ok(setting(dir, 'created_by_1_2'));
-    assert.equal(setting(dir, 'cleanup_read_notifications_v12'), undefined, 'the Task 22 one-time clean-up keeps its own flag and gate');
-  } finally { await stopAll(); rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+    const plain = await startOne({ dataDir: dirs[0], args: [] }); await plain.stop();
+    const demoNew = await startOne({ dataDir: dirs[1], args: ['--demo'] }); await demoNew.stop();
+    for (const dir of dirs) {
+      assert.ok(setting(dir, 'created_by_1_2'), dir);
+      assert.equal(setting(dir, 'cleanup_read_notifications_v12'), undefined, 'the Task 22 one-time clean-up keeps its own flag and gate');
+    }
+  } finally { await stopAll(); for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});
+
+test('a database file that already existed, with no people and no projects, never gets the marker: started normally or with --demo (N1 a, b)', async () => {
+  const dirs = [mkdtempSync(join(tmpdir(), 'dentflow-sweep-old-')), mkdtempSync(join(tmpdir(), 'dentflow-sweep-old-demo-'))];
+  // an existing dentflow.db that holds no users and no projects (only a settings row), written before any server starts
+  const existing = (dir) => { const d = new DatabaseSync(join(dir, 'dentflow.db')); try { d.exec(`CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL); INSERT INTO settings VALUES ('existing','1');`); } finally { d.close(); } };
+  try {
+    dirs.forEach(existing);
+    // (a) started normally: the first account is created, but the database is not new, so no marker; then (b) the same database with --demo
+    const a = await startOne({ dataDir: dirs[0], args: [] }); await a.stop();
+    assert.ok(withDb(dirs[0], (d) => d.prepare(`SELECT COUNT(*) n FROM users`).get().n) >= 1, 'the first account was made');
+    assert.equal(setting(dirs[0], 'created_by_1_2'), undefined, '(a) no marker');
+    const b = await startOne({ dataDir: dirs[0], args: ['--demo'] }); await b.stop();
+    assert.ok(withDb(dirs[0], (d) => d.prepare(`SELECT COUNT(*) n FROM projects`).get().n) > 0, 'the demo seed ran');
+    assert.equal(setting(dirs[0], 'created_by_1_2'), undefined, '(b) no marker after the demo seed');
+    // (b) an existing empty database started straight away with --demo
+    const b2 = await startOne({ dataDir: dirs[1], args: ['--demo'] }); await b2.stop();
+    assert.ok(withDb(dirs[1], (d) => d.prepare(`SELECT COUNT(*) n FROM projects`).get().n) > 0, 'the demo seed ran');
+    assert.equal(setting(dirs[1], 'created_by_1_2'), undefined, '(b) no marker');
+    assert.deepEqual([a, b, b2].flatMap((s) => s.errors()), []);
+  } finally { await stopAll(); for (const dir of dirs) rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('rows read without read_at get one at the next start, before any sweep (every-start backfill)', async () => {
