@@ -99,9 +99,9 @@ async function viewDept(id, tab) {
     if (tab && location.hash.split('?')[0] === `#/dept/${dep.id}/${wanted}`) { history.replaceState(null, '', `#/dept/${dep.id}/${tab}`); S.baseParts = ['dept', String(dep.id), tab]; S.baseQ = ''; }
   }
   let body = '';
-  if (!tab) body = `<div class="panel">${(dep.modules || []).includes('team')
-    ? empty('Nothing to show in ' + esc(dep.name) + ' yet', 'The Team list appears when a second person joins. ' + (isOversight() ? 'Add people in Setup, under People.' : 'The coordinator adds people.'))
-    : empty('No tools are switched on for ' + esc(dep.name) + ' yet', isOversight() ? 'Switch tools on in Setup, under Departments & tools.' : 'The coordinator switches tools on.')}</div>`;
+  if (!tab) body = `<div class="panel">${empty('Nothing to show in ' + esc(dep.name) + ' yet', (dep.modules || []).includes('team')
+    ? 'The Team list appears when a second person joins. ' + (isOversight() ? 'Add people in Setup, under People.' : 'The coordinator adds people.')
+    : (isOversight() ? 'Switch tools on in Setup, under Departments & tools.' : 'The coordinator switches tools on.'))}</div>`; // also when only project-level tools (Levels, Submissions) are on: they have no tab here
   else if (tab === 'projects') body = (d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`) + archivedSection(dep.id, d.archived_projects);
   else if (tab === 'requests') body = `<div class="cols half">
       <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list" data-opens>${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>

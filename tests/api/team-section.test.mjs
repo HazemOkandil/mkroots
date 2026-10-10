@@ -32,6 +32,12 @@ test('every department the server sends carries team_count: the active leads plu
   const own = await me(dmem);
   assert.equal(countOf(own.departments, 'design'), 2); assert.equal(countOf(own.all_departments, 'design'), 2);
   assert.equal(countOf((await me(rec)).departments, 'reception'), 1);
+  // C11 (review M7): a head-count is only sent for the person's own department; the other departments carry no team_count at all
+  for (const [who, c, mine] of [['Design member', dmem, 'design'], ['Reception member', rec, 'reception']]) {
+    for (const x of (await me(c)).all_departments) assert.equal(Object.hasOwn(x, 'team_count'), x.key === mine, `${who}: team_count for ${x.key}`);
+  }
+  for (const x of m.all_departments) assert.equal(Object.hasOwn(x, 'team_count'), true, `the coordinator gets it for ${x.key}`);
+  for (const x of (await me(ceo)).all_departments) assert.equal(Object.hasOwn(x, 'team_count'), true, `the CEO gets it for ${x.key}`);
   // the modules list is untouched: Setup still shows the Team switch as it was saved
   assert.ok(m.all_departments.find((x) => x.key === 'reception').modules.includes('team'), 'the Team tool stays switched on in Setup');
 });

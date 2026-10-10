@@ -593,3 +593,17 @@ test('Team section: landing never puts anyone on a hidden Team tab', { timeout: 
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
 });
+
+test('a department whose tools all live inside projects shows "Nothing to show", not a claim that no tools are on (review M6)', { timeout: 120000 }, async () => {
+  const dep = (await admin.req('POST', '/api/departments', { name: 'Project Tools Only' })).json.id; assert.ok(dep);
+  assert.equal((await admin.req('PATCH', `/api/departments/${dep}`, { modules: ['levels', 'tasks'] })).status, 200);
+  const page = await open('admin');
+  try {
+    await openHash(page, `#/dept/${dep}`, `!!document.querySelector('#app .topbar') && /Project Tools Only/.test(document.querySelector('#app').innerText)`);
+    const t = await page.eval(`document.querySelector('#app').innerText`);
+    assert.match(t, /Nothing to show in Project Tools Only yet/); assert.ok(!/No tools are switched on/.test(t));
+    assert.match(t, /Switch tools on in Setup/);
+    assert.equal((await tabHrefs(page)).length, 0);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});

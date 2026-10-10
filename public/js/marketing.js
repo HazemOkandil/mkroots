@@ -68,7 +68,9 @@ async function tradingView() {
     ${devices.length ? `<div class="stack">${devices.map(panel).join('')}</div>` : `<div class="panel">${empty('No devices yet', 'Add the devices you market, then attach their photos and videos.')}</div>`}`;
 }
 // C9: the Listen link of an episode. Only an http or https address becomes a link (the server stores nothing else; a damaged value is still never trusted).
-const listenLink = (x) => (/^https?:\/\//i.test(x.link || '') ? `<a class="btn sm" href="${esc(x.link)}" target="_blank" rel="noopener noreferrer" aria-label="Listen to ${esc(x.title)} (opens in a new tab)">Listen</a>` : '');
+// The server stores the encoded address; the person is shown the readable one (decoded, or as stored when it cannot be decoded).
+const shownLink = (l) => { try { return decodeURI(l || ''); } catch { return l || ''; } };
+const listenLink = (x) => (/^https?:\/\//i.test(x.link || '') ? `<a class="btn sm" href="${esc(x.link)}" title="${esc(shownLink(x.link))}" target="_blank" rel="noopener noreferrer" aria-label="Listen to ${esc(x.title)} (opens in a new tab)">Listen</a>` : '');
 async function podcastView() {
   const { episodes } = await api.get('/api/mkt/episodes'); episodes.forEach((x) => regMedia(x.media));
   const ES = { idea: 'Idea', scheduled: 'Scheduled', recorded: 'Recorded', editing: 'Editing', published: 'Published' };
@@ -137,7 +139,7 @@ function epForm(x) { x = x || {}; return `<h2>${x.id ? 'Edit episode' : 'New epi
   <label class="field"><span>Title</span><input class="input" name="title" value="${esc(x.title || '')}" required></label>
   <div class="two"><label class="field"><span>Guest</span><input class="input" name="guest" value="${esc(x.guest || '')}"></label><label class="field"><span>Recording date</span><input class="input" type="date" name="record_date" value="${x.record_date || ''}"></label></div>
   <label class="field"><span>Status</span><select class="select" name="status">${[['idea', 'Idea'], ['scheduled', 'Scheduled'], ['recorded', 'Recorded'], ['editing', 'Editing'], ['published', 'Published']].map(([k, l]) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-  <label class="field"><span>Link to listen (optional)</span><input class="input" name="link" value="${esc(x.link || '')}" maxlength="500" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…"></label>
+  <label class="field"><span>Link to listen (optional)</span><input class="input" name="link" value="${esc(shownLink(x.link))}" maxlength="500" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…"></label>
   <label class="field"><span>Notes</span><textarea class="textarea" name="notes">${esc(x.notes || '')}</textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">${x.id ? 'Save' : 'Add episode'}</button></div></form>`; }
 
 VIEWS.mkt = (a) => viewMktProject(Number(a));

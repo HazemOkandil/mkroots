@@ -59,6 +59,8 @@ test('a lead is refused on their own submission, and on another department\'s pr
   const r = await verify('slead', own);
   assert.equal(r.status, 403, 'a lead cannot verify their own work'); assert.match(r.json.error, /own submission/);
   assert.equal((await state(siteP, own)).status, 'submitted');
+  assert.equal((await ret('slead', own)).status, 200, 'a lead can return their own item, as the drawer offers (Return, but no Verify)');
+  assert.equal((await state(siteP, own)).status, 'returned');
   const memberItem = await submit('smem', siteP, 'Site member item');
   assert.equal((await verify('dlead', memberItem)).status, 403, 'the Design lead cannot verify Site work');
   assert.equal((await ret('dlead', memberItem)).status, 403, 'nor return it');

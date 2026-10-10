@@ -174,7 +174,7 @@ test('podcast: the Listen link opens in a new tab with rel noopener noreferrer, 
   withDb(d.dataDir, (db) => { NASTY.forEach((l, i) => db.prepare(`INSERT INTO mkt_episodes (title,guest,status,notes,link,created_at) VALUES (?,'','idea','',?,?)`).run('Nasty ' + i, l, new Date().toISOString())); });
   const page = await openApp('mkt');
   const row = (title) => `[...document.querySelectorAll('#app .panel.list .item')].find((r) => r.querySelector('.ttl').textContent.trim() === ${J(title)})`;
-  const listen = (title) => page.eval(`(() => { const r = ${row(title)}; const a = r && r.querySelector('a[href]'); return a ? { text: a.textContent.trim(), href: a.getAttribute('href'), target: a.target, rel: a.rel, attrs: a.getAttributeNames().sort(), label: a.getAttribute('aria-label'), cls: a.className } : null; })()`);
+  const listen = (title) => page.eval(`(() => { const r = ${row(title)}; const a = r && r.querySelector('a[href]'); return a ? { text: a.textContent.trim(), href: a.getAttribute('href'), target: a.target, rel: a.rel, title: a.title, attrs: a.getAttributeNames().sort(), label: a.getAttribute('aria-label'), cls: a.className } : null; })()`);
   const OK_400 = /^Failed to load resource: the server responded with a status of 400 \(Bad Request\) \(http:\/\/127\.0\.0\.1:\d+\/api\/mkt\/episodes\/\d+\)$/;
   try {
     await goHash(page, `#/dept/${MKT}/marketing`, `!!document.querySelector('[data-act=mkt-sub][data-sub=podcast]')`);
@@ -183,14 +183,14 @@ test('podcast: the Listen link opens in a new tab with rel noopener noreferrer, 
     // the stored link shows as "Listen", in a new tab, with rel, and the address is exactly the stored one (the & survived the HTML)
     const a = await listen('Linked episode');
     assert.ok(a, 'the episode with a link has a Listen link');
-    assert.equal(a.text, 'Listen'); assert.equal(a.href, LISTEN); assert.equal(a.target, '_blank'); assert.equal(a.rel, 'noopener noreferrer');
-    assert.deepEqual(a.attrs, ['aria-label', 'class', 'href', 'rel', 'target'], 'no style, no event attributes');
+    assert.equal(a.text, 'Listen'); assert.equal(a.href, LISTEN); assert.equal(a.title, LISTEN, 'the hover text is the address'); assert.equal(a.target, '_blank'); assert.equal(a.rel, 'noopener noreferrer');
+    assert.deepEqual(a.attrs, ['aria-label', 'class', 'href', 'rel', 'target', 'title'], 'no style, no event attributes (title is the readable address)');
     assert.match(a.label, /^Listen to Linked episode/); assert.ok(!/\bprimary\b/.test(a.cls), 'not the gold button');
     assert.equal(await listen('Plain episode'), null, 'no link, no Listen');
     // nothing dangerous became a link: the four rows with javascript: or data: have no Listen link, and no anchor on the page points at javascript: or data:
     for (let i = 0; i < 4; i++) assert.equal(await listen('Nasty ' + i), null, `Nasty ${i} has no link`);
     const quoted = await listen('Nasty 4'); // a real https address with quote and angle characters: it is a link, escaped, and the quote does not open a new attribute
-    assert.ok(quoted && quoted.href === NASTY[4], 'the https address is a link with its exact text'); assert.deepEqual(quoted.attrs, ['aria-label', 'class', 'href', 'rel', 'target']);
+    assert.ok(quoted && quoted.href === NASTY[4], 'the https address is a link with its exact text'); assert.deepEqual(quoted.attrs, ['aria-label', 'class', 'href', 'rel', 'target', 'title']);
     assert.equal(await page.eval(`[...document.querySelectorAll('#app a[href]')].filter((x) => /^\\s*(javascript|data|vbscript):/i.test(x.getAttribute('href'))).length`), 0, 'no javascript: or data: anchor anywhere');
     assert.equal(await page.eval(`document.querySelectorAll('#app [onmouseover], #app [onclick]').length`), 0, 'no event attributes were injected');
     assert.equal(await page.eval(`document.querySelectorAll('#app .btn.primary').length`), 1, 'one gold button on the screen (New episode)');
@@ -241,5 +241,42 @@ test('podcast: the Listen link opens in a new tab with rel noopener noreferrer, 
     await page.waitFor(`!!(${row('Brand new episode')})`, 5000);
     assert.equal((await listen('Brand new episode')).href, 'http://example.net/new');
     assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e) && !OK_400.test(e)), []);
+  } finally { await page.close(); }
+});
+// Review M1, M2, M9: an Arabic address is shown readable (hover text and the form), saved encoded, and the row with the Listen link fits a 360 px phone.
+test('podcast on a 360 px phone: the Listen link fits, and an Arabic address reads as typed in the form and the hover text', { timeout: 240000 }, async () => {
+  const mkt = await as(d, 'mkt');
+  const AR = 'https://example.com/حلقة-العيادة-الأولى';
+  const long = 'Episode with a very long title ' + 'Longwordwithoutbreaks'.repeat(8);
+  for (const [title, link] of [['Arabic link', AR], [long, 'https://podcasts.example.com/' + 'a'.repeat(450)]]) {
+    const r = await mkt.req('POST', '/api/mkt/episodes', { title, link, guest: 'Dr. Guest', notes: 'Notes' }); assert.equal(r.status, 200, r.text);
+  }
+  const stored = (await mkt.req('GET', '/api/mkt/episodes')).json.episodes.find((e) => e.title === 'Arabic link').link;
+  assert.ok(stored.includes('%D8%'), 'saved in the encoded form'); assert.equal(decodeURI(stored), AR);
+  const page = await openApp('mkt', { width: 360, height: 640, mobile: true });
+  try {
+    await goHash(page, `#/dept/${MKT}/marketing`, `!!document.querySelector('[data-act=mkt-sub][data-sub=podcast]')`);
+    await page.eval(`document.querySelector('[data-act=mkt-sub][data-sub=podcast]').click()`);
+    await page.waitFor(`document.querySelectorAll('#app .panel.list .item a[href][target=_blank]').length >= 2`, 8000); await page.settle();
+    const info = await page.eval(`(() => [...document.querySelectorAll('#app .panel.list .item')].filter((r) => r.querySelector('a[href][target=_blank]')).map((r) => { const a = r.querySelector('a[href][target=_blank]'); const b = a.getBoundingClientRect();
+      const btns = [...r.querySelectorAll('.btn')].map((x) => { const q = x.getBoundingClientRect(); return { text: x.textContent.trim(), left: Math.round(q.left), right: Math.round(q.right), top: Math.round(q.top), bottom: Math.round(q.bottom) }; });
+      return { title: r.querySelector('.ttl').textContent.trim().slice(0, 30), hover: a.title, listenInside: b.left >= 0 && b.right <= innerWidth, btns }; }))()`);
+    assert.ok(info.length >= 2);
+    for (const r of info) {
+      assert.ok(r.listenInside, `${r.title}: Listen is inside the screen`);
+      assert.ok(r.btns.every((b) => b.left >= 0 && b.right <= 360), `${r.title}: every button is inside 360 px: ${J(r.btns)}`);
+      for (let i = 0; i < r.btns.length; i++) for (let j = i + 1; j < r.btns.length; j++) { const a = r.btns[i], b = r.btns[j];
+        assert.ok(a.right <= b.left + 1 || b.right <= a.left + 1 || a.bottom <= b.top + 1 || b.bottom <= a.top + 1, `${r.title}: ${a.text} and ${b.text} do not overlap`); }
+    }
+    assert.equal(info.find((r) => r.title === 'Arabic link').hover, AR, 'the hover text is the readable address');
+    assert.ok(await noHorizontalScroll(page), 'no sideways scroll with the Listen link and a long title');
+    // the form shows the readable address, and saving it unchanged keeps the same stored address
+    await page.eval(`[...document.querySelectorAll('#app .panel.list .item')].find((r) => r.querySelector('.ttl').textContent.trim() === 'Arabic link').querySelector('[data-act=ep-edit]').click()`);
+    await page.waitFor(`!!document.querySelector('#modal-root [name=link]')`, 5000);
+    assert.equal(await page.eval(`document.querySelector('#modal-root [name=link]').value`), AR);
+    await page.click('#modal-root form[data-form=ep] [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root form')`, 5000);
+    assert.equal((await mkt.req('GET', '/api/mkt/episodes')).json.episodes.find((e) => e.title === 'Arabic link').link, stored, 'saved again, the stored address is the same');
+    assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
 });

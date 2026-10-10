@@ -115,3 +115,28 @@ test('an episode that already exists without a link (made before this change) st
   assert.equal((await mkt.req('PATCH', `/api/mkt/episodes/${id}`, { link: URL1 })).status, 200);
   assert.equal((await one(id)).link, URL1);
 });
+
+test('M1: the 500 limit is on what was typed; encoding may grow the stored form up to 2000; an Arabic path right at each limit', async () => {
+  const stem = 'https://example.com/'; const ar = (n) => 'ب'.repeat(n); // each Arabic letter is 6 characters once encoded
+  const id = await make({ title: 'Arabic link episode', link: URL1 });
+  // typed 120 characters (a 100-letter Arabic path): stored 620 characters, accepted (this used to be refused as "too long")
+  const typed = stem + ar(100);
+  assert.equal(typed.length, 120);
+  assert.equal((await mkt.req('PATCH', `/api/mkt/episodes/${id}`, { link: typed })).status, 200);
+  let stored = (await one(id)).link;
+  assert.equal(stored.length, 620); assert.equal(decodeURI(stored), typed, 'the stored form is the normalised (encoded) address');
+  // at the stored limit: 330 letters = 2000 characters stored, accepted; 331 = 2006, refused with a plain message that does not talk about 500
+  assert.equal((await mkt.req('PATCH', `/api/mkt/episodes/${id}`, { link: stem + ar(330) })).status, 200);
+  stored = (await one(id)).link; assert.equal(stored.length, 2000);
+  const over = await mkt.req('PATCH', `/api/mkt/episodes/${id}`, { link: stem + ar(331) });
+  assert.equal(over.status, 400, over.text); assert.equal(over.json.error, 'This link is too long.');
+  assert.equal((await one(id)).link, stored, 'a refused save changes nothing');
+  assert.equal((await mkt.req('POST', '/api/mkt/episodes', { title: 'Too long once encoded', link: stem + ar(331) })).status, 400);
+  // at the typed limit: 500 typed characters of Arabic encode far past 2000, so that is the plain message too; 501 typed is the 500 message
+  const full = await mkt.req('PATCH', `/api/mkt/episodes/${id}`, { link: stem + ar(480) });
+  assert.equal(full.status, 400); assert.equal(full.json.error, 'This link is too long.');
+  const typedOver = await mkt.req('PATCH', `/api/mkt/episodes/${id}`, { link: stem + ar(481) });
+  assert.equal(typedOver.status, 400); assert.match(typedOver.json.error, /500 characters at most/);
+  // 500 typed characters that stay short once encoded (plain ASCII) are still fine
+  assert.equal((await mkt.req('PATCH', `/api/mkt/episodes/${id}`, { link: stem + 'a'.repeat(480) })).status, 200);
+});

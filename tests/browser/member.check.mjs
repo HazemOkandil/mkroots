@@ -529,6 +529,7 @@ test('Verify and Return: never for a member, only for the department lead (and t
     // every row of the Checklist: its name, whether it waits for checking, and which of the two buttons it has
     const rows = (page) => page.eval(`[...document.querySelectorAll('.drawer .cl-item')].map((c) => ({ name: c.querySelector('.name').textContent.trim(), waiting: /awaiting verification/.test(c.textContent), verify: !!c.querySelector('[data-act=verify]'), ret: !!c.querySelector('[data-act=return]') }))`);
     const buttons = (page) => count(page, '[data-act=verify], [data-act=return]');
+    // Note: these 'no drawer' checks cannot fail on a client mutation (the drawer never opens); the protection for another department's project is the API 403 in tests/api/verify-visibility.test.mjs.
     const noDrawer = async (page, pid, why) => { // another department's project does not open at all, and no button is anywhere on the page
       await page.eval(`location.hash = '#/project/${pid}/tasks'`); await sleep(1200); await page.settle();
       assert.equal(await count(page, '.drawer'), 0, `${why}: the drawer does not open`); assert.equal(await buttons(page), 0, `${why}: no Verify or Return on the page`);

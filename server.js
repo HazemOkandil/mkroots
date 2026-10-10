@@ -797,7 +797,7 @@ route('GET', '/api/me', (ctx) => {
   return {
     user: { ...publicUser(u), sees_overview: seesOverview(u) },
     departments: isOversight(u) ? depts : depts.filter(d => d.id === u.department_id),
-    all_departments: depts.map(d => ({ id: d.id, key: d.key, name: d.name, color: d.color, modules: d.modules, team_count: d.team_count })),
+    all_departments: depts.map(d => ({ id: d.id, key: d.key, name: d.name, color: d.color, modules: d.modules, ...(isOversight(u) || d.id === u.department_id ? { team_count: d.team_count } : {}) })), // C11: a head-count only for your own department (the coordinator and CEO see all)
     templates: q.all(`SELECT * FROM task_templates ORDER BY department_id, sort, id`),
     unread: q.get(`SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read=0`, u.id).n,
     upload_limit_mb: MAX_UPLOAD_MB, // papers, documents and submissions (the app checks a file's size before sending it)
@@ -2841,19 +2841,19 @@ route('GET', '/api/mkt/episodes', (ctx) => { requireMkt(ctx.user);
   const eps = q.all(`SELECT * FROM mkt_episodes ORDER BY CASE status WHEN 'published' THEN 1 ELSE 0 END, COALESCE(record_date,'9999') , id DESC`); const media = q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.episode_id IS NOT NULL ORDER BY m.created_at`);
   for (const e of eps) e.media = mediaOut(media.filter((m) => m.episode_id === e.id)); return { episodes: eps }; });
 // C9 (Task A7): the link of an episode. Empty (or null) clears it. Anything else must be a web address that new URL() accepts and whose scheme is
-// http or https, at most 500 characters (what was typed, and what is stored). It is stored as the parsed address, so it carries no spaces or control
-// characters. javascript:, data:, file: and the like never get in, so no page ever has to trust a stored link.
-const EP_LINK_MAX = 500;
+// http or https, at most 500 characters as typed (after trimming, before encoding). It is stored as the parsed address, so it carries no spaces or
+// control characters; encoding can make that form longer (an Arabic path grows about six times), so the stored form may be up to 2000 characters.
+// javascript:, data:, file: and the like never get in, so no page ever has to trust a stored link.
+const EP_LINK_MAX = 500, EP_LINK_STORED_MAX = 2000;
 function epLink(v) {
   if (v == null) return null;
   if (typeof v !== 'string') bad('Enter the link as a web address that starts with http:// or https://.');
   const s = v.trim(); if (!s) return null;
-  const tooLong = () => bad(`The link is too long (${EP_LINK_MAX} characters at most).`);
-  if (s.length > EP_LINK_MAX) tooLong();
+  if (s.length > EP_LINK_MAX) bad(`The link is too long (${EP_LINK_MAX} characters at most).`);
   let u = null; try { u = new URL(s); } catch { /* reported below */ }
   if (!u) bad('Enter a full web address that starts with http:// or https://.');
   if (u.protocol !== 'http:' && u.protocol !== 'https:') bad('The link must start with http:// or https://.');
-  if (u.href.length > EP_LINK_MAX) tooLong();
+  if (u.href.length > EP_LINK_STORED_MAX) bad('This link is too long.');
   return u.href;
 }
 route('POST', '/api/mkt/episodes', (ctx) => { requireMkt(ctx.user); const b = ctx.body; const title = str(b.title, 200); if (!title) bad('Episode title is required.');

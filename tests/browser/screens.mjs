@@ -10,10 +10,10 @@ import { DEMO } from '../helpers/client.mjs';
 export const SIZES = [[1920, 1080], [1440, 900], [1280, 800], [1024, 768], [768, 1024], [390, 844], [360, 640]];
 export const SIGNIN_SIZES = [[1920, 1080], [1366, 768], [390, 844], [375, 667]];
 
-const DEPTS = { design: 1, site: 2, installation: 3, marketing: 4, sales: 5, accounting: 6, reception: 7 };
+export const DEPTS = { design: 1, site: 2, installation: 3, marketing: 4, sales: 5, accounting: 6, reception: 7 };
 // the tool tabs each department shows (its tools, in the app's own tab order). C3 (acceptance round 1): the Team tab shows only in a
 // department with two or more active people, and the demo has two only in Design and Site, so every other department lists no Team screen.
-const DEPT_TABS = {
+export const DEPT_TABS = { // harness.check.mjs asserts the Team entries below match team_count from the API
   design: ['projects', 'shots', 'requests', 'problems', 'papers', 'documents', 'team'],
   site: ['projects', 'shots', 'requests', 'problems', 'papers', 'documents', 'team'],
   installation: ['projects', 'shots', 'requests', 'problems', 'papers', 'documents'],

@@ -7,8 +7,8 @@ import { startDemo } from '../helpers/demo-server.mjs';
 import { launchEdge } from './cdp.mjs';
 import { decodePng, diffRatio } from './png.mjs';
 import { signIn, signOut, noHorizontalScroll } from './ui.mjs';
-import { ROLE_SCREENS, SIZES, SIGNIN_SIZES, shootAll } from './screens.mjs';
-import { DEMO } from '../helpers/client.mjs';
+import { ROLE_SCREENS, SIZES, SIGNIN_SIZES, DEPTS, DEPT_TABS, shootAll } from './screens.mjs';
+import { DEMO, as } from '../helpers/client.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -219,6 +219,14 @@ test('the screen list covers every role, with unique kebab-case names and the pi
     'project-1-overview', 'project-1-tasks', 'project-5-levels', 'project-1-papers', 'project-1-problems', 'project-1-requests', 'project-1-shots', 'project-1-finance', 'mkt-project-1', 'dept-marketing-marketing-trading', 'dept-accounting-accounting-pnl']) assert.ok(admin.includes(must), `admin is missing ${must}`);
 });
 
+// C3 (review M5): the screen list names a Team screen only for departments that show the Team tab, so it must follow team_count
+test('the screen list has a Team screen exactly for the departments with two or more people', async () => {
+  const all = (await (await as(demo, 'admin')).req('GET', '/api/me')).json.all_departments;
+  for (const [key, id] of Object.entries(DEPTS)) {
+    const dep = all.find((x) => x.id === id); assert.ok(dep && dep.key === key, `department ${key} has id ${id} in the demo`);
+    assert.equal(DEPT_TABS[key].includes('team'), dep.team_count > 1, `${key}: the Team screen is listed only if team_count (${dep.team_count}) is above 1`);
+  }
+});
 test('shootAll writes one picture per screen and size, plus an index', async () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-shots-'));
   try {
