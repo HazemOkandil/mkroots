@@ -255,6 +255,20 @@ body.has-test-strip #access-banner { top: 24px; }
   #access-banner .ab-text { display: flex; flex-direction: column; align-items: center; }
 }
 
+/* ---------- urgent-alert banner (notifications.js, C7): red (the problem colour, never gold), until the person opens the item ----------
+   It sits under the TEST COPY strip and under the sign-in banner when that shows (it never hides it); its height is --ma-h (shell.css)
+   and the page, the drawer and dialogs move down by it. Its buttons are plain ones. */
+#major-alert { position: fixed; top: calc(var(--strip-h, 0px) + var(--ab-on, 0px)); left: 0; right: 0; z-index: 49; box-sizing: border-box; height: var(--ma-h, auto); display: flex; align-items: center; justify-content: center; gap: var(--sp-12); padding: 0 var(--sp-16); overflow: hidden; white-space: nowrap; background: var(--st-problem-solid); color: var(--text); border-bottom: 1px solid var(--st-problem-fg); font-size: var(--fs-14); animation: fade var(--dur-fast) both; }
+#major-alert .ma-icon { display: inline-flex; flex: none; color: var(--st-problem-fg); }
+#major-alert .ma-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+#major-alert .ma-lead { font-weight: var(--fw-strong); color: var(--st-problem-fg); }
+#major-alert .ma-actions { display: flex; flex: none; gap: var(--sp-8); }
+@media (max-width: 760px) {
+  #major-alert { flex-direction: column; gap: var(--sp-4); }
+  #major-alert .ma-icon { display: none; }
+  #major-alert .ma-text { max-width: 100%; }
+}
+
 /* ---------- TEST COPY strip (shown only when the server runs with DENTFLOW_TEST=1) ---------- */
 #test-strip { position: fixed; top: 0; left: 0; right: 0; height: 24px; z-index: 60; display: flex; align-items: center; justify-content: center; background: var(--st-problem-solid); color: var(--st-problem-fg); border-bottom: 1px solid var(--st-problem-fg); font-family: var(--sans); font-weight: var(--fw-strong); font-size: var(--fs-12); line-height: 1; letter-spacing: .14em; pointer-events: none; }
 

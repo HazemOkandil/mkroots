@@ -1,0 +1,203 @@
+// Acceptance round 1, C7 (Task A2): major ("urgent") notifications. A request to your department or to you, a problem on your department's
+// project or escalated to your department, a submission waiting for your verification and the return of your own submission are stored with
+// major = 1 and the item they are about (entity_type, entity_id). Nothing else is major. Opening the item marks its major notifications read
+// (POST /api/notifications/read { entity_type, entity_id }). Major notifications are emailed when email is set up and the person has email on.
+// Run: node --test tests/api/major-alerts.test.mjs
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { startDemo } from '../helpers/demo-server.mjs';
+import { as, createProject, Client } from '../helpers/client.mjs';
+import { withDb } from '../helpers/db.mjs';
+import { startFakeSmtp, decodeBody } from '../helpers/fake-smtp.mjs';
+
+const DESIGN = 1, SITE = 2;
+const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+let demo, admin, ceo, dlead, dmem, slead, ids = {}, designP, salesId;
+
+const me = async (c) => (await c.req('GET', '/api/me')).json.user.id;
+const rows = async (c) => (await c.req('GET', '/api/notifications')).json.notifications;
+const find = async (c, re) => (await rows(c)).find((n) => re.test(n.title));
+const allMajor = () => withDb(demo.dataDir, (db) => db.prepare(`SELECT user_id, type, title, entity_type, entity_id FROM notifications WHERE major=1 ORDER BY id`).all());
+
+before(async () => {
+  demo = await startDemo();
+  [admin, ceo, dlead, dmem, slead] = [await as(demo, 'admin'), await as(demo, 'ceo'), await as(demo, 'dlead'), await as(demo, 'dmem'), await as(demo, 'slead')];
+  for (const [k, c] of Object.entries({ admin, ceo, dlead, dmem, slead })) ids[k] = await me(c);
+  designP = (await createProject(admin, { name: 'Major design project', department_id: DESIGN })).json.id;
+  salesId = (await admin.req('GET', '/api/me')).json.all_departments.find((d) => d.key === 'sales').id;
+  assert.ok(designP && salesId);
+});
+after(async () => { await demo.stop(); assert.deepEqual(demo.errors(), []); });
+
+test('a request to a department: its leads and the tagged person get a major notification linked to the request; the coordinator and CEO a normal one', async () => {
+  const r = await slead.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'MA request one', tagged_user_id: ids.dmem, urgency: 3 });
+  assert.equal(r.status, 200, r.text);
+  for (const c of [dlead, dmem]) {
+    const n = await find(c, /MA request one/);
+    assert.ok(n, 'notified');
+    assert.equal(n.major, 1, n.title);
+    assert.equal(n.entity_type, 'request'); assert.equal(n.entity_id, r.json.id);
+    assert.equal(n.link, `#/dept/${DESIGN}/requests`);
+  }
+  for (const c of [admin, ceo]) { const n = await find(c, /MA request one/); assert.ok(n); assert.notEqual(n.major, 1, 'oversight: normal'); assert.equal(n.entity_type, 'request'); }
+  ids.req1 = r.json.id;
+});
+
+test('answers to a request (accepted, done, declined) are normal notifications', async () => {
+  assert.equal((await dlead.req('PATCH', `/api/requests/${ids.req1}`, { status: 'accepted' })).status, 200);
+  const n = await find(slead, /^Request accepted: MA request one/);
+  assert.ok(n); assert.notEqual(n.major, 1);
+  assert.equal((await dlead.req('PATCH', `/api/requests/${ids.req1}`, { status: 'done', response: 'sent' })).status, 200);
+  assert.notEqual((await find(slead, /^Request done: MA request one/)).major, 1);
+});
+
+test('a request to a department with no lead and nobody tagged: the coordinator and CEO, who must answer it, get it as major', async () => {
+  const r = await dlead.req('POST', '/api/requests', { to_department_id: salesId, title: 'MA request to sales' });
+  assert.equal(r.status, 200, r.text);
+  for (const c of [admin, ceo]) { const n = await find(c, /MA request to sales/); assert.ok(n); assert.equal(n.major, 1); }
+});
+
+test('a problem: the leads of the project department and of the department it is escalated to get it as major, each with a link they can open', async () => {
+  const r = await dmem.req('POST', '/api/escalations', { project_id: designP, title: 'MA problem', escalated_to_department_id: SITE, urgency: 4 });
+  assert.equal(r.status, 200, r.text);
+  const d = await find(dlead, /MA problem/), s = await find(slead, /MA problem/);
+  assert.equal(d.major, 1); assert.equal(d.entity_type, 'problem'); assert.equal(d.entity_id, r.json.id); assert.equal(d.link, `#/project/${designP}/problems`); assert.equal(d.can_open, true);
+  assert.equal(s.major, 1); assert.equal(s.entity_type, 'problem'); assert.equal(s.link, `#/dept/${SITE}/problems`, 'the Site lead sees it on the Site Problems tab'); assert.equal(s.can_open, true);
+  assert.notEqual((await find(admin, /MA problem/)).major, 1);
+  ids.prob = r.json.id;
+  assert.equal((await slead.req('PATCH', `/api/escalations/${ids.prob}`, { status: 'resolved', resolution: 'fixed' })).status, 200);
+  assert.notEqual((await find(dmem, /^Problem resolved: MA problem/)).major, 1, 'resolving is a normal notification');
+});
+
+test('a submission waiting for verification is major for the lead; verifying is normal; a return is major for the person who submitted', async () => {
+  const s1 = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub one', signature: SIG });
+  assert.equal(s1.status, 200, s1.text);
+  const n = await find(dlead, /MA sub one submitted/);
+  assert.equal(n.major, 1); assert.equal(n.entity_type, 'submission'); assert.equal(n.entity_id, s1.json.id);
+  assert.notEqual((await find(admin, /MA sub one submitted/)).major, 1, 'the department has a lead: oversight gets a normal one');
+  assert.equal((await dlead.req('POST', `/api/submissions/${s1.json.id}/verify`, {})).status, 200);
+  assert.notEqual((await find(dmem, /MA sub one verified/)).major, 1);
+  const s2 = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub two', signature: SIG });
+  assert.equal((await dlead.req('POST', `/api/submissions/${s2.json.id}/return`, { note: 'redo the plan' })).status, 200);
+  const ret = await find(dmem, /MA sub two returned/);
+  assert.equal(ret.major, 1); assert.equal(ret.entity_type, 'submission'); assert.equal(ret.entity_id, s2.json.id);
+  assert.notEqual((await find(admin, /MA sub two returned/)).major, 1);
+  ids.sub1 = s1.json.id; ids.sub2 = s2.json.id;
+});
+
+test('nothing else is major: projects, signing on, levels and the rest stay normal', async () => {
+  await createProject(admin, { name: 'MA other project', department_id: DESIGN });
+  assert.equal((await dmem.req('POST', `/api/projects/${designP}/sign`, { signature: SIG })).status, 200);
+  const majors = allMajor();
+  const expected = [
+    ['dlead', 'request', 'MA request one'], ['dmem', 'request', 'MA request one'],
+    ['admin', 'request', 'MA request to sales'], ['ceo', 'request', 'MA request to sales'],
+    ['dlead', 'problem', 'MA problem'], ['slead', 'problem', 'MA problem'],
+    ['dlead', 'submission', 'MA sub one'], ['dlead', 'submission', 'MA sub two'], ['dmem', 'returned', 'MA sub two returned'],
+  ];
+  const who = Object.fromEntries(['admin', 'ceo', 'dlead', 'dmem', 'slead'].map((k) => [ids[k], k]));
+  const seen = majors.map((m) => [who[m.user_id], m.type, m.title]);
+  for (const [w, t, title] of expected) assert.ok(seen.some(([a, b, c]) => a === w && b === t && c.includes(title)), `missing major: ${w} ${t} ${title} in ${JSON.stringify(seen)}`);
+  assert.equal(majors.length, expected.length, 'exactly these are major: ' + JSON.stringify(seen));
+  assert.ok(majors.every((m) => ['request', 'problem', 'submission'].includes(m.entity_type) && Number.isInteger(m.entity_id)));
+});
+
+test('GET /api/notifications lists the unread major ones (newest first) with the department they belong to', async () => {
+  const d = (await dlead.req('GET', '/api/notifications')).json;
+  assert.ok(Array.isArray(d.major));
+  assert.equal(d.major_unread, d.major.length);
+  assert.ok(d.major.length >= 3 && d.major.every((n) => n.major === 1 && !n.read));
+  assert.deepEqual(d.major.map((n) => n.id), [...d.major.map((n) => n.id)].sort((a, b) => b - a));
+  assert.ok(d.major.every((n) => n.department_id === DESIGN), JSON.stringify(d.major.map((n) => [n.link, n.department_id])));
+  const s = (await slead.req('GET', '/api/notifications')).json;
+  assert.equal(s.major.find((n) => /MA problem/.test(n.title)).department_id, SITE);
+  // a major one that is read leaves the list; a normal one never enters it
+  assert.ok(!(await admin.req('GET', '/api/notifications')).json.major.some((n) => /MA request one/.test(n.title)));
+});
+
+test('opening the item marks its major notifications read for that person only', async () => {
+  const unreadMajor = async (c, re) => (await c.req('GET', '/api/notifications')).json.major.filter((n) => re.test(n.title)).length;
+  assert.equal(await unreadMajor(dlead, /MA request one/), 1);
+  const r = await dlead.req('POST', '/api/notifications/read', { entity_type: 'request', entity_id: ids.req1 });
+  assert.equal(r.status, 200, r.text); assert.equal(r.json.marked, 1);
+  assert.equal(await unreadMajor(dlead, /MA request one/), 0);
+  assert.equal(await unreadMajor(dmem, /MA request one/), 1, "the tagged designer's alert stays until she opens it");
+  assert.equal(await unreadMajor(dlead, /MA problem|MA sub/), 3, 'the other items are still waiting');
+  const again = await dlead.req('POST', '/api/notifications/read', { entity_type: 'request', entity_id: ids.req1 });
+  assert.equal(again.json.marked, 0, 'a second open changes nothing');
+  for (const bad of [{ entity_type: 'project', entity_id: 1 }, { entity_type: 'request' }, { entity_type: 'request', entity_id: 'x' }]) {
+    assert.equal((await dlead.req('POST', '/api/notifications/read', bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await dmem.req('POST', '/api/notifications/read', { entity_type: 'submission', entity_id: ids.sub2 })).json.marked, 1);
+});
+
+test('removing a submission that was waiting clears its urgent alerts', async () => {
+  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub removed', signature: SIG });
+  assert.ok((await dlead.req('GET', '/api/notifications')).json.major.some((n) => n.entity_id === s.json.id && n.entity_type === 'submission'));
+  assert.equal((await dmem.req('DELETE', `/api/submissions/${s.json.id}`)).status, 200);
+  assert.ok(!(await dlead.req('GET', '/api/notifications')).json.major.some((n) => n.entity_id === s.json.id && n.entity_type === 'submission'));
+});
+
+test('My account: "Sound for urgent alerts" is on by default (NULL) and can be switched off and on', async () => {
+  assert.equal(withDb(demo.dataDir, (db) => db.prepare('SELECT sound_alerts FROM users WHERE id=?').get(ids.dmem).sound_alerts), null);
+  assert.equal((await dmem.req('GET', '/api/me')).json.user.sound_alerts, 1);
+  assert.equal((await dmem.req('PATCH', '/api/me', { sound_alerts: 0 })).status, 200);
+  assert.equal((await dmem.req('GET', '/api/me')).json.user.sound_alerts, 0);
+  assert.equal((await dmem.req('PATCH', '/api/me', { sound_alerts: 1 })).status, 200);
+  assert.equal((await dmem.req('GET', '/api/me')).json.user.sound_alerts, 1);
+});
+
+test('email: urgent alerts are emailed only when email is set up and the person has email on; normal ones follow the Setup → Email categories', async () => {
+  const live = await startDemo({ testCopy: false });
+  const smtp = await startFakeSmtp();
+  try {
+    const adm = await as(live, 'admin');
+    const add = async (b) => { const r = await adm.req('POST', '/api/users', { password: 'TempUser!2026a', ...b }); assert.equal(r.status, 200, r.text); return r.json.id; };
+    await add({ name: 'Mail Lead', email: 'mail.lead@mk-roots.com', role: 'lead', department_id: DESIGN });
+    const quiet = await add({ name: 'Quiet Lead', email: 'quiet.lead@mk-roots.com', role: 'lead', department_id: DESIGN });
+    assert.equal((await adm.req('PATCH', `/api/users/${quiet}`, { email_notify: 0 })).status, 200);
+    await add({ name: 'Site Asker', email: 'site.asker@mk-roots.com', role: 'member', department_id: SITE });
+    const signedIn = async (email) => { // first sign-in, own password, then a fresh session with it
+      const first = new Client(live.base);
+      assert.equal((await first.login(email, 'TempUser!2026a')).status, 200);
+      assert.equal((await first.req('POST', '/api/me/password', { current: 'TempUser!2026a', next: 'MajorAlert!2026x' })).status, 200);
+      const c = new Client(live.base); assert.equal((await c.login(email, 'MajorAlert!2026x')).status, 200); return c;
+    };
+    const asker = await signedIn('site.asker@mk-roots.com'), mlead = await signedIn('mail.lead@mk-roots.com');
+    const to = (addr) => smtp.messages.filter((m) => new RegExp(`^To: ${addr.replace(/\./g, '\\.')}`, 'm').test(m));
+    const until = async (fn, ms = 6000) => { const end = Date.now() + ms; while (Date.now() < end && !fn()) await wait(50); return fn(); };
+
+    // 1. email not set up: nothing is sent
+    assert.equal((await asker.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'Before mail is set up' })).status, 200);
+    await wait(800);
+    assert.equal(smtp.messages.length, 0);
+
+    // 2. set up, with only "file access" ticked in Setup → Email: the urgent alert still goes, to the lead with email on only
+    assert.equal((await adm.req('PATCH', '/api/settings', { smtp_host: '127.0.0.1', smtp_port: String(smtp.port), smtp_secure: 'none', smtp_from: 'DentFlow <df@mk-roots.com>', email_types: 'file_access' })).status, 200);
+    const rq = await asker.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'Urgent mail check' });
+    assert.equal(rq.status, 200, rq.text);
+    assert.ok(await until(() => to('mail.lead@mk-roots.com').length === 1), 'the lead with email on got the urgent alert');
+    const msg = to('mail.lead@mk-roots.com')[0];
+    assert.match(msg, /^Subject: /m);
+    const subject = Buffer.from(/^Subject: =\?UTF-8\?B\?([^?]+)\?=/m.exec(msg)[1], 'base64').toString('utf8');
+    assert.equal(subject, 'DentFlow · Urgent: Request from Site Engineers: Urgent mail check');
+    assert.ok(decodeBody(msg).includes('Urgent mail check'));
+    await wait(600);
+    assert.equal(to('quiet.lead@mk-roots.com').length, 0, 'email off: no email');
+    assert.equal(smtp.messages.length, 1, 'one email in all (demo @dentflow.local people and the coordinator get none)');
+
+    // 3. a normal notification (the request was accepted) is not emailed while its category is off
+    assert.equal((await mlead.req('PATCH', `/api/requests/${rq.json.id}`, { status: 'accepted' })).status, 200);
+    await wait(800);
+    assert.equal(to('site.asker@mk-roots.com').length, 0, 'normal notification, category off: no email');
+
+    // 4. with the Requests category ticked, normal request notifications are emailed as before (1.1 behaviour kept)
+    assert.equal((await adm.req('PATCH', '/api/settings', { email_types: 'requests' })).status, 200);
+    assert.equal((await mlead.req('PATCH', `/api/requests/${rq.json.id}`, { status: 'done', response: 'ok' })).status, 200);
+    assert.ok(await until(() => to('site.asker@mk-roots.com').length === 1));
+    const plain = to('site.asker@mk-roots.com')[0];
+    assert.doesNotMatch(Buffer.from(/^Subject: =\?UTF-8\?B\?([^?]+)\?=/m.exec(plain)[1], 'base64').toString('utf8'), /^DentFlow · Urgent:/);
+    assert.deepEqual(live.errors(), []);
+  } finally { await smtp.close(); await live.stop(); }
+});

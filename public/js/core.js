@@ -11,7 +11,9 @@ export const ACT = {}; // ACT[name] = (el, ev) => …   for [data-act=name]
 export const FORM = {}; // FORM[name] = async (form, data) => …   for form[data-form=name]
 export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), passwordView(), tabArrows(root) (shell.js); openProject(id, tab, silent), initSigPads(root) (projects.js)
 export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js), signinUnmount() (signin.js: stops the sign-in page's clock, streak and listeners),
-// isCloudExpiry(res, err), handleExpiry(kind), clearExpiry() (access.js: sign-in loss, see sessionEnded)
+// isCloudExpiry(res, err), handleExpiry(kind), clearExpiry() (access.js: sign-in loss, see sessionEnded),
+// majorAlerts(root) (notifications.js, C7: called after every drawing of the page or the drawer with what was drawn, and with null when
+// nobody is signed in; it marks the urgent notifications of the requests, problems and submissions now on screen read, and keeps the banner and menu count current)
 
 // ---------------------------------------------------------------- utilities
 export const $ = (s, r = document) => r.querySelector(s);
@@ -111,6 +113,7 @@ export async function render() {
   // Signed out (or the first sign-in's choose-a-password page). When that page is already showing, nothing happens: boot renders
   // twice, sign-out renders and then fires a hashchange, a late 401 renders again, and none of them may wipe what was typed.
   if (!S.me || S.me.must_change_password) {
+    HOOKS.majorAlerts?.(null); // no urgent banner on the sign-in pages
     const view = S.me ? 'password' : 'login';
     if ($(`#app .signin-page[data-view="${view}"]`)) return;
     closeDrawer(); closeModal();
@@ -160,6 +163,7 @@ export async function renderView(parts) {
   $('#app').innerHTML = out.fullPage ? UI.testStripHtml() + out.html : UI.shellHtml(out, parts);
   if (out.after) out.after();
   HOOKS.afterRender?.();
+  HOOKS.majorAlerts?.($('#app'));
   if (S.refocusTo) { $(`#app [data-to="${CSS.escape(S.refocusTo)}"]`)?.focus(); S.refocusTo = null; } // back to the card the drawer was opened from
 }
 export async function reload() { if (S.me && !$('#modal-root').firstChild) { discardEdits(); if (!S.stale) refreshNote(false); if ($('#drawer-root').firstChild && S.proj) UI.openProject(S.proj.project.id, S.projTab, true); if (S.baseParts) renderView(S.baseParts); } }
@@ -237,12 +241,13 @@ export function toast(msg, kind = 'ok') {
 }
 // The error toast for a caught error. An error already shown (e.toasted: the sign-in banner, api.upload's size check) is not shown twice.
 export function errToast(e) { if (e && e.toasted) return; toast((e && e.message) || 'Something went wrong.', 'err'); }
-// keep Tab inside the open dialog (modal first, then the project drawer). While the sign-in banner shows (access.js), its button joins
-// the cycle (the banner first, then the dialog), so a keyboard user reaches "Sign in again" without closing the dialog.
+// keep Tab inside the open dialog (modal first, then the project drawer). While the sign-in banner (access.js) or the urgent-alert banner
+// (notifications.js, C7) shows, their buttons join the cycle (the sign-in banner first, then the urgent one, then the dialog), so a keyboard
+// user reaches "Sign in again" or "Open" without closing the dialog.
 function trapTab(ev) { const box = $('#modal-root .modal') || $('#drawer-root .drawer'); if (!box) return;
-  const ban = $('#access-banner');
-  if (ban) {
-    const f = [...$$(FOCUSABLE, ban), ...$$(FOCUSABLE, box)].filter((x) => x.offsetParent !== null), a = document.activeElement; if (!f.length) return;
+  const bans = ['#access-banner', '#major-alert'].map((s) => $(s)).filter(Boolean);
+  if (bans.length) {
+    const f = [...bans.flatMap((b) => $$(FOCUSABLE, b)), ...$$(FOCUSABLE, box)].filter((x) => x.offsetParent !== null), a = document.activeElement; if (!f.length) return;
     const i = f.indexOf(a); ev.preventDefault();
     (i < 0 ? (ev.shiftKey ? f[f.length - 1] : f[0]) : f[(i + (ev.shiftKey ? -1 : 1) + f.length) % f.length]).focus();
     return;

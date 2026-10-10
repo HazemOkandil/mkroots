@@ -1,5 +1,5 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
-import { S, UI, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
+import { S, UI, HOOKS, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
 import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow } from './requests.js';
@@ -64,6 +64,7 @@ export async function openProject(id, tab, silent) {
   if (silent) root.querySelector('.drawer-body').scrollTop = prevScroll;
   else if (wasOpen) $('.drawer .tab.active', root)?.focus(); else $('.drawer', root).focus();
   UI.tabArrows?.(root);
+  HOOKS.majorAlerts?.(root); // C7: the submissions, problems and requests now on screen are opened
   if (S.projTab === 'finance') loadFinance(p.id);
   if (S.projTab === 'shots') loadShots(p.id);
 }
@@ -83,7 +84,7 @@ function drawerBody(d, tab, o) {
     const total = d.templates.length, done = d.templates.filter((t) => (latest(t) || {}).status === 'verified').length;
     const pct = total ? Math.round(done / total * 100) : 0;
     return `${total ? `<div class="progress-line">${progressBar(pct, `Checklist items verified: ${done} of ${total}`)}<div class="pct">${pct}%</div></div><p class="muted small mb-16">${esc(projectProgress(d))}. A box only fills once a lead, the coordinator or the CEO has checked the work.</p>` : `<p class="muted small mb-16">${esc(projectProgress(d))}. No checklist items are defined for ${esc(p.department_name)} yet${isOversight() ? ' — add them in Setup' : ''}. You can still add submissions below.</p>`}
-      <div class="panel rows">${d.templates.map((t) => checkRow(t.name, latest(t), t.id, o)).join('')}${custom.map((s) => checkRow(s.name, s, null, o)).join('')}</div>
+      <div class="panel rows" data-opens>${d.templates.map((t) => checkRow(t.name, latest(t), t.id, o)).join('')}${custom.map((s) => checkRow(s.name, s, null, o)).join('')}</div>
       ${(o.inDept || isOversight()) && !o.archived ? `<div class="mt-16"><button class="btn primary" data-act="submit-task" data-name="">Add another submission</button></div>` : ''}`;
   }
   if (tab === 'levels') {
@@ -106,10 +107,10 @@ function drawerBody(d, tab, o) {
   }
   // an archived project takes no new papers, problems or requests (A6): the buttons are not shown, the lists stay readable
   if (tab === 'papers') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="upload-paper" data-project="${p.id}">Upload paper</button></div>` : ''}<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f)).join('') : empty('No papers on this project', 'PDFs, photos and site papers uploaded here are visible to your department, the coordinator and the CEO.')}</div>`;
-  if (tab === 'problems') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-problem" data-project="${p.id}" data-dept="${p.department_id}">Report a problem</button></div>` : ''}<div class="panel list">${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems on this project')}</div>`;
+  if (tab === 'problems') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-problem" data-project="${p.id}" data-dept="${p.department_id}">Report a problem</button></div>` : ''}<div class="panel list" data-opens>${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems on this project')}</div>`;
   if (tab === 'shots') return `<div id="shots-tab">${empty('Loading…')}</div>`;
   if (tab === 'finance') return finTabLoading(); // in the accounting language, marked data-loading until loaded
-  if (tab === 'requests') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-request" data-project="${p.id}" data-from="${p.department_id}">New request</button></div>` : ''}<div class="panel list">${d.requests.length ? d.requests.map(reqRow).join('') : empty('No requests on this project')}</div>`;
+  if (tab === 'requests') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-request" data-project="${p.id}" data-from="${p.department_id}">New request</button></div>` : ''}<div class="panel list" data-opens>${d.requests.length ? d.requests.map(reqRow).join('') : empty('No requests on this project')}</div>`;
   return '';
 }
 function checkRow(name, s, templateId, o) {
@@ -122,7 +123,7 @@ function checkRow(name, s, templateId, o) {
   if (st === 'submitted') who = `Submitted by <b>${esc(s.submitted_by_name)}</b>, ${ago(s.submitted_at)} · awaiting verification`;
   if (st === 'verified') who = `Verified by <b>${esc(s.verified_by_name)}</b>, ${fmtDate(s.verified_at)} · submitted by ${esc(s.submitted_by_name)}`;
   if (st === 'returned') who = `Returned by <b>${esc(s.verified_by_name)}</b>, ${ago(s.verified_at)} · submitted by ${esc(s.submitted_by_name)}`;
-  return `<div class="cl-item"><div class="box ${st}" aria-label="${STATUS[st] || 'Not submitted'}"></div><div class="grow">
+  return `<div class="cl-item"${s ? ` data-entity="submission:${Number(s.id)}"` : ''}><div class="box ${st}" aria-label="${STATUS[st] || 'Not submitted'}"></div><div class="grow">
     <div class="name ${st}" dir="auto">${esc(name)}</div><div class="who">${who}</div>
     ${s && s.details ? `<div class="details">${esc(s.details)}</div>` : ''}${st === 'returned' && s.note ? `<div class="note">${esc(s.note)}</div>` : ''}${st === 'verified' && s.note ? `<div class="muted small mt-4">${esc(s.note)}</div>` : ''}
     ${s && s.file_id ? `<div class="small mt-8"><a href="/api/files/${s.file_id}/view" target="_blank" rel="noopener" dir="auto">${esc(s.file_name)}</a> <span class="muted">(${fmtSize(s.file_size)})</span></div>` : ''}

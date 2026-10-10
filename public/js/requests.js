@@ -11,7 +11,7 @@ export function reqRow(r) {
   const active = r.status === 'open' || r.status === 'accepted';
   const who = [r.accepted_by_name ? `Accepted by <bdi>${esc(r.accepted_by_name)}</bdi>${stamp(r.accepted_at)}` : '',
     r.done_by_name && (r.status === 'done' || r.status === 'declined') ? `${r.status === 'done' ? 'Done' : 'Declined'} by <bdi>${esc(r.done_by_name)}</bdi>${stamp(r.resolved_at)}` : ''].filter(Boolean);
-  return `<div class="item"><div class="row between wrap"><div class="grow">
+  return `<div class="item" data-entity="request:${Number(r.id)}"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(r.urgency)}<span class="ttl" dir="auto">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
     <div class="muted small"><bdi>${esc(r.from_name)}</bdi> asked <bdi>${esc(r.to_name)}</bdi>${r.tagged_name ? ` (<bdi>${esc(r.tagged_name)}</bdi>)` : ''}${r.project_name ? ` · ${projectLink(r.project_name, r.project_id, 'requests', r.project_visible)}` : ''} · <bdi>${esc(r.created_by_name)}</bdi>, ${ago(r.created_at)}</div>
     ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${who.length ? `<div class="small muted mt-4">${who.join(' · ')}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">${NOTE_LABEL[r.status] || 'Response'}: ${esc(r.response)}</div>` : ''}${r.status === 'done' && r.done_file ? `<div class="small mt-4">${icon('file')} ${r.done_file.can_open ? `<a href="/api/files/${r.done_file.id}/download" dir="auto">${esc(r.done_file.original_name)}</a>` : `<span dir="auto">${esc(r.done_file.original_name)}</span>`}</div>` : ''}</div>
@@ -20,7 +20,7 @@ export function reqRow(r) {
 }
 export function escRow(e, showDept) {
   const can = isOversight() || (S.me.role === 'lead' && (S.me.department_id === e.department_id || S.me.department_id === e.escalated_to_department_id)) || S.me.id === e.created_by;
-  return `<div class="item"><div class="row between wrap"><div class="grow">
+  return `<div class="item" data-entity="problem:${Number(e.id)}"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl" dir="auto">${esc(e.title)}</span><span class="status ${e.status} problem">${STATUS[e.status]}</span></div>
     <div class="muted small">${showDept && e.department_name ? '<bdi>' + esc(e.department_name) + '</bdi> · ' : ''}${e.project_name ? `${projectLink(e.project_name, e.project_id, 'problems', e.project_visible)} · ` : ''}${e.escalated_to_name ? `escalated to <bdi>${esc(e.escalated_to_name)}</bdi> · ` : ''}<bdi>${esc(e.created_by_name)}</bdi>, ${ago(e.created_at)}</div>
     ${e.details ? `<div class="small text-main mt-8" dir="auto">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted mt-4" dir="auto">Resolution: ${esc(e.resolution)}</div>` : ''}</div>

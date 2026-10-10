@@ -282,16 +282,24 @@ const oversightIds = () => q.all(`SELECT id FROM users WHERE active=1 AND role I
 const leadIds = (d) => q.all(`SELECT id FROM users WHERE active=1 AND role='lead' AND department_id=?`, d).map(r => r.id);
 const deptUserIds = (d) => q.all(`SELECT id FROM users WHERE active=1 AND department_id=?`, d).map(r => r.id);
 
-function notify(userIds, type, title, body, link, exceptUserId) {
-  const seen = new Set();
-  const stmt = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,created_at) VALUES (?,?,?,?,?,?)`);
+// opts (acceptance round 1, C7): { major, entity }. major: true makes the row major (urgent) for every recipient, a list of user ids only for
+// those; major rows get the red banner, the sound, the menu count and an email. entity: ['request' | 'problem' | 'submission', id] links
+// the row to its item, so opening that item marks its major notifications read. opts may also stand in the place of exceptUserId.
+function notify(userIds, type, title, body, link, exceptUserId, opts = {}) {
+  if (exceptUserId && typeof exceptUserId === 'object') { opts = exceptUserId; exceptUserId = undefined; }
+  const isMajor = (id) => opts.major === true || (Array.isArray(opts.major) && opts.major.includes(id));
+  const [etype, eid] = opts.entity || [null, null];
+  const seen = new Set(), major = [];
+  const stmt = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,created_at,major,entity_type,entity_id) VALUES (?,?,?,?,?,?,?,?,?)`);
   for (const id of userIds) {
     if (id == null || seen.has(id) || id === exceptUserId) continue;
-    seen.add(id);
-    stmt.run(id, type, title, body || '', link || '', now());
+    seen.add(id); if (isMajor(id)) major.push(id);
+    stmt.run(id, type, title, body || '', link || '', now(), isMajor(id) ? 1 : null, etype, eid ?? null);
   }
-  queueEmail([...seen], type, title, body, link);
+  queueEmail([...seen], type, title, body, link, major);
 }
+// Who gets a new item as major: the people who must act on it, or (nobody there, e.g. a department without a lead) the coordinator and CEO.
+const actors = (ids, exceptUserId) => { const l = ids.filter((id) => id != null && id !== exceptUserId); return l.length ? l : oversightIds(); };
 function log(user, action, o = {}) {
   q.run(`INSERT INTO activity (user_id,action,entity_type,entity_id,department_id,project_id,detail,created_at) VALUES (?,?,?,?,?,?,?,?)`,
     user ? user.id : null, action, o.entity_type || '', o.entity_id ?? null, o.department_id ?? null, o.project_id ?? null, o.detail || '', now());
@@ -303,7 +311,7 @@ const project = (id) => q.get(`SELECT * FROM projects WHERE id=?`, id) || notFou
 // A6: an archived project accepts no new work. Reading, removing own work and restoring stay on project().
 const assertLive = (p) => { if (p.archived) throw new HttpError(409, 'This project is archived. Ask the coordinator to restore it first.'); return p; };
 const liveProject = (id) => assertLive(project(id));
-const publicUser = (u) => u && ({ id: u.id, name: u.name, email: u.email, role: u.role, department_id: u.department_id, active: u.active, must_change_password: u.must_change_password, email_notify: u.email_notify, phone: u.phone || '' });
+const publicUser = (u) => u && ({ id: u.id, name: u.name, email: u.email, role: u.role, department_id: u.department_id, active: u.active, must_change_password: u.must_change_password, email_notify: u.email_notify, phone: u.phone || '', sound_alerts: u.sound_alerts === 0 ? 0 : 1 }); // sound_alerts NULL means on
 
 // ---------------------------------------------------------------- migrations (safe on every start)
 const hasCol = (t, c) => q.all(`PRAGMA table_info(${t})`).some((r) => r.name === c);
@@ -317,6 +325,10 @@ addCol('sessions', 'created_at', 'TEXT'); addCol('sessions', 'ip', "TEXT NOT NUL
 addCol('requests', 'accepted_by', 'INTEGER REFERENCES users(id)'); addCol('requests', 'accepted_at', 'TEXT');
 addCol('submissions', 'signature_source', 'TEXT'); // 1.2: 'stored' = confirmed with the signature given when signing onto the project; NULL = drawn on the submission
 addCol('requests', 'done_file_id', 'INTEGER REFERENCES files(id) ON DELETE SET NULL'); // 1.2: the optional file a request was finished with
+// Acceptance round 1, C7: major (urgent) notifications. major = 1 or NULL (normal); entity_type/entity_id name the request, problem or
+// submission the row is about, so opening that item marks it read. users.sound_alerts: NULL (on) or 0/1, "Sound for urgent alerts" in My account.
+addCol('notifications', 'major', 'INTEGER'); addCol('notifications', 'entity_type', 'TEXT'); addCol('notifications', 'entity_id', 'INTEGER');
+addCol('users', 'sound_alerts', 'INTEGER');
 addCol('projects', 'job_type', 'TEXT'); // 1.2 decision 16: 'clinic' | 'lab'; NULL (every project made before 1.2) means clinic, so no backfill is needed
 db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`); // cheap and index-free: runs on every start, only empty values are filled
 db.exec(`
@@ -693,6 +705,7 @@ route('GET', '/api/me', (ctx) => {
 route('PATCH', '/api/me', (ctx) => {
   if (ctx.body.email_notify !== undefined) q.run(`UPDATE users SET email_notify=? WHERE id=?`, ctx.body.email_notify ? 1 : 0, ctx.user.id);
   if (ctx.body.phone !== undefined) q.run(`UPDATE users SET phone=? WHERE id=?`, str(ctx.body.phone, 40), ctx.user.id);
+  if (ctx.body.sound_alerts !== undefined) q.run(`UPDATE users SET sound_alerts=? WHERE id=?`, ctx.body.sound_alerts ? 1 : 0, ctx.user.id); // C7: "Sound for urgent alerts"
   return { ok: true };
 });
 route('POST', '/api/me/password', async (ctx) => {
@@ -950,7 +963,9 @@ route('POST', '/api/projects/:id/submissions', (ctx) => {
     p.id, tid || null, name, str(b.details), fid || null, sig, sigSource, ctx.user.id, now());
   if (fid) q.run(`UPDATE files SET project_id=?, department_id=? WHERE id=?`, p.id, p.department_id, fid);
   log(ctx.user, 'submission_added', { entity_type: 'submission', entity_id: r.lastInsertRowid, department_id: p.department_id, project_id: p.id, detail: `${name} — ${p.name}${sigSource ? ' (confirmed with stored signature)' : ''}` });
-  notify([...oversightIds(), ...leadIds(p.department_id)], 'submission', `${name} submitted on ${p.name}`, `by ${ctx.user.name} · awaiting verification`, `#/project/${p.id}/tasks`, ctx.user.id);
+  // C7: urgent for the lead(s) who verify it (no other lead: the coordinator and CEO)
+  notify([...oversightIds(), ...leadIds(p.department_id)], 'submission', `${name} submitted on ${p.name}`, `by ${ctx.user.name} · awaiting verification`, `#/project/${p.id}/tasks`, ctx.user.id,
+    { major: actors(leadIds(p.department_id), ctx.user.id), entity: ['submission', Number(r.lastInsertRowid)] });
   return { id: r.lastInsertRowid };
 });
 function submissionCtx(ctx) {
@@ -965,7 +980,7 @@ route('POST', '/api/submissions/:id/verify', (ctx) => {
   assertLive(p); awaiting(s);
   q.run(`UPDATE submissions SET status='verified', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), str(ctx.body.note, 500), s.id);
   log(ctx.user, 'submission_verified', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
-  notify([s.submitted_by, ...oversightIds()], 'verified', `${s.name} verified on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id);
+  notify([s.submitted_by, ...oversightIds()], 'verified', `${s.name} verified on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id, { entity: ['submission', s.id] });
   return { ok: true };
 });
 route('POST', '/api/submissions/:id/return', (ctx) => {
@@ -974,13 +989,14 @@ route('POST', '/api/submissions/:id/return', (ctx) => {
   assertLive(p); awaiting(s); const note = str(ctx.body.note, 500); if (!note) bad('Say what needs to change.');
   q.run(`UPDATE submissions SET status='returned', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), note, s.id);
   log(ctx.user, 'submission_returned', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}: ${note}` });
-  notify([s.submitted_by, ...oversightIds()], 'returned', `${s.name} returned on ${p.name}`, note, `#/project/${p.id}/tasks`, ctx.user.id);
+  notify([s.submitted_by, ...oversightIds()], 'returned', `${s.name} returned on ${p.name}`, note, `#/project/${p.id}/tasks`, ctx.user.id, { major: [s.submitted_by], entity: ['submission', s.id] }); // C7: urgent for the person whose work came back
   return { ok: true };
 });
 route('DELETE', '/api/submissions/:id', (ctx) => {
   const { s, p } = submissionCtx(ctx);
   if (!(isOversight(ctx.user) || (s.submitted_by === ctx.user.id && s.status !== 'verified'))) forbid();
   q.run(`DELETE FROM submissions WHERE id=?`, s.id);
+  q.run(`UPDATE notifications SET read=1 WHERE major=1 AND read=0 AND entity_type='submission' AND entity_id=?`, s.id); // C7: no urgent banner for an item that is gone
   log(ctx.user, 'submission_deleted', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
   return { ok: true };
 });
@@ -1166,7 +1182,9 @@ route('POST', '/api/requests', (ctx) => {
   const r = q.run(`INSERT INTO requests (from_department_id,to_department_id,project_id,title,details,tagged_user_id,urgency,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
     from, to, pid, title, str(b.details), tag, urgency, ctx.user.id, now());
   log(ctx.user, 'request_sent', { entity_type: 'request', entity_id: r.lastInsertRowid, department_id: from, project_id: pid, detail: `${title} → ${deptName(to)}` });
-  notify([...oversightIds(), ...leadIds(to), tag], 'request', `Request from ${deptName(from)}: ${title}`, `Urgency ${urgency}/5 · ${ctx.user.name}`, `#/dept/${to}/requests`, ctx.user.id);
+  // C7: urgent for the receiving lead(s) and the tagged person (with neither, for the coordinator and CEO, who then answer it)
+  notify([...oversightIds(), ...leadIds(to), tag], 'request', `Request from ${deptName(from)}: ${title}`, `Urgency ${urgency}/5 · ${ctx.user.name}`, `#/dept/${to}/requests`, ctx.user.id,
+    { major: actors([...leadIds(to), tag], ctx.user.id), entity: ['request', Number(r.lastInsertRowid)] });
   return { id: r.lastInsertRowid };
 });
 // A13: what a request can move to. Only the coordinator or CEO can reopen one (status 'open').
@@ -1196,7 +1214,7 @@ route('PATCH', '/api/requests/:id', (ctx) => {
     status === 'accepted' ? u.id : status === 'open' ? null : r.accepted_by, status === 'accepted' ? stamp : status === 'open' ? null : r.accepted_at,
     finished ? u.id : null, finished ? stamp : null, doneFile ? doneFile.id : null, r.id);
   log(u, 'request_' + status, { entity_type: 'request', entity_id: r.id, department_id: r.to_department_id, project_id: r.project_id, detail: r.title + (response ? ': ' + response : '') + (doneFile ? ` (file: ${doneFile.original_name})` : '') });
-  notify([r.created_by, ...leadIds(r.from_department_id), ...oversightIds()], 'request', `Request ${status}: ${r.title}`, `${u.name}${response ? ' — ' + response : ''}`, `#/dept/${r.from_department_id}/requests`, u.id);
+  notify([r.created_by, ...leadIds(r.from_department_id), ...oversightIds()], 'request', `Request ${status}: ${r.title}`, `${u.name}${response ? ' — ' + response : ''}`, `#/dept/${r.from_department_id}/requests`, u.id, { entity: ['request', r.id] });
   return { ok: true };
 });
 
@@ -1214,7 +1232,13 @@ route('POST', '/api/escalations', (ctx) => {
   const r = q.run(`INSERT INTO escalations (department_id,project_id,title,details,urgency,escalated_to_department_id,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`,
     did, pid, title, str(b.details), urgency, to, u.id, now());
   log(u, 'problem_reported', { entity_type: 'escalation', entity_id: r.lastInsertRowid, department_id: did, project_id: pid, detail: `${title} (urgency ${urgency}/5)` });
-  notify([...oversightIds(), ...leadIds(did), ...(to ? leadIds(to) : [])], 'problem', `Problem (${urgency}/5): ${title}`, `${deptName(did)}${p ? ' · ' + p.name : ''}${to ? ' · escalated to ' + deptName(to) : ''}`, pid ? `#/project/${pid}/problems` : `#/dept/${did}/problems`, u.id);
+  // C7: urgent for the leads of the problem's department and of the department it is escalated to (with no lead in either, for the
+  // coordinator and CEO). The escalated-to leads cannot open another department's project, so their link is their own Problems tab.
+  const pTitle = `Problem (${urgency}/5): ${title}`, pBody = `${deptName(did)}${p ? ' · ' + p.name : ''}${to ? ' · escalated to ' + deptName(to) : ''}`;
+  const toLeads = to ? leadIds(to).filter((id) => id !== u.id) : [], entity = ['problem', Number(r.lastInsertRowid)];
+  const major = actors([...leadIds(did), ...toLeads], u.id);
+  notify([...oversightIds(), ...leadIds(did)], 'problem', pTitle, pBody, pid ? `#/project/${pid}/problems` : `#/dept/${did}/problems`, u.id, { major, entity });
+  if (toLeads.length) notify(toLeads, 'problem', pTitle, pBody, `#/dept/${to}/problems`, u.id, { major: true, entity });
   return { id: r.lastInsertRowid };
 });
 route('PATCH', '/api/escalations/:id', (ctx) => {
@@ -1227,7 +1251,7 @@ route('PATCH', '/api/escalations/:id', (ctx) => {
   if (status === 'resolved' && !resolution) bad('Write how it was resolved.');
   q.run(`UPDATE escalations SET status=?, resolution=?, resolved_by=?, resolved_at=? WHERE id=?`, status, resolution, status === 'resolved' ? u.id : null, status === 'resolved' ? now() : null, e.id);
   log(u, status === 'resolved' ? 'problem_resolved' : 'problem_reopened', { entity_type: 'escalation', entity_id: e.id, department_id: e.department_id, project_id: e.project_id, detail: e.title + (resolution ? ': ' + resolution : '') });
-  notify([e.created_by, ...oversightIds(), ...leadIds(e.department_id)], 'problem', `Problem ${status}: ${e.title}`, `${u.name}${resolution ? ' — ' + resolution : ''}`, e.project_id ? `#/project/${e.project_id}/problems` : `#/dept/${e.department_id}/problems`, u.id);
+  notify([e.created_by, ...oversightIds(), ...leadIds(e.department_id)], 'problem', `Problem ${status}: ${e.title}`, `${u.name}${resolution ? ' — ' + resolution : ''}`, e.project_id ? `#/project/${e.project_id}/problems` : `#/dept/${e.department_id}/problems`, u.id, { entity: ['problem', e.id] });
   return { ok: true };
 });
 
@@ -1246,12 +1270,29 @@ function canOpenLink(u, link) {
 route('GET', '/api/notifications', (ctx) => {
   const unreadOnly = new URL(ctx.req.url, 'http://x').searchParams.get('unread') === '1'; // asked of the database, so old unread rows are never hidden behind newer read ones
   const rows = q.all(`SELECT * FROM notifications WHERE user_id=? ${unreadOnly ? 'AND read=0' : ''} ORDER BY created_at DESC, id DESC LIMIT 60`, ctx.user.id);
+  // C7: the unread major ones (the red banner and the menu count), newest first, each with the department its item lives in
+  const major = q.all(`SELECT * FROM notifications WHERE user_id=? AND read=0 AND major=1 ORDER BY id DESC LIMIT 50`, ctx.user.id);
   return {
     notifications: rows.map((n) => ({ ...n, can_open: canOpenLink(ctx.user, n.link) })),
     unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, ctx.user.id).n,
+    major: major.map((n) => ({ ...n, can_open: canOpenLink(ctx.user, n.link), department_id: linkDept(n.link) })),
+    major_unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0 AND major=1`, ctx.user.id).n,
   };
 });
+// The department a notification's item lives in, read from its link (#/dept/<id>/… or a project's department), or null.
+function linkDept(link) {
+  const m = /^#\/(dept|project)\/(\d+)(?:[/?]|$)/.exec(String(link || '')); if (!m) return null;
+  if (m[1] === 'dept') return Number(m[2]);
+  const p = q.get(`SELECT department_id FROM projects WHERE id=?`, Number(m[2])); return p ? p.department_id : null;
+}
+const OPEN_TYPES = ['request', 'problem', 'submission'];
 route('POST', '/api/notifications/read', (ctx) => {
+  // C7: { entity_type, entity_id } = the person opened that request, problem or submission: its major notifications are read
+  if (ctx.body.entity_type !== undefined) {
+    const t = ctx.body.entity_type, id = int(ctx.body.entity_id);
+    if (!OPEN_TYPES.includes(t) || !id || typeof ctx.body.entity_id === 'boolean') bad('Name the request, problem or submission that was opened.');
+    return { ok: true, marked: Number(q.run(`UPDATE notifications SET read=1 WHERE user_id=? AND read=0 AND major=1 AND entity_type=? AND entity_id=?`, ctx.user.id, t, id).changes) };
+  }
   if (ctx.body.all) q.run(`UPDATE notifications SET read=1 WHERE user_id=?`, ctx.user.id);
   else if (Array.isArray(ctx.body.ids)) for (const id of ctx.body.ids) q.run(`UPDATE notifications SET read=1 WHERE user_id=? AND id=?`, ctx.user.id, int(id));
   else if (ctx.body.ids !== undefined) bad('ids must be a list.');
@@ -1519,16 +1560,20 @@ function smtpSend(cfg, to, subject, text) {
     })().catch(fail);
   });
 }
-function queueEmail(userIds, type, title, body, link) {
+// majorIds (C7): the recipients for whom this is an urgent alert. They are emailed whatever the Setup → Email categories say (the owner's
+// decision: urgent alerts always email); everyone else only when the notification's category is ticked. Either way only people with
+// email on, at an allowed company address. Sending never holds up the request: it runs after it, one email at a time, and a failure is logged.
+function queueEmail(userIds, type, title, body, link, majorIds = []) {
   if (TEST_COPY) return;
   const cfg = mailCfg(); if (!cfg.host || !cfg.from || !userIds.length) return;
-  const cats = getSet('email_types', 'requests,problems,submissions').split(','); if (!cats.includes(EMAIL_CATS[type] || 'updates')) return;
-  const rows = q.all(`SELECT email FROM users WHERE active=1 AND email_notify=1 AND id IN (${userIds.map(() => '?').join(',')})`, ...userIds).filter((r) => !/@dentflow\.local$/.test(r.email) && emailAllowed(r.email)); // C5: alert emails only go to company addresses
+  const cats = getSet('email_types', 'requests,problems,submissions').split(',');
+  const ids = cats.includes(EMAIL_CATS[type] || 'updates') ? userIds : userIds.filter((id) => majorIds.includes(id)); if (!ids.length) return;
+  const rows = q.all(`SELECT id, email FROM users WHERE active=1 AND email_notify=1 AND id IN (${ids.map(() => '?').join(',')})`, ...ids).filter((r) => !/@dentflow\.local$/.test(r.email) && emailAllowed(r.email)); // C5: alert emails only go to company addresses
   if (!rows.length) return;
   const base = getSet('public_url', '').replace(/\/+$/, '');
   // The screen travels as ?go=<hash> (17.19): a #fragment never reaches a server, so a sign-in step in front of DentFlow (Stage 2) would lose it.
   const text = `${title}\n${body || ''}\n\n${base ? 'Open DentFlow: ' + base + (link ? '/?go=' + encodeURIComponent(link) : '/') + '\n\n' : ''}MK Roots · DentFlow`;
-  (async () => { for (const r of rows) { try { await smtpSend(cfg, [r.email], 'DentFlow · ' + title, text); putSet('email_last_ok', now()); } catch (e) { putSet('email_last_error', now() + ' — ' + e.message); console.error('  Email failed:', e.message); } } })();
+  (async () => { for (const r of rows) { try { await smtpSend(cfg, [r.email], (majorIds.includes(r.id) ? 'DentFlow · Urgent: ' : 'DentFlow · ') + title, text); putSet('email_last_ok', now()); } catch (e) { putSet('email_last_error', now() + ' — ' + e.message); console.error('  Email failed:', e.message); } } })();
 }
 
 // ---------------------------------------------------------------- automatic backups
