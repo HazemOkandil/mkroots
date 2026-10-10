@@ -213,12 +213,14 @@ td.muted { color: var(--muted); }
 .urgency-pick button.on { color: var(--text); border-color: var(--st-progress-fg); background: var(--st-progress-bg); }
 .urgency-pick button[data-u="5"].on { border-color: var(--st-problem-fg); background: var(--st-problem-bg); }
 
-/* ---------- signature pad, previews (at least 240x80; a click enlarges them) ---------- */
-.sigpad { border: 1px dashed var(--line-strong); border-radius: var(--radius); background: var(--page); position: relative; transition: border-color var(--dur-fast); }
-.sigpad:hover { border-color: var(--muted); }
-.sigpad canvas { width: 100%; height: 160px; display: block; touch-action: none; cursor: crosshair; border-radius: var(--radius); }
-.sigpad .clear { position: absolute; top: 8px; right: 8px; }
-.sigpad .placeholder { position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); pointer-events: none; font-size: var(--fs-16); }
+/* ---------- typed signature (C1), previews (at least 240x80; a click enlarges them) ---------- */
+/* the live preview under the name box: the typed name in the handwriting font, the stamp line under it; long text wraps, never spills */
+.sig-preview-live { display: grid; gap: var(--sp-4); justify-items: center; text-align: center; min-height: 96px; padding: var(--sp-12) var(--sp-16); background: var(--page); border: 1px dashed var(--line-strong); border-radius: var(--radius); }
+.sig-name { font-family: var(--hand-latin); font-size: var(--fs-28); font-weight: var(--fw-regular); line-height: 1.3; color: var(--text); min-height: 1.3em; max-width: 100%; overflow-wrap: anywhere; }
+.sig-name.ar { font-family: var(--hand-arabic); }
+.sig-name:empty::before { content: "Your signature appears here"; font-family: var(--sans); font-size: var(--fs-14); color: var(--muted); }
+.sig-stamp { font-size: var(--fs-12); color: var(--muted); max-width: 100%; overflow-wrap: anywhere; }
+.sig-type input[aria-invalid="true"] { border-color: var(--st-problem-fg); }
 .sig-preview { display: grid; place-items: center; flex: none; width: 240px; height: 80px; padding: var(--sp-4); background: var(--page); border: 1px solid var(--hairline); border-radius: var(--radius); cursor: zoom-in; transition: border-color var(--dur-fast); }
 .sig-preview:hover { border-color: var(--line-strong); }
 .sig-preview.static { cursor: default; } /* the stored signature inside the submit form: shown, not clickable */

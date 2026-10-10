@@ -35,14 +35,14 @@ test('A7: a paper from another project cannot be attached; a same-project resubm
   const fresh = (await dmem.upload(`/api/upload?kind=submission&project=${designB}`, 'f.pdf', PDF)).json.id;
   assert.ok(paperOnA && subFileOnA && fresh);
   // a fresh submission file (not yet attached anywhere) can be attached, and the first submission moves it onto project A
-  assert.equal((await dmem.req('POST', `/api/projects/${designA}/submissions`, { name: 'first', file_id: subFileOnA, signature: SIG })).status, 200);
-  const r = await dmem.req('POST', `/api/projects/${designB}/submissions`, { name: 'x', file_id: paperOnA, signature: SIG });
+  assert.equal((await dmem.req('POST', `/api/projects/${designA}/submissions`, { name: 'first', file_id: subFileOnA, signature: SIG, signature_name: dmem.name })).status, 200);
+  const r = await dmem.req('POST', `/api/projects/${designB}/submissions`, { name: 'x', file_id: paperOnA, signature: SIG, signature_name: dmem.name });
   assert.deepEqual([r.status, r.json.error], [400, 'Attached file not found.']);
-  assert.equal((await dmem.req('POST', `/api/projects/${designA}/submissions`, { name: 'again', file_id: subFileOnA, signature: SIG })).status, 200);
+  assert.equal((await dmem.req('POST', `/api/projects/${designA}/submissions`, { name: 'again', file_id: subFileOnA, signature: SIG, signature_name: dmem.name })).status, 200);
   // a submission file already attached to project A cannot be moved to project B
-  const moved = await dmem.req('POST', `/api/projects/${designB}/submissions`, { name: 'move', file_id: subFileOnA, signature: SIG });
+  const moved = await dmem.req('POST', `/api/projects/${designB}/submissions`, { name: 'move', file_id: subFileOnA, signature: SIG, signature_name: dmem.name });
   assert.deepEqual([moved.status, moved.json.error], [400, 'Attached file not found.']);
-  assert.equal((await dmem.req('POST', `/api/projects/${designB}/submissions`, { name: 'fresh', file_id: fresh, signature: SIG })).status, 200);
+  assert.equal((await dmem.req('POST', `/api/projects/${designB}/submissions`, { name: 'fresh', file_id: fresh, signature: SIG, signature_name: dmem.name })).status, 200);
   // the paper stayed where it was
   const papersA = (await dmem.req('GET', `/api/projects/${designA}`)).json.papers.map((f) => f.id);
   assert.ok(papersA.includes(paperOnA));

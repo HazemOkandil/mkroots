@@ -62,14 +62,14 @@ test('a problem: the leads of the project department and of the department it is
 });
 
 test('a submission waiting for verification is major for the lead; verifying is normal; a return is major for the person who submitted', async () => {
-  const s1 = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub one', signature: SIG });
+  const s1 = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub one', signature: SIG, signature_name: dmem.name });
   assert.equal(s1.status, 200, s1.text);
   const n = await find(dlead, /MA sub one submitted/);
   assert.equal(n.major, 1); assert.equal(n.entity_type, 'submission'); assert.equal(n.entity_id, s1.json.id);
   assert.notEqual((await find(admin, /MA sub one submitted/)).major, 1, 'the department has a lead: oversight gets a normal one');
   assert.equal((await dlead.req('POST', `/api/submissions/${s1.json.id}/verify`, {})).status, 200);
   assert.notEqual((await find(dmem, /MA sub one verified/)).major, 1);
-  const s2 = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub two', signature: SIG });
+  const s2 = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub two', signature: SIG, signature_name: dmem.name });
   assert.equal((await dlead.req('POST', `/api/submissions/${s2.json.id}/return`, { note: 'redo the plan' })).status, 200);
   const ret = await find(dmem, /MA sub two returned/);
   assert.equal(ret.major, 1); assert.equal(ret.entity_type, 'submission'); assert.equal(ret.entity_id, s2.json.id);
@@ -79,7 +79,7 @@ test('a submission waiting for verification is major for the lead; verifying is 
 
 test('nothing else is major: projects, signing on, levels and the rest stay normal', async () => {
   await createProject(admin, { name: 'MA other project', department_id: DESIGN });
-  assert.equal((await dmem.req('POST', `/api/projects/${designP}/sign`, { signature: SIG })).status, 200);
+  assert.equal((await dmem.req('POST', `/api/projects/${designP}/sign`, { signature: SIG, signature_name: dmem.name })).status, 200);
   const majors = allMajor();
   const expected = [
     ['dlead', 'request', 'MA request one'], ['dmem', 'request', 'MA request one'],
@@ -176,7 +176,7 @@ test('R1: a resolved problem clears the alerts of both departments\' leads; reop
 });
 
 test('R1: a submission verified by the coordinator clears the lead\'s "waiting for verification" alert', async () => {
-  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA R1 verified', signature: SIG });
+  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA R1 verified', signature: SIG, signature_name: dmem.name });
   assert.equal((await majorsFor(dlead, 'submission', s.json.id)).length, 1);
   assert.equal((await admin.req('POST', `/api/submissions/${s.json.id}/verify`, {})).status, 200);
   assert.equal((await majorsFor(dlead, 'submission', s.json.id)).length, 0);
@@ -184,7 +184,7 @@ test('R1: a submission verified by the coordinator clears the lead\'s "waiting f
 });
 
 test('R1: a return clears the lead\'s alert but the submitter\'s new "returned" alert survives (exactly one)', async () => {
-  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA R1 returned', signature: SIG });
+  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA R1 returned', signature: SIG, signature_name: dmem.name });
   assert.equal((await majorsFor(dlead, 'submission', s.json.id)).length, 1);
   assert.equal((await admin.req('POST', `/api/submissions/${s.json.id}/return`, { note: 'add the section' })).status, 200);
   assert.equal((await majorsFor(dlead, 'submission', s.json.id)).length, 0, "the lead's alert goes");
@@ -193,7 +193,7 @@ test('R1: a return clears the lead\'s alert but the submitter\'s new "returned" 
 });
 
 test('removing a submission that was waiting clears its urgent alerts', async () => {
-  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub removed', signature: SIG });
+  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA sub removed', signature: SIG, signature_name: dmem.name });
   assert.ok((await dlead.req('GET', '/api/notifications')).json.major.some((n) => n.entity_id === s.json.id && n.entity_type === 'submission'));
   assert.equal((await dmem.req('DELETE', `/api/submissions/${s.json.id}`)).status, 200);
   assert.ok(!(await dlead.req('GET', '/api/notifications')).json.major.some((n) => n.entity_id === s.json.id && n.entity_type === 'submission'));

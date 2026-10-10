@@ -23,8 +23,8 @@ before(async () => {
 after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });
 
 async function submit(who, pid, name) {
-  assert.ok([200, 409].includes((await C[who].req('POST', `/api/projects/${pid}/sign`, { signature: SIG })).status));
-  const r = await C[who].req('POST', `/api/projects/${pid}/submissions`, { name, signature: SIG });
+  assert.ok([200, 409].includes((await C[who].req('POST', `/api/projects/${pid}/sign`, { signature: SIG, signature_name: C[who].name })).status));
+  const r = await C[who].req('POST', `/api/projects/${pid}/submissions`, { name, signature: SIG, signature_name: C[who].name });
   assert.equal(r.status, 200, r.text); return r.json.id;
 }
 const state = async (pid, id) => (await C.admin.req('GET', `/api/projects/${pid}`)).json.submissions.find((s) => s.id === id);

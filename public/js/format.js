@@ -6,7 +6,17 @@ export const safeHref = (u) => (/^(#|\/(?!\/))/.test(String(u || '')) ? esc(u) :
 // (another department's project, `project_visible: false`). No link means no dead end (spec 7.1).
 export const projectLink = (name, id, tab, visible) => (visible === false ? `<span dir="auto">${esc(name)}</span>` : `<a href="#/project/${id}/${tab}" dir="auto">${esc(name)}</a>`);
 export const sigSrc = (s) => (/^data:image\/(png|jpeg|webp|svg\+xml)[;,]/.test(String(s || '')) ? esc(s) : ''); // signatures are image data URLs (drawn PNGs; SVG in demo data); anything else is dropped
-export const localDate = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// C1 typed signatures (Task A6). nameKey(s) -> the form of a name that is compared with the account name: lower case, Latin accents and invisible
+// direction marks dropped, Arabic diacritics and tatweel dropped, أ إ آ ٱ read as ا, ى as ي, ة as ه, spaces collapsed and trimmed. server.js
+// holds the very same code between the same markers (tests/unit/typed-signature.test.mjs compares them), so the page and the server agree.
+// NAME-KEY-START
+export const nameKey = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC')
+  .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e8\u06ea-\u06ed\u0640]/g, '')
+  .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/\u0649/g, '\u064a').replace(/\u0629/g, '\u0647').replace(/\s+/g, ' ').trim();
+// NAME-KEY-END
+// hasArabic(s) -> true when the text has Arabic letters (the typed signature then uses the Arabic handwriting font)
+export const hasArabic = (s) => /[\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/.test(String(s ?? ''));
+export const localDate =(d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 // clockText(d) -> { date: 'Tuesday, 6 October 2026', time: '09:05:07 PM' } in the device's local time: the sign-in footer clock (spec 6.2).
 // Built by hand (not toLocale…) so every browser shows exactly the same text: 12-hour, two digits each, AM/PM.
 const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];

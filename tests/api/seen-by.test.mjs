@@ -115,7 +115,7 @@ test('request to a department with no lead: its members do not get the list; the
 // reported, submitted or uploaded it, the coordinator and the CEO do.
 test('no-lead department (Sales): problem, submission and paper lists go to the author, the coordinator and the CEO only', async () => {
   const p = await C.sales.req('POST', '/api/escalations', { project_id: salesP, title: 'Seen sales problem', urgency: 5 });
-  const s = await C.sales.req('POST', `/api/projects/${salesP}/submissions`, { name: 'Seen sales submission', signature: SIG });
+  const s = await C.sales.req('POST', `/api/projects/${salesP}/submissions`, { name: 'Seen sales submission', signature: SIG, signature_name: C.sales.name });
   const f = await C.sales.upload(`/api/upload?kind=paper&project=${salesP}&title=Seen%20sales%20paper`, 'seen-sales.pdf', Buffer.from('%PDF-1.4 sales'));
   for (const r of [p, s, f]) assert.equal(r.status, 200, r.text);
   await openAll('problem', p.json.id, ['sales2', 'admin']);
@@ -160,7 +160,7 @@ test('problem: the reporter, the leads of its department and of the department i
 });
 
 test('submission: the person who submitted it, the department lead, the coordinator and the CEO; other members and other departments never', async () => {
-  const s = await C.dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'Seen submission', signature: SIG });
+  const s = await C.dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'Seen submission', signature: SIG, signature_name: C.dmem.name });
   assert.equal(s.status, 200, s.text); const id = s.json.id; ids.sub = id;
   await openAll('submission', id, ['dlead', 'dmem2', 'admin']);
   const sub = async (who) => byId((await proj(who, designP)).submissions, id);
@@ -259,11 +259,11 @@ test('bad bodies are refused with 400 and change nothing', async () => {
 });
 
 test('a submission removed and a new one given the same id: the old opens do not carry over, and a new open is recorded (fix round I1)', async () => {
-  const a = await C.dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'Seen reused', signature: SIG });
+  const a = await C.dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'Seen reused', signature: SIG, signature_name: C.dmem.name });
   assert.equal((await seen(C.dlead, 'submission', a.json.id)).json.recorded, 1);
   assert.equal((await C.dmem.req('DELETE', `/api/submissions/${a.json.id}`)).status, 200);
   await wait(10);
-  const b = await C.dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'Seen reused again', signature: SIG });
+  const b = await C.dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'Seen reused again', signature: SIG, signature_name: C.dmem.name });
   assert.equal(b.status, 200, b.text);
   assert.equal(b.json.id, a.json.id, "SQLite gave the new submission the removed one's id (the case this guards)");
   hasSeen(byId((await proj('dmem', designP)).submissions, b.json.id), [], 'submitter, new submission, before anyone opened it');

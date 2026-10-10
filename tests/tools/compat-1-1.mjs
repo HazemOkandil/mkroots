@@ -89,6 +89,9 @@ async function main() {
     const forV11 = ok(await smem.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'Compat: accepted in 1.1' }), 'new request').id;
     // confirm with the stored signature (the designer signed onto Smile Clinic in the demo)
     const stored = ok(await dmem.req('POST', `/api/projects/${smile.id}/submissions`, { name: 'Compat: confirmed with the stored signature', use_project_signature: true }), 'stored-signature submission').id;
+    // C1 (Task A6): a typed signature is the same PNG data URL, with the typed name beside it in its own (nullable) column
+    ok(await dlead.req('POST', `/api/projects/${implant.id}/sign`, { signature: SIG, signature_name: dlead.name }), 'typed sign-on');
+    const typed = ok(await dlead.req('POST', `/api/projects/${implant.id}/submissions`, { name: 'Compat: typed signature', signature: SIG, signature_name: dlead.name }), 'typed-signature submission').id;
     // a lab job
     const lab = ok(await createProject(dlead, { name: 'Compat lab job', doctor: 'Dr. Compat', department_id: DESIGN, job_type: 'lab' }), 'lab job').id;
     assert.equal(ok(await dlead.req('GET', `/api/projects/${lab}`), 'lab job').project.job_type, 'lab');
@@ -114,6 +117,9 @@ async function main() {
     const v11 = { admin: await as(server, 'admin'), ceo: await as(server, 'ceo'), dlead: await as(server, 'dlead'), dmem: await as(server, 'dmem') };
     for (const [who, c] of Object.entries(v11)) { const me = ok(await c.req('GET', '/api/me'), `1.1 ${who} /api/me`); assert.equal(me.version, undefined, '1.1 has no version in /api/me'); }
     for (const id of [smile.id, implant.id, lab]) assert.ok(ok(await v11.admin.req('GET', `/api/projects/${id}`), `1.1 opens project ${id}`).project, `project ${id}`);
+    const implant11 = ok(await v11.admin.req('GET', `/api/projects/${implant.id}`), '1.1 opens the typed-signature project');
+    assert.equal(implant11.members.find((m) => m.user_id === dleadId).signature, SIG, '1.1 reads the typed sign-on as the PNG it is');
+    assert.equal(implant11.submissions.find((s) => s.id === typed).signature, SIG, '1.1 reads the typed-signature submission');
     const fin = ok(await v11.admin.req('GET', '/api/fin/overview'), '1.1 /api/fin/overview');
     assert.ok(fin && typeof fin === 'object');
     ok(await v11.dlead.req('PATCH', `/api/requests/${forV11}`, { status: 'accepted' }), '1.1 accepts a request');
@@ -121,7 +127,7 @@ async function main() {
     assert.deepEqual(server.errors(), []);
     await server.stop(); server = null;
     assert.deepEqual(readDb(D, (db) => ({ ...db.prepare(`SELECT status, accepted_by FROM requests WHERE id=?`).get(forV11) })), { status: 'accepted', accepted_by: null }, '1.1 does not write accepted_by');
-    say('Phase 2 - DentFlow 1.1 (6c70258) on the same folder: 4 people signed in; 3 projects opened; /api/fin/overview answered; request accepted; submission with a drawn signature saved.');
+    say('Phase 2 - DentFlow 1.1 (6c70258) on the same folder: 4 people signed in; 3 projects opened (typed signatures read as PNGs); /api/fin/overview answered; request accepted; submission with a drawn signature saved.');
     say(`dbcheck after phase 2: ${dbcheck(D)}`);
 
     // ---------------------------------------------------------------- phase 3: 1.2 again

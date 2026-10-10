@@ -1,4 +1,4 @@
-import { req, jar, load, save, check, expectStatus, SIG, upload } from './lib.mjs';
+import { req, jar, load, save, check, expectStatus, SIG, NAMES, upload } from './lib.mjs';
 Object.assign(jar, load('jar.json'));
 const P = load('qa-projects.json');
 const notifs = async (u) => (await req(u, 'GET', '/api/notifications')).json;
@@ -15,10 +15,10 @@ check('design member notified of new project', await has('dmem', 'QA-API Design 
 check('marketing notified of new design project', await has('mkt', 'QA-API Design WF'));
 
 // ---- sign on
-expectStatus('sign with garbage signature -> 400', await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: 'hello' }), 400);
-expectStatus('sign with svg data url -> 400', await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: 'data:image/svg+xml;base64,PHN2Zz4=' }), 400);
-expectStatus('design member signs', await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG }), 200);
-expectStatus('site member cannot sign design project', await req('smem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG }), 403);
+expectStatus('sign with garbage signature -> 400', await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: 'hello', signature_name: NAMES.dmem }), 400);
+expectStatus('sign with svg data url -> 400', await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: 'data:image/svg+xml;base64,PHN2Zz4=', signature_name: NAMES.dmem }), 400);
+expectStatus('design member signs', await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG, signature_name: NAMES.dmem }), 200);
+expectStatus('site member cannot sign design project', await req('smem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG, signature_name: NAMES.smem }), 403);
 check('design lead notified of signature', await has('dlead', 'signed onto QA-API Design WF'));
 check('admin notified of signature', await has('admin', 'signed onto QA-API Design WF'));
 
@@ -27,9 +27,9 @@ const me = (await req('dmem', 'GET', '/api/me')).json; const tpl = Object.fromEn
 r = await upload('dmem', `/api/upload?kind=submission&project=${pid}`, 'QA-API model.pdf', '%PDF-1.4 qa');
 expectStatus('upload submission file', r, 200); const fid = r.json.id;
 expectStatus('submit w/o signature -> 400', await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: tpl['3D Model'], details: 'x', file_id: fid }), 400);
-r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: tpl['3D Model'], details: 'QA-API v1', file_id: fid, signature: SIG });
+r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: tpl['3D Model'], details: 'QA-API v1', file_id: fid, signature: SIG, signature_name: NAMES.dmem });
 expectStatus('submit 3D model with file+signature', r, 200); const sid1 = r.json.id;
-expectStatus('duplicate submit same task -> 400', await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: tpl['3D Model'], signature: SIG }), 400);
+expectStatus('duplicate submit same task -> 400', await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: tpl['3D Model'], signature: SIG, signature_name: NAMES.dmem }), 400);
 check('design lead notified of submission', await has('dlead', '3D Model submitted on QA-API Design WF'));
 expectStatus('member cannot verify', await req('dmem', 'POST', `/api/submissions/${sid1}/verify`, {}), 403);
 expectStatus('site lead cannot verify design work', await req('slead', 'POST', `/api/submissions/${sid1}/verify`, {}), 403);
@@ -37,15 +37,15 @@ expectStatus('return without note -> 400', await req('dlead', 'POST', `/api/subm
 expectStatus('lead returns with note', await req('dlead', 'POST', `/api/submissions/${sid1}/return`, { note: 'QA-API fix the chairs' }), 200);
 check('member notified of return', await has('dmem', '3D Model returned on QA-API Design WF'));
 expectStatus('verify a returned submission -> 409', await req('dlead', 'POST', `/api/submissions/${sid1}/verify`, {}), 409);
-r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: tpl['3D Model'], details: 'QA-API v2', file_id: fid, signature: SIG });
+r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: tpl['3D Model'], details: 'QA-API v2', file_id: fid, signature: SIG, signature_name: NAMES.dmem });
 expectStatus('resubmit after return', r, 200); const sid2 = r.json.id;
 expectStatus('lead verifies resubmission', await req('dlead', 'POST', `/api/submissions/${sid2}/verify`, { note: 'ok' }), 200);
 expectStatus('double verify -> 409', await req('dlead', 'POST', `/api/submissions/${sid2}/verify`, {}), 409);
 check('member notified of verification', await has('dmem', '3D Model verified on QA-API Design WF'));
 // self-verify by lead / admin
-r = await req('dlead', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-API lead own', signature: SIG }); const sidL = r.json.id;
+r = await req('dlead', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-API lead own', signature: SIG, signature_name: NAMES.dlead }); const sidL = r.json.id;
 expectStatus('lead cannot verify own submission', await req('dlead', 'POST', `/api/submissions/${sidL}/verify`, {}), 403);
-r = await req('admin', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-API admin own', signature: SIG }); const sidA = r.json.id;
+r = await req('admin', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-API admin own', signature: SIG, signature_name: NAMES.admin }); const sidA = r.json.id;
 expectStatus('admin cannot verify own submission', await req('admin', 'POST', `/api/submissions/${sidA}/verify`, {}), 403);
 expectStatus('CEO verifies admin submission', await req('ceo', 'POST', `/api/submissions/${sidA}/verify`, {}), 200);
 // race: verify twice in parallel on lead's own (by ceo)
@@ -63,7 +63,7 @@ check('workspace counts: added 0, done 3, returned 1', row.added === 0 && row.do
 const ov = (await req('admin', 'GET', '/api/overview')).json; const orow = ov.projects.find((x) => x.id === pid);
 check('overview row matches workspace', orow && orow.done === row.done && orow.added === row.added, JSON.stringify(orow && { added: orow.added, done: orow.done }));
 // submission delete rules
-r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-API to delete', signature: SIG }); const sidD = r.json.id;
+r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-API to delete', signature: SIG, signature_name: NAMES.dmem }); const sidD = r.json.id;
 expectStatus('other member cannot delete my submission', await req('desmem2', 'DELETE', `/api/submissions/${sidD}`), 403);
 expectStatus('member deletes own pending submission', await req('dmem', 'DELETE', `/api/submissions/${sidD}`), 200);
 expectStatus('member cannot delete verified submission', await req('dmem', 'DELETE', `/api/submissions/${sid2}`), 403);

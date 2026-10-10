@@ -265,8 +265,8 @@ test('Verify is not shown on your own submission, Submit again not on someone el
   try {
     const admin = await as(d, 'admin'), dlead = await as(d, 'dlead');
     const smile = await projectId(admin, SMILE);
-    assert.equal((await dlead.req('POST', `/api/projects/${smile}/sign`, { signature: SIG })).status, 200);
-    const own = await dlead.req('POST', `/api/projects/${smile}/submissions`, { name: 'Lead own item', details: 'mine', signature: SIG });
+    assert.equal((await dlead.req('POST', `/api/projects/${smile}/sign`, { signature: SIG, signature_name: dlead.name })).status, 200);
+    const own = await dlead.req('POST', `/api/projects/${smile}/submissions`, { name: 'Lead own item', details: 'mine', signature: SIG, signature_name: dlead.name });
     assert.equal(own.status, 200, own.text);
     const lead = await openApp(d, 'dlead');
     await openDrawer(lead, smile, 'tasks');
@@ -524,7 +524,7 @@ test('Verify and Return: never for a member, only for the department lead (and t
     const smile = await projectId(admin, SMILE), nile = await projectId(admin, NILE);
     const salesDept = (await admin.req('GET', '/api/me')).json.all_departments.find((x) => x.key === 'sales').id;
     const salesP = (await createProject(admin, { name: 'Verify sales project', department_id: salesDept })).json.id; assert.ok(salesP);
-    const submit = async (c, pid, name) => { assert.ok([200, 409].includes((await c.req('POST', `/api/projects/${pid}/sign`, { signature: SIG })).status)); const r = await c.req('POST', `/api/projects/${pid}/submissions`, { name, details: 'x', signature: SIG }); assert.equal(r.status, 200, r.text); };
+    const submit = async (c, pid, name) => { assert.ok([200, 409].includes((await c.req('POST', `/api/projects/${pid}/sign`, { signature: SIG, signature_name: c.name })).status)); const r = await c.req('POST', `/api/projects/${pid}/submissions`, { name, details: 'x', signature: SIG, signature_name: c.name }); assert.equal(r.status, 200, r.text); };
     await submit(dlead, smile, 'Lead item'); await submit(smem, nile, 'Site member item'); await submit(sales, salesP, 'Sales item');
     // every row of the Checklist: its name, whether it waits for checking, and which of the two buttons it has
     const rows = (page) => page.eval(`[...document.querySelectorAll('.drawer .cl-item')].map((c) => ({ name: c.querySelector('.name').textContent.trim(), waiting: /awaiting verification/.test(c.textContent), verify: !!c.querySelector('[data-act=verify]'), ret: !!c.querySelector('[data-act=return]') }))`);

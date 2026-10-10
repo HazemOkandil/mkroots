@@ -73,7 +73,7 @@ const formOpen = (form) => `!!document.querySelector('#modal-root form[data-form
 const newProjectForm = (key) => ({ name: `dept-${key}-new-project`, hash: `#/dept/${DEPTS[key]}/projects`, setup: click('#app [data-act=new-project]'), ready: `${formOpen('add-project')} && document.querySelectorAll('#modal-root input[name=job_type]').length === 2` });
 const markDoneForm = () => ({ name: 'dept-design-requests-mark-done', hash: '#/dept/1/requests', setup: click('#app [data-act=req-done]'), ready: formOpen('req-done') });
 const signForm = () => ({ name: 'project-1-sign-form', hash: '#/project/1/overview', setup: click('#drawer-root [data-act=sign]'), ready: formOpen('sign') });
-// the designer signed onto project 1 in the demo, so this form offers "Confirm with my signature" (sign once); the lead's draws
+// the designer signed onto project 1 in the demo, so this form offers "Confirm with my signature" (sign once); the lead types a name (C1)
 const submitForm = () => ({ name: 'project-1-submit-form', hash: '#/project/1/tasks', setup: click('#drawer-root [data-act=submit-task]'), ready: formOpen('submission') });
 const logSearchScreen = () => ({ name: 'dept-reception-log-search', hash: '#/dept/7/log',
   setup: `(() => { const i = document.querySelector('#app [data-log-q]'); i.value = 'Mona'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`,

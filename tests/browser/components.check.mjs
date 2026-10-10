@@ -282,7 +282,8 @@ test('toasts: bottom-right on a desktop, bottom-centre on a phone, at most 3, ne
 test('signature previews are at least 240x80 and a click shows a larger copy', async () => {
   const admin = await as(demo, 'admin');
   const smile = await projectId(admin, SMILE);
-  const signed = await (await as(demo, 'dmem')).req('POST', `/api/projects/${smile}/sign`, { signature: SIG });
+  const dmem = await as(demo, 'dmem');
+  const signed = await dmem.req('POST', `/api/projects/${smile}/sign`, { signature: SIG, signature_name: dmem.name });
   assert.equal(signed.status, 200, signed.text);
   const page = await openApp(demo, 'admin');
   try {

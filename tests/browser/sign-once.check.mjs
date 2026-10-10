@@ -1,4 +1,5 @@
 // Task 24 browser checks (decision 12, spec 17.10): sign once per project. Every check asserts real DOM state and the requests the page sends.
+// Acceptance round 1, C1 (Task A6): the drawing pad is gone; a new signature is typed (the name box with its live preview).
 // Run: node --test --test-concurrency=1 tests/browser/sign-once.check.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -39,7 +40,7 @@ const openSubmit = async (page, taskName) => {
   await page.waitFor(`!!document.querySelector('#modal-root form[data-form=submission]')`);
 };
 
-test('a signed member sees the stored signature, a primary Confirm button and a link to draw instead', async () => {
+test('a signed member sees the stored signature, a primary Confirm button and a link to type a new one instead', async () => {
   const d = await startDemo({ testCopy: false });
   try {
     const admin = await as(d, 'admin');
@@ -59,26 +60,28 @@ test('a signed member sees the stored signature, a primary Confirm button and a 
     assert.equal(box.tag, 'DIV', 'not a button: a click must not replace the open form');
     assert.equal(box.loaded, true, 'the stored signature image loads');
     assert.match(box.src, /^data:image\/svg\+xml/);
-    assert.equal(await count(page, '#modal-root .sigpad'), 0, 'no pad until asked for');
+    assert.equal(await count(page, '#modal-root input[name=signature_name]'), 0, 'no name box until asked for');
+    assert.equal(await count(page, '#modal-root .sigpad, #modal-root canvas'), 0, 'no drawing pad anywhere (C1)');
 
     // one primary button, "Confirm with my signature"
     assert.equal(await text(page, '#modal-root form [type=submit]'), 'Confirm with my signature');
     assert.equal(await page.eval(`document.querySelector('#modal-root form [type=submit]').classList.contains('primary')`), true);
     assert.equal(await count(page, '#modal-root .btn.primary'), 1, 'the one primary button of the screen');
-    const link = await page.eval(`(() => { const b = document.querySelector('#modal-root [data-act=sig-draw]'); return { text: b.textContent.trim(), primary: b.classList.contains('primary') }; })()`);
-    assert.deepEqual(link, { text: 'Draw a new signature instead', primary: false });
+    const link = await page.eval(`(() => { const b = document.querySelector('#modal-root [data-act=sig-type]'); return { text: b.textContent.trim(), primary: b.classList.contains('primary') }; })()`);
+    assert.deepEqual(link, { text: 'Type a new signature instead', primary: false });
 
-    // the link reveals the pad (and hides the stored one); the submit button no longer says "Confirm with my signature"
-    await page.click('#modal-root [data-act=sig-draw]');
-    await page.waitFor(`!!document.querySelector('#modal-root .sigpad canvas')`);
-    assert.equal(await visible(page, '#modal-root .sig-stored'), false, 'the stored signature is hidden while drawing');
+    // the link reveals the typed-name box (and hides the stored one); the submit button no longer says "Confirm with my signature"
+    await page.click('#modal-root [data-act=sig-type]');
+    await page.waitFor(`!!document.querySelector('#modal-root input[name=signature_name]')`);
+    assert.equal(await visible(page, '#modal-root .sig-stored'), false, 'the stored signature is hidden while typing a new one');
     assert.equal(await text(page, '#modal-root form [type=submit]'), 'Submit for verification');
-    assert.equal(await text(page, '#modal-root [data-act=sig-draw]'), 'Use my stored signature instead');
-    const pad = await page.eval(`(() => { const r = document.querySelector('#modal-root .sigpad canvas').getBoundingClientRect(); return { w: r.width, h: r.height }; })()`);
-    assert.ok(pad.w > 200 && pad.h >= 100, `the pad has a real size (${pad.w}x${pad.h})`);
+    assert.equal(await text(page, '#modal-root [data-act=sig-type]'), 'Use my stored signature instead');
+    assert.equal(await page.eval(`document.activeElement === document.querySelector('#modal-root input[name=signature_name]')`), true, 'the cursor goes to the box');
+    assert.equal(await text(page, '#modal-root .sig-hint'), 'Your name on DentFlow: Nour (Designer)');
+    assert.equal(await count(page, '#modal-root .btn.primary'), 1, 'still one primary button');
     // and back
-    await page.click('#modal-root [data-act=sig-draw]');
-    await page.waitFor(`document.querySelectorAll('#modal-root .sigpad').length === 0`);
+    await page.click('#modal-root [data-act=sig-type]');
+    await page.waitFor(`document.querySelectorAll('#modal-root input[name=signature_name]').length === 0`);
     assert.equal(await visible(page, '#modal-root .sig-stored'), true);
     assert.equal(await text(page, '#modal-root form [type=submit]'), 'Confirm with my signature');
     assert.deepEqual(clean(page), []);
@@ -86,7 +89,7 @@ test('a signed member sees the stored signature, a primary Confirm button and a 
   } finally { await d.stop(); }
 });
 
-test('an unsigned member sees the pad only', async () => {
+test('an unsigned member sees the typed-name box only', async () => {
   const d = await startDemo({ testCopy: false });
   try {
     const admin = await as(d, 'admin');
@@ -98,14 +101,15 @@ test('an unsigned member sees the pad only', async () => {
     await page.eval(`location.hash = '#/project/${made.json.id}/tasks'`);
     await page.waitFor(`!!document.querySelector('.drawer .drawer-body')`);
     await page.click('.drawer [data-act=submit-task]');
-    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=submission] .sigpad canvas')`);
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=submission] input[name=signature_name]')`);
+    assert.equal(await count(page, '#modal-root .sigpad, #modal-root canvas'), 0, 'no drawing pad (C1)');
     assert.equal(await count(page, '#modal-root .sig-preview'), 0, 'no stored signature to show');
-    assert.equal(await count(page, '#modal-root [data-act=sig-draw]'), 0, 'no "draw instead" link');
+    assert.equal(await count(page, '#modal-root [data-act=sig-type]'), 0, 'no "type instead" link');
     assert.equal(await text(page, '#modal-root form [type=submit]'), 'Submit for verification');
-    // submitting without drawing says so and sends nothing
+    // submitting without a name says so and sends nothing
     const before = page.requests.length;
     await page.click('#modal-root form [type=submit]');
-    await page.waitFor(`/sign/i.test(document.querySelector('#modal-root .form-error').textContent)`);
+    await page.waitFor(`document.querySelector('#modal-root .form-error').textContent === 'Type your full name to sign.'`);
     assert.equal(page.requests.slice(before).filter((r) => r.method === 'POST').length, 0);
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
@@ -149,7 +153,7 @@ test('Confirm sends exactly one POST (Review Focus 4) and the details say it was
   } finally { await d.stop(); }
 });
 
-test('drawing a new signature submits it as drawn: no stored note, and the stored signature stays', async () => {
+test('typing a new signature submits it as typed: no stored note, and the stored signature stays', async () => {
   const d = await startDemo({ testCopy: false });
   try {
     const admin = await as(d, 'admin');
@@ -160,10 +164,9 @@ test('drawing a new signature submits it as drawn: no stored note, and the store
     await signIn(page, d, 'dmem');
     await openChecklist(page, smile);
     await openSubmit(page, 'MEP Submission');
-    await page.click('#modal-root [data-act=sig-draw]');
-    await page.waitFor(`!!document.querySelector('#modal-root .sigpad canvas')`);
-    const r = await page.eval(`(() => { const b = document.querySelector('#modal-root .sigpad canvas').getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; })()`);
-    await page.drag(r.x + r.w * 0.2, r.y + r.h * 0.6, r.x + r.w * 0.7, r.y + r.h * 0.3);
+    await page.click('#modal-root [data-act=sig-type]');
+    await page.waitFor(`!!document.querySelector('#modal-root input[name=signature_name]')`);
+    await page.type('#modal-root input[name=signature_name]', 'Nour (Designer)');
     await slowFetch(page, '/\\/submissions/');
     await page.click('#modal-root form [type=submit]');
     await page.waitFor(`document.querySelectorAll('#modal-root form').length === 0`, 8000);
@@ -176,8 +179,7 @@ test('drawing a new signature submits it as drawn: no stored note, and the store
     const detail = (await admin.req('GET', `/api/projects/${smile}`)).json;
     const row = detail.submissions.find((s) => s.name === 'MEP Submission');
     assert.equal(row.signature_source, null);
-    assert.match(row.signature, /^data:image\/png;base64,/);
-    assert.equal(detail.members.find((m) => m.name === 'Nour (Designer)').signature, before, 'the stored signature is unchanged');
+    assert.match(row.signature, /^data:image\/png;base64,/);    assert.equal(detail.members.find((m) => m.name === 'Nour (Designer)').signature, before, 'the stored signature is unchanged');
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }

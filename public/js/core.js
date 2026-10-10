@@ -9,7 +9,7 @@ export const APP_VERSION = '1.2.0';
 export const VIEWS = {}; // VIEWS[name] = async (a, b) => ({ title, html, actions?, after?, fullPage?, eyebrow?, sub?, topClass? })
 export const ACT = {}; // ACT[name] = (el, ev) => …   for [data-act=name]
 export const FORM = {}; // FORM[name] = async (form, data) => …   for form[data-form=name]
-export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), passwordView(), tabArrows(root) (shell.js); openProject(id, tab, silent), initSigPads(root) (projects.js)
+export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), passwordView(), tabArrows(root) (shell.js); openProject(id, tab, silent) (projects.js)
 export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js), signinUnmount() (signin.js: stops the sign-in page's clock, streak and listeners),
 // isCloudExpiry(res, err), handleExpiry(kind), clearExpiry() (access.js: sign-in loss, see sessionEnded),
 // majorAlerts(root) (notifications.js, C7: called after every drawing of the page or the drawer with what was drawn, and with null when
@@ -250,7 +250,7 @@ export function modal(html, wide) {
   const root = $('#modal-root'); if (!root.firstChild) S.modalOpener = document.activeElement;
   root.innerHTML = `<div class="modal-back" data-act="modal-back"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="${modalAria()}" tabindex="-1">${html}</div></div>`; // not modal to assistive tech while a banner shows, so the banner stays reachable
   const m = $('.modal', root), h = $('h2', m); if (h) { h.id = 'modal-title'; m.setAttribute('aria-labelledby', 'modal-title'); }
-  UI.initSigPads?.(root); setTimeout(() => ($('input:not([type=hidden]),textarea,select', m) || $(FOCUSABLE, m) || m).focus(), 30);
+  setTimeout(() => ($('input:not([type=hidden]),textarea,select', m) || $(FOCUSABLE, m) || m).focus(), 30);
 }
 export function closeModal() { const was = !!$('#modal-root').firstChild; $('#modal-root').innerHTML = ''; if (was) { focusBack(S.modalOpener); S.modalOpener = null; } }
 export function closeDrawer() { const was = !!$('#drawer-root').firstChild; $('#drawer-root').innerHTML = ''; S.proj = null; if (was) { const o = S.drawerOpener; S.refocusTo = o && o.dataset ? o.dataset.to : null; focusBack(o); S.drawerOpener = null; } }

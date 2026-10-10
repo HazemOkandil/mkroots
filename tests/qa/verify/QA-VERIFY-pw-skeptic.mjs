@@ -2,6 +2,7 @@
 const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099');
 const jar = {};
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const NAMES = { admin: 'Coordinator', ceo: 'Chief Executive', dlead: 'Taher (Design lead)', dmem: 'Nour (Designer)', slead: 'Karim (Site lead)', smem: 'Omar (Site engineer)', ilead: 'Mona (Installation lead)', sales: 'Hana (Sales)', mkt: 'Salma (Marketing)', acc: 'Youssef (Accounting)', rec: 'Rania (Reception)' }; // C1 (Task A6): the typed name sent with a signature
 async function req(who, method, path, body, opts = {}) {
   const headers = { ...(opts.headers || {}) };
   if (who && jar[who]) headers.cookie = (process.env.SESSION_COOKIE || 'dfsession') + '=' + jar[who];
@@ -24,7 +25,7 @@ console.log('\n== A6 skeptic ==');
 let r = await req('admin', 'POST', '/api/projects', { name: `QA-VERIFY SK A6 ${stamp}`, department_id: 1, job_type: 'clinic' }); const pid = r.json.id;
 r = await req('admin', 'PATCH', `/api/projects/${pid}`, { archived: 1 }); show('archive', r);
 r = await req('dmem', 'GET', `/api/projects/${pid}`); console.log('member GET archived project (old link opens drawer):', r.status, 'archived flag in payload =', r.json && r.json.project.archived);
-r = await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG }); show('member signs archived', r);
+r = await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG, signature_name: NAMES.dmem }); show('member signs archived', r);
 r = await req('dmem', 'POST', '/api/escalations', { project_id: pid, department_id: 1, title: 'QA-VERIFY SK A6 problem', urgency: 1 }); show('member reports problem on archived', r);
 r = await req('admin', 'PATCH', `/api/projects/${pid}`, { archived: 0 }); show('admin restore via API (no UI)', r);
 r = await req('admin', 'PATCH', `/api/projects/${pid}`, { archived: 1 }); show('re-archive', r);
@@ -36,10 +37,10 @@ r = await upload('dmem', `/api/upload?kind=paper&project=${A}&title=QA-VERIFY%20
 r = await req('dmem', 'DELETE', `/api/files/${paper}`); show('member deletes OWN paper outright (already allowed)', r);
 // verified-evidence file moved to another project: does that bypass the delete guard or hide evidence?
 r = await upload('dmem', `/api/upload?kind=submission&project=${A}`, 'QA-VERIFY sk-ev.pdf', '%PDF-1.4 ev'); const ev = r.json.id;
-r = await req('dmem', 'POST', `/api/projects/${A}/submissions`, { name: 'QA-VERIFY SK evidence', file_id: ev, signature: SIG }); const sA = r.json.id;
+r = await req('dmem', 'POST', `/api/projects/${A}/submissions`, { name: 'QA-VERIFY SK evidence', file_id: ev, signature: SIG, signature_name: NAMES.dmem }); const sA = r.json.id;
 r = await req('dlead', 'POST', `/api/submissions/${sA}/verify`, {}); show('lead verifies', r);
 r = await req('dmem', 'DELETE', `/api/files/${ev}`); show('member delete verified evidence (guard)', r);
-r = await req('dmem', 'POST', `/api/projects/${B}/submissions`, { name: 'QA-VERIFY SK reuse evidence on B', file_id: ev, signature: SIG }); show('member re-attaches verified evidence to B', r);
+r = await req('dmem', 'POST', `/api/projects/${B}/submissions`, { name: 'QA-VERIFY SK reuse evidence on B', file_id: ev, signature: SIG, signature_name: NAMES.dmem }); show('member re-attaches verified evidence to B', r);
 const pa = (await req('dmem', 'GET', `/api/projects/${A}`)).json; console.log('A submission still links file:', pa.submissions.map((s) => `${s.id}:${s.file_id}:${s.file_name}`));
 r = await req('dmem', 'GET', `/api/files/${ev}/view`); console.log('evidence still viewable by dept:', r.status);
 r = await req('dmem', 'DELETE', `/api/files/${ev}`); show('member delete evidence after move (guard still holds?)', r);

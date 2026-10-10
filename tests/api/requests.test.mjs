@@ -109,10 +109,10 @@ test('linking a file: only the handler, only their own fresh file, only when mar
   assert.deepEqual(res(await slead.req('PATCH', `/api/requests/${id}`, { status: 'done', done_file_id: paper })), [400, NOT_FOUND], 'only a submission-kind file');
   // a file already attached to a submission
   const subFile = await upload(dmem, 'sub.pdf');
-  assert.equal((await dmem.req('POST', `/api/projects/${designProject}/submissions`, { name: 'attached elsewhere', file_id: subFile, signature: SIG })).status, 200);
+  assert.equal((await dmem.req('POST', `/api/projects/${designProject}/submissions`, { name: 'attached elsewhere', file_id: subFile, signature: SIG, signature_name: dmem.name })).status, 200);
   const sl2 = await upload(slead, 'sl2.pdf');
   const siteProject = (await createProject(admin, { name: 'T25 site project', department_id: SITE })).json.id;
-  assert.equal((await slead.req('POST', `/api/projects/${siteProject}/submissions`, { name: 'site sub', file_id: sl2, signature: SIG })).status, 200);
+  assert.equal((await slead.req('POST', `/api/projects/${siteProject}/submissions`, { name: 'site sub', file_id: sl2, signature: SIG, signature_name: slead.name })).status, 200);
   assert.deepEqual(res(await slead.req('PATCH', `/api/requests/${id}`, { status: 'done', done_file_id: sl2 })), [400, NOT_FOUND], 'already attached to a submission');
   // a file already attached to another request
   assert.equal((await slead.req('PATCH', `/api/requests/${id}`, { status: 'done', done_file_id: mine })).status, 200);
@@ -137,12 +137,12 @@ test('A7: the done file cannot be used in a submission any more', async () => {
   const siteProject = (await createProject(admin, { name: 'T25 A7 site', department_id: SITE })).json.id;
   // before linking it is a fresh file and could be attached
   assert.equal((await slead.req('PATCH', `/api/requests/${id}`, { status: 'done', done_file_id: fid })).status, 200);
-  const r = await slead.req('POST', `/api/projects/${siteProject}/submissions`, { name: 'reuse done file', file_id: fid, signature: SIG });
+  const r = await slead.req('POST', `/api/projects/${siteProject}/submissions`, { name: 'reuse done file', file_id: fid, signature: SIG, signature_name: slead.name });
   assert.deepEqual(res(r), [400, NOT_FOUND]);
   assert.equal(withDb(d.dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM submissions WHERE file_id=?`).get(fid).n), 0);
   // an unrelated fresh file still works
   const other = await upload(slead, 'a7-other.pdf');
-  assert.equal((await slead.req('POST', `/api/projects/${siteProject}/submissions`, { name: 'fresh file', file_id: other, signature: SIG })).status, 200);
+  assert.equal((await slead.req('POST', `/api/projects/${siteProject}/submissions`, { name: 'fresh file', file_id: other, signature: SIG, signature_name: slead.name })).status, 200);
 });
 
 test('reopening clears who accepted, the finisher and the done file; the file can be reused afterwards', async () => {

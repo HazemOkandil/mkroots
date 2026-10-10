@@ -158,8 +158,11 @@ test('F32: no --serif token, no var(--serif), Playfair or Cormorant anywhere in 
   const all = publicText(); assert.ok(all.length > 20);
   for (const [f, t] of all) assert.doesNotMatch(t, /var\(--serif\)|--serif\s*:|Playfair|Cormorant/i, f);
   assert.match(tokens, /--sans:/);
-  // every font-family in the checked CSS points at Plex through --sans, or inherits
-  for (const [f, l] of decls('font-family')) assert.match(l, /^(var\(--sans\)|inherit|"IBM Plex Sans"|"IBM Plex Sans Arabic")$/, f);
+  // every font-family in the checked CSS points at Plex through --sans, or inherits; the handwriting (C1) only on the typed signature's name
+  for (const [f, l] of decls('font-family')) assert.match(l, /^(var\(--sans\)|inherit|"IBM Plex Sans"|"IBM Plex Sans Arabic"|var\(--hand-(latin|arabic)\))$/, f);
+  let hand = 0;
+  for (const [f, css] of files) for (const { sels, body } of rulesOf(css)) if (/var\(--hand-/.test(body)) for (const sel of sels) { hand++; assert.match(subjectOf(sel), /^\.sig-name(\.ar)?$/, `${f}: "${sel}" uses a handwriting font`); }
+  assert.ok(hand >= 2, `found ${hand} handwriting selectors`);
 });
 
 // The gold rule, anchored per selector (Task 17): what decides is the element the rule styles (the last compound of the

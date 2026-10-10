@@ -1,4 +1,4 @@
-import { req, jar, load, save, check, expectStatus, SIG, upload, BASE, COOKIE } from './lib.mjs';
+import { req, jar, load, save, check, expectStatus, SIG, NAMES, upload, BASE, COOKIE } from './lib.mjs';
 Object.assign(jar, load('jar.json'));
 const P = load('qa-projects.json'); const W = load('wf.json');
 const NASTY = { long: 'QA-API ' + 'x'.repeat(5000), arabic: 'QA-API مشروع عيادة الأسنان — د. أحمد', emoji: 'QA-API 🦷✨👩‍⚕️', html: 'QA-API <script>alert(1)</script><img src=x onerror=alert(2)>', empty: '', spaces: '   ', sqlish: "QA-API '); DROP TABLE users;--", nul: 'QA-API a\u0000b' };
@@ -42,7 +42,7 @@ for (const [k, v] of Object.entries(NASTY)) {
     await req('mkt', 'POST', '/api/mkt/episodes', { title: v, guest: v, notes: v }),
     await req('acc', 'POST', '/api/acc/entries', { date: '2026-10-01', memo: v, lines: [{ account_id: 16, debit: 1, memo: v }, { account_id: 24, credit: 1, memo: v }] }),
     await req('dlead', 'POST', `/api/submissions/${W.sid2}/return`, { note: v }),
-    await req('sales', 'POST', `/api/projects/${P.sales}/submissions`, { name: v, details: v, signature: SIG }),
+    await req('sales', 'POST', `/api/projects/${P.sales}/submissions`, { name: v, details: v, signature: SIG, signature_name: NAMES.sales }),
     await upload('sales', `/api/upload?kind=paper&project=${P.sales}&title=${encodeURIComponent(v.slice(0, 1500))}`, (v.slice(0, 100) || 'QA-API') + '.pdf', '%PDF'),
   ];
   const codes = res.map((x) => x.status); check(`[${k}] text fields: no 5xx`, codes.every((c) => c < 500), codes.join(','));
@@ -77,8 +77,8 @@ expectStatus('CEO archives QA sales project', await req('ceo', 'PATCH', `/api/pr
 expectStatus('lead cannot archive', await req('saleslead', 'PATCH', `/api/projects/${P.sales}`, { archived: true }), 403);
 const sws = (await req('sales', 'GET', '/api/departments/5/workspace')).json; check('archived project hidden from workspace', !sws.projects.some((p) => p.id === P.sales));
 r = await req('sales', 'GET', `/api/projects/${P.sales}`); console.log('   archived project direct GET by member:', r.status, 'archived flag', r.json && r.json.project.archived);
-r = await req('sales', 'POST', `/api/projects/${P.sales}/submissions`, { name: 'QA-API on archived', signature: SIG }); check('cannot submit work on archived project', r.status >= 400, `got ${r.status}`);
-r = await req('sales', 'POST', `/api/projects/${P.sales}/sign`, { signature: SIG }); check('cannot sign onto archived project', r.status >= 400, `got ${r.status}`);
+r = await req('sales', 'POST', `/api/projects/${P.sales}/submissions`, { name: 'QA-API on archived', signature: SIG, signature_name: NAMES.sales }); check('cannot submit work on archived project', r.status >= 400, `got ${r.status}`);
+r = await req('sales', 'POST', `/api/projects/${P.sales}/sign`, { signature: SIG, signature_name: NAMES.sales }); check('cannot sign onto archived project', r.status >= 400, `got ${r.status}`);
 r = await req('admin', 'PATCH', `/api/projects/${P.sales}`, { archived: false }); expectStatus('restore', r, 200);
 
 // --- deactivated users

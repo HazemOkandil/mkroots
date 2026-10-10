@@ -1,6 +1,6 @@
-/* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
+/* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the typed signature. */
 import { S, UI, HOOKS, ACT, FORM, modalAria, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
-import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon } from './format.js';
+import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon, nameKey, hasArabic } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow, seenOf } from './requests.js';
 import { loadFinance, finTabLoading } from './accounting.js';
@@ -14,7 +14,14 @@ function projectProgress(d) {
     waiting: d.submissions.filter((s) => s.status === 'submitted').length, verifiedSubmissions: d.submissions.filter((s) => s.status === 'verified').length,
     extraVerified: d.submissions.filter((s) => s.status === 'verified' && !d.templates.some((t) => t.id === s.template_id)).length });
 }
-const sigPad = () => `<div class="sigpad"><canvas></canvas><div class="placeholder">Draw your signature here</div><button type="button" class="btn sm quiet clear">Clear</button></div>`;
+// C1 typed signature (Task A6): one box for the full name, the account name as its hint, and a live preview of the name in the handwriting font
+// with the stamp line "<name> · <email> · <date> <time>". The preview is a copy of what is typed, so it is hidden from screen readers.
+let sigSeq = 0;
+const sigStamp = () => { const now = new Date(); return `${S.me.name} · ${S.me.email} · ${fmtDate(now.toISOString())} ${fmtTime(now)}`; };
+const sigType = () => { const id = `sig-${++sigSeq}`;
+  return `<div class="sig-type"><label class="field"><span>Type your full name to sign</span><input class="input" name="signature_name" type="text" dir="auto" autocomplete="off" autocapitalize="words" spellcheck="false" maxlength="200" aria-describedby="${id}-hint"></label>
+    <div class="hint under sig-hint" id="${id}-hint">Your name on DentFlow: <bdi>${esc(S.me.name)}</bdi></div>
+    <div class="sig-preview-live" aria-hidden="true"><div class="sig-name" dir="auto"></div><div class="sig-stamp" dir="auto">${esc(sigStamp())}</div></div></div>`; };
 // a signature preview: at least 240x80, and a click shows it larger (spec §5)
 const sigPreview = (sig, name) => `<button type="button" class="sig-preview" data-act="sig-view" data-name="${esc(name || '')}" aria-label="${name ? 'Show the signature of ' + esc(name) + ' larger' : 'Show the signature larger'}"><img src="${sigSrc(sig)}" alt="${name ? 'Signature of ' + esc(name) : 'Signature'}"></button>`;
 // the stored signature inside the submit form: the same box as sigPreview, but not clickable (a click would replace the open form with the large view)
@@ -133,26 +140,60 @@ function checkRow(name, s, templateId, o) {
       ${s && (isOversight() || (s.submitted_by === S.me.id && st !== 'verified')) ? `<button class="btn sm quiet danger" data-act="del-submission" data-id="${s.id}">Remove</button>` : ''}</div></div></div>`;
 }
 
-// ---------------------------------------------------------------- signature pad
-export function initSigPads(root) {
-  $$('.sigpad', root).forEach((el) => {
-    if (el._pad) return;
-    const c = el.querySelector('canvas'), ph = el.querySelector('.placeholder'), ctx = c.getContext('2d');
-    const dpr = window.devicePixelRatio || 1; let w = 0, h = 0, drawing = false, isEmpty = true;
-    const size = () => { const r = c.getBoundingClientRect(); w = r.width || 500; h = r.height || 160; c.width = w * dpr; c.height = h * dpr; ctx.scale(dpr, dpr); ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; ctx.strokeStyle = '#d4af37'; };
-    size();
-    const pos = (e) => { const r = c.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
-    c.addEventListener('pointerdown', (e) => { drawing = true; c.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pos(e)); e.preventDefault(); });
-    c.addEventListener('pointermove', (e) => { if (!drawing) return; ctx.lineTo(...pos(e)); ctx.stroke();
-      if (isEmpty) { const er = el.closest('form')?.querySelector('.form-error'); if (er && /signature|Sign the submission/i.test(er.textContent)) er.textContent = ''; } // only the "no signature" message; a server error stays
-      isEmpty = false; ph.classList.add('hide'); });
-    const up = () => { drawing = false; }; c.addEventListener('pointerup', up); c.addEventListener('pointercancel', up);
-    el.querySelector('.clear').addEventListener('click', () => { ctx.clearRect(0, 0, w, h); isEmpty = true; ph.classList.remove('hide'); });
-    el._pad = { isEmpty: () => isEmpty, dataURL: () => { const o = document.createElement('canvas'); o.width = 360; o.height = Math.round(360 * h / w); o.getContext('2d').drawImage(c, 0, 0, o.width, o.height); return o.toDataURL('image/png'); } };
-  });
+// ---------------------------------------------------------------- typed signature (C1, Task A6)
+// The typed text with its spaces tidied, as it is previewed, checked and sent.
+const tidy = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+// The messages about the signature itself: typing again clears them (an unrelated server error stays, U11).
+const SIG_MSG = /^Type your (full name|name exactly)|^The signature could not be|^Sign onto this project first/;
+// right to left when the first letter is Arabic (the same rule as dir="auto" for these names)
+const rtlFirst = (s) => { const m = /[A-Za-z\u00c0-\u024f\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/.exec(s); return !!m && hasArabic(m[0]); };
+function syncSigPreview(input) {
+  const box = input.closest('.sig-type'); if (!box) return;
+  const name = tidy(input.value), n = box.querySelector('.sig-name');
+  n.textContent = name; n.classList.toggle('ar', hasArabic(name));
+  box.querySelector('.sig-stamp').textContent = sigStamp();
+  input.removeAttribute('aria-invalid');
+  const er = input.closest('form')?.querySelector('.form-error'); if (er && SIG_MSG.test(er.textContent)) er.textContent = '';
+}
+document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches && t.matches('.sig-type input[name=signature_name]')) syncSigPreview(t); });
+
+// The signature as a PNG data URL: the name in the handwriting font and the stamp line, on a transparent 600x200 canvas at 2x (1200x400).
+// The same stored format and size limit as the 1.1 drawn signature, so validSig and a rollback to 1.1 are unchanged. It is drawn only once
+// the handwriting font has loaded, so the image never shows a fallback font.
+const SIG_W = 600, SIG_H = 200, SIG_MAX = 200000; // SIG_MAX: validSig in server.js
+const PLEX = '"IBM Plex Sans", "IBM Plex Sans Arabic", sans-serif';
+async function signaturePng(box, name) {
+  const stampEl = box.querySelector('.sig-stamp'), stamp = sigStamp(); stampEl.textContent = stamp;
+  const ar = hasArabic(name), want = ar ? 'Aref Ruqaa' : 'Dancing Script';
+  const hand = ar ? '"Aref Ruqaa", "Dancing Script"' : '"Dancing Script", "Aref Ruqaa"';
+  let faces = [];
+  try { faces = (await Promise.all([document.fonts.load(`56px ${hand}`, name), document.fonts.load(`16px ${PLEX}`, stamp)])).flat(); } catch { faces = []; }
+  if (!faces.some((f) => f.family.replace(/["']/g, '') === want && f.status === 'loaded')) throw new Error('The signature could not be drawn because its font did not load. Check the connection and try again.');
+  const ink = getComputedStyle(box.querySelector('.sig-name')).color, muted = getComputedStyle(stampEl).color;
+  const draw = (k) => {
+    const c = document.createElement('canvas'); c.width = SIG_W * k; c.height = SIG_H * k;
+    const g = c.getContext('2d'); g.scale(k, k); g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+    let size = 64; g.font = `${size}px ${hand}`;
+    while (size > 28 && g.measureText(name).width > SIG_W - 48) { size -= 4; g.font = `${size}px ${hand}`; } // a long name gets smaller; fillText squeezes the rest
+    g.direction = rtlFirst(name) ? 'rtl' : 'ltr'; g.fillStyle = ink; g.fillText(name, SIG_W / 2, 114, SIG_W - 48);
+    g.strokeStyle = muted; g.lineWidth = 1; g.beginPath(); g.moveTo(24, 140.5); g.lineTo(SIG_W - 24, 140.5); g.stroke();
+    g.font = `16px ${PLEX}`; g.direction = rtlFirst(stamp) ? 'rtl' : 'ltr'; g.fillStyle = muted; g.fillText(stamp, SIG_W / 2, 172, SIG_W - 48);
+    return c.toDataURL('image/png');
+  };
+  let url = draw(2); if (url.length > SIG_MAX) url = draw(1);
+  if (url.length > SIG_MAX) throw new Error('The signature could not be drawn. Try a shorter spelling of your name, or ask the coordinator.');
+  return url;
+}
+// The proof for a sign-on or a submission: the typed name, checked against the account name first (nothing is sent on a mismatch), and its PNG.
+async function typedSignature(f) {
+  const input = f.querySelector('.sig-type input[name=signature_name]'), name = tidy(input.value);
+  const refuse = (msg) => { input.setAttribute('aria-invalid', 'true'); throw new Error(msg); };
+  if (!nameKey(name)) refuse('Type your full name to sign.');
+  if (nameKey(name) !== nameKey(S.me.name)) refuse(`Type your name exactly as it is on your account: ${S.me.name}.`);
+  return { signature: await signaturePng(input.closest('.sig-type'), name), signature_name: name };
 }
 
-Object.assign(UI, { openProject, initSigPads });
+Object.assign(UI, { openProject });
 
 // Clinic fit-out or Lab / case job (decision 16). Only departments that feed Marketing (Photo requests, not Marketing itself) ask; a project with no value counts as a clinic.
 const feedsMarketing = (mods) => (mods || []).includes('shots') && !(mods || []).includes('marketing');
@@ -181,24 +222,25 @@ Object.assign(ACT, {
       return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away${S.proj.project.job_type === 'lab' ? '.' : ' and a walkthrough video is requested for this project.'}`, 'Mark delivered', save);
     }
     try { await save(); } catch (e) { errToast(e); } },
-  sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign">${sigPad()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
+  sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign">${sigType()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
   unsign: () => confirmModal('Remove your signature?', 'You will no longer be listed as working on this project.', 'Remove', async () => { await api.del(`/api/projects/${S.proj.project.id}/sign`); toast('Signature removed'); reload(); }),
   'submit-task': (el) => { const name = el.dataset.name, tid = el.dataset.template;
-    // signed onto this project already: show that signature to confirm with; otherwise (or on request) the pad
+    // signed onto this project already: show that signature to confirm with; otherwise (or on request) the typed-name box (C1)
     const mine = (S.proj.members || []).find((m) => m.user_id === S.me.id), stored = mine && sigSrc(mine.signature) ? mine.signature : '';
     modal(`<h2>${name ? 'Submit ' + esc(name) : 'Add a submission'}</h2><p class="lead">${esc(S.proj.project.name)} · ${esc(S.proj.project.doctor)}. ${stored ? 'Confirm with your signature that this is your work; a lead will verify it.' : 'Sign to confirm this is your work; a lead will verify it.'}</p>
-    <form data-form="submission" data-sig="${stored ? 'stored' : 'draw'}"><input type="hidden" name="template_id" value="${tid || ''}">${name ? '' : `<label class="field"><span>What are you submitting?</span><input class="input" name="name" placeholder="e.g. Revised occlusal scheme" required></label>`}
+    <form data-form="submission" data-sig="${stored ? 'stored' : 'type'}"><input type="hidden" name="template_id" value="${tid || ''}">${name ? '' : `<label class="field"><span>What are you submitting?</span><input class="input" name="name" placeholder="e.g. Revised occlusal scheme" required></label>`}
     <label class="field"><span>Details for this submission</span><textarea class="textarea" name="details" placeholder="Material, shade, version, dimensions, notes"></textarea></label>
     <div class="field"><span>Attach a file (optional)</span>${dropzone('CAD, scan, PDF or photo')}</div>
-    <div class="field"><span>Your signature</span>${stored ? `<div class="sig-stored">${sigStored(stored)}<div class="muted small mt-4">The signature you gave when you signed onto this project.</div></div><div class="sig-slot"></div><div class="mt-8"><button class="btn sm quiet" type="button" data-act="sig-draw" data-alt-label="Use my stored signature instead">Draw a new signature instead</button></div>` : sigPad()}</div>
+    <div class="field"><span>Your signature</span>${stored ? `<div class="sig-stored">${sigStored(stored)}<div class="muted small mt-4">The signature you gave when you signed onto this project.</div></div><div class="sig-slot"></div><div class="mt-8"><button class="btn sm quiet" type="button" data-act="sig-type" data-alt-label="Use my stored signature instead">Type a new signature instead</button></div>` : sigType()}</div>
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">${stored ? 'Confirm with my signature' : 'Submit for verification'}</button></div></form>`, true); },
-  // swap between the stored signature and a fresh pad; the pad is only built when asked for (a hidden canvas has no size to draw on)
-  'sig-draw': (el) => { const f = el.closest('form'), slot = f.querySelector('.sig-slot'), stored = f.querySelector('.sig-stored'), toDraw = f.dataset.sig === 'stored'; const other = el.dataset.altLabel;
-    f.dataset.sig = toDraw ? 'draw' : 'stored'; stored.classList.toggle('hide', toDraw);
-    slot.innerHTML = toDraw ? sigPad() : ''; if (toDraw) UI.initSigPads(slot);
+  // swap between the stored signature and a new typed one (C1); the name box is only there while it is the one being used
+  'sig-type': (el) => { const f = el.closest('form'), slot = f.querySelector('.sig-slot'), stored = f.querySelector('.sig-stored'), toType = f.dataset.sig === 'stored'; const other = el.dataset.altLabel;
+    f.dataset.sig = toType ? 'type' : 'stored'; stored.classList.toggle('hide', toType);
+    slot.innerHTML = toType ? sigType() : '';
     el.dataset.altLabel = el.textContent; el.textContent = other;
-    f.querySelector('[type=submit]').textContent = toDraw ? 'Submit for verification' : 'Confirm with my signature';
-    const er = f.querySelector('.form-error'); if (er) er.textContent = ''; },
+    f.querySelector('[type=submit]').textContent = toType ? 'Submit for verification' : 'Confirm with my signature';
+    const er = f.querySelector('.form-error'); if (er) er.textContent = '';
+    if (toType) slot.querySelector('input[name=signature_name]').focus(); },
   verify: (el) => modal(`<h2>Verify this submission</h2><p class="lead">Confirm you have checked the actual work. The box turns green and it counts as done.</p><form data-form="verify"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Note (optional)</span><input class="input" name="note" placeholder="e.g. Checked against the scan"></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Verify</button></div></form>`),
   return: (el) => modal(`<h2>Return for re-work</h2><form data-form="return"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>What needs to change?</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Return</button></div></form>`),
   'del-submission': (el) => confirmModal('Remove this submission?', 'This cannot be undone.', 'Remove', async () => { await api.del(`/api/submissions/${el.dataset.id}`); toast('Submission removed'); reload(); }, true),
@@ -228,11 +270,10 @@ Object.assign(ACT, {
 Object.assign(FORM, {
   'add-project': async (f, d) => { const r = await api.post('/api/projects', d); closeModal(); toast('Project created'); go(`#/project/${r.id}`); },
   'edit-project': async (f, d) => { await api.patch(`/api/projects/${S.proj.project.id}`, d); after('Project updated'); },
-  sign: async (f) => { const pad = f.querySelector('.sigpad')._pad; if (pad.isEmpty()) throw new Error('Draw your signature first.'); await api.post(`/api/projects/${S.proj.project.id}/sign`, { signature: pad.dataURL() }); after('Signed on'); },
+  sign: async (f) => { const proof = await typedSignature(f); await api.post(`/api/projects/${S.proj.project.id}/sign`, proof); after('Signed on'); },
   submission: async (f, d) => {
-    let proof; // the stored project signature (the server copies it) or a signature drawn now
-    if (f.dataset.sig === 'stored') proof = { use_project_signature: true };
-    else { const pad = f.querySelector('.sigpad')._pad; if (pad.isEmpty()) throw new Error('Sign the submission before sending it.'); proof = { signature: pad.dataURL() }; }
+    // the stored project signature (the server copies it) or a signature typed now; a wrong name stops here, before the file goes up
+    const proof = f.dataset.sig === 'stored' ? { use_project_signature: true } : await typedSignature(f);
     const pid = S.proj.project.id; const up = await withFile(f, { kind: 'submission', project: pid });
     await api.post(`/api/projects/${pid}/submissions`, { template_id: d.template_id || null, name: d.name, details: d.details, file_id: up ? up.id : null, ...proof });
     after('Submitted for verification');

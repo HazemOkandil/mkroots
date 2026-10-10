@@ -225,6 +225,22 @@ const optDate = (v, label) => {
 };
 const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
 const validSig = (s) => s.length <= 200000 && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(s);
+// C1 (acceptance round 1, Task A6): signing is by typed name. The page renders the name into the PNG above and also sends signature_name,
+// the typed text, which must be the account's own name read the forgiving way below. The same code as nameKey in public/js/format.js
+// (tests/unit/typed-signature.test.mjs compares the two blocks); the page checks first, the server never trusts it.
+// NAME-KEY-START
+const nameKey = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC')
+  .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e8\u06ea-\u06ed\u0640]/g, '')
+  .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/\u0649/g, '\u064a').replace(/\u0629/g, '\u0647').replace(/\s+/g, ' ').trim();
+// NAME-KEY-END
+// The typed signature name, checked: returned as typed (trimmed, inner spaces collapsed; room for an account name of 120 characters
+// written with every Arabic diacritic), or a 400.
+const typedName = (v, user) => {
+  const t = (typeof v === 'string' ? v : '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  if (!nameKey(t)) bad('Type your full name to sign.');
+  if (nameKey(t) !== nameKey(user.name)) bad(`Type your name exactly as it is on your account: ${user.name}.`);
+  return t;
+};
 // uploaded files: the type always comes from the extension (never the browser), and only harmless types open inline
 const FILE_MIME = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.heic': 'image/heic', '.heif': 'image/heif',
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska', '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.wav': 'audio/wav', '.aac': 'audio/aac', '.ogg': 'audio/ogg', '.flac': 'audio/flac',
@@ -417,6 +433,8 @@ addCol('requests', 'done_file_id', 'INTEGER REFERENCES files(id) ON DELETE SET N
 // submission the row is about, so opening that item marks it read. users.sound_alerts: NULL (on) or 0/1, "Sound for urgent alerts" in My account.
 addCol('notifications', 'major', 'INTEGER'); addCol('notifications', 'entity_type', 'TEXT'); addCol('notifications', 'entity_id', 'INTEGER');
 addCol('users', 'sound_alerts', 'INTEGER');
+// Acceptance round 1, C1: signature_name = the name typed to sign (NULL for drawn 1.1 and demo signatures). The PNG stays in `signature`.
+addCol('project_members', 'signature_name', 'TEXT'); addCol('submissions', 'signature_name', 'TEXT');
 // Acceptance round 1, C4: notifications.read_at = when the row was marked read (the hourly sweep deletes rows read more than 24 h ago);
 // requests.reminded_at = when the 12 h urgent reminder went out in the request's current open period; requests.reopened_at = when the
 // coordinator or CEO last reopened it (a new 12 h clock). All NULL by default; 1.1 never reads or writes them.
@@ -1061,9 +1079,10 @@ route('PATCH', '/api/projects/:id', (ctx) => {
 
 route('POST', '/api/projects/:id/sign', (ctx) => {
   const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id); assertLive(p);
-  const sig = String(ctx.body.signature || '');
-  if (!validSig(sig)) bad('Draw your signature first.');
-  q.run(`INSERT INTO project_members (project_id,user_id,signature,signed_at) VALUES (?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET signature=excluded.signature, signed_at=excluded.signed_at`, p.id, ctx.user.id, sig, now());
+  const typed = typedName(ctx.body.signature_name, ctx.user); // C1: the typed name first (the message the person can act on)
+  const sig = typeof ctx.body.signature === 'string' ? ctx.body.signature : '';
+  if (!validSig(sig)) bad('The signature could not be read. Type your name again.');
+  q.run(`INSERT INTO project_members (project_id,user_id,signature,signed_at,signature_name) VALUES (?,?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET signature=excluded.signature, signed_at=excluded.signed_at, signature_name=excluded.signature_name`, p.id, ctx.user.id, sig, now(), typed);
   log(ctx.user, 'project_signed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: p.name });
   notify([...oversightIds(), ...deptHeads(p.department_id)], 'signed', `${ctx.user.name} signed onto ${p.name}`, deptName(p.department_id), `#/project/${p.id}`, ctx.user.id);
   return { ok: true };
@@ -1085,18 +1104,22 @@ route('POST', '/api/projects/:id/submissions', (ctx) => {
   if (tid) { const t = q.get(`SELECT * FROM task_templates WHERE id=? AND department_id=?`, tid, p.department_id) || bad('Unknown task.'); name = t.name; }
   if (!name) bad('Give the submission a name.');
   // Sign once per project (decision 12): the signature stored when the person signed onto this project is copied as it is, without validSig
-  // (older and demo signatures may be SVG). A drawn signature is checked as before, leaves signature_source NULL and never replaces the stored one.
-  let sig, sigSource = null;
+  // (older and demo signatures may be SVG), with its typed name (NULL for those). A new signature is typed (C1): the name is checked against the
+  // account, the PNG as before; it leaves signature_source NULL and never replaces the stored one.
+  let sig, sigSource = null, sigName = null;
   if (b.use_project_signature === true) {
-    const m = q.get(`SELECT signature FROM project_members WHERE project_id=? AND user_id=?`, p.id, ctx.user.id);
-    if (!m || !m.signature) bad('Sign onto this project first, or draw your signature.');
-    sig = m.signature; sigSource = 'stored';
-  } else { sig = String(b.signature || ''); if (!validSig(sig)) bad('Sign the submission before sending it.'); }
+    const m = q.get(`SELECT signature, signature_name FROM project_members WHERE project_id=? AND user_id=?`, p.id, ctx.user.id);
+    if (!m || !m.signature) bad('Sign onto this project first, or type your name to sign.');
+    sig = m.signature; sigSource = 'stored'; sigName = m.signature_name;
+  } else {
+    sigName = typedName(b.signature_name, ctx.user);
+    sig = typeof b.signature === 'string' ? b.signature : ''; if (!validSig(sig)) bad('The signature could not be read. Type your name again.');
+  }
   // A7: only the person's own submission file that is not attached anywhere yet, or already attached to this same project (a resubmission)
   const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND (project_id IS NULL OR project_id=?) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL)`, fid, ctx.user.id, p.id)) bad('Attached file not found.'); // a request's done file counts as attached (17.11)
   if (tid && q.get(`SELECT id FROM submissions WHERE project_id=? AND template_id=? AND status IN ('submitted','verified')`, p.id, tid)) bad('This task is already submitted or verified. Ask a lead to return it if it needs re-work.');
-  const r = q.run(`INSERT INTO submissions (project_id,template_id,name,details,file_id,signature,signature_source,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?,?)`,
-    p.id, tid || null, name, str(b.details), fid || null, sig, sigSource, ctx.user.id, now());
+  const r = q.run(`INSERT INTO submissions (project_id,template_id,name,details,file_id,signature,signature_source,signature_name,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    p.id, tid || null, name, str(b.details), fid || null, sig, sigSource, sigName, ctx.user.id, now());
   if (fid) q.run(`UPDATE files SET project_id=?, department_id=? WHERE id=?`, p.id, p.department_id, fid);
   log(ctx.user, 'submission_added', { entity_type: 'submission', entity_id: r.lastInsertRowid, department_id: p.department_id, project_id: p.id, detail: `${name} — ${p.name}${sigSource ? ' (confirmed with stored signature)' : ''}` });
   // C7: urgent for the lead(s) who verify it. Ruling R4: verifying stays with leads, the coordinator and the CEO, so with no lead (or the only

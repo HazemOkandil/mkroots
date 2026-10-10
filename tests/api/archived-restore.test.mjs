@@ -46,7 +46,7 @@ test('a lead or member cannot un-archive (403, nothing changes); the A6 message 
     }
   }
   assert.equal((await who.admin.req('GET', `/api/projects/${p}`)).json.project.archived, 1, 'still archived');
-  const sign = await who.dmem.req('POST', `/api/projects/${p}/sign`, { signature: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' });
+  const sign = await who.dmem.req('POST', `/api/projects/${p}/sign`, { signature: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', signature_name: who.dmem.name });
   assert.deepEqual([sign.status, sign.json.error], [409, A6]);
   const arch = await who.dlead.req('PATCH', `/api/projects/${p}`, { archived: 1 });
   assert.deepEqual([arch.status, arch.json.error], [403, 'Only the coordinator or CEO can archive projects.'], 'the archive wording is unchanged');
@@ -62,5 +62,5 @@ test('the CEO restores with archived:false: the project is live again, leaves ar
   assert.ok(ids((await ws('dmem')).json.projects).includes(p), 'the department sees it again');
   const act = (await who.admin.req('GET', '/api/activity')).json.activity;
   assert.ok(act.some((a) => a.action === 'project_restored' && a.entity_id === p), 'project_restored logged');
-  assert.equal((await who.dmem.req('POST', `/api/projects/${p}/sign`, { signature: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==' })).status, 200, 'it takes work again');
+  assert.equal((await who.dmem.req('POST', `/api/projects/${p}/sign`, { signature: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', signature_name: who.dmem.name })).status, 200, 'it takes work again');
 });

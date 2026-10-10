@@ -20,7 +20,7 @@ test('tpl_total, tpl_verified and extra_verified for the demo project', async ()
 
 test('an extra verified submission counts as extra, a verified checklist item as a checklist item, and only the latest submission of an item counts', async () => {
   const p = await byName('Smile Clinic #204');
-  const extra = await dmem.req('POST', `/api/projects/${p.id}/submissions`, { name: 'Extra render', signature: SIG });
+  const extra = await dmem.req('POST', `/api/projects/${p.id}/submissions`, { name: 'Extra render', signature: SIG, signature_name: dmem.name });
   assert.equal(extra.status, 200, extra.text);
   assert.equal((await ceo.req('POST', `/api/submissions/${extra.json.id}/verify`, { note: 'ok' })).status, 200);
   let r = await byName('Smile Clinic #204');
@@ -32,7 +32,7 @@ test('an extra verified submission counts as extra, a verified checklist item as
   assert.equal((await ceo.req('POST', `/api/submissions/${first.id}/return`, { note: 'redo' })).status, 200);
   r = await byName('Smile Clinic #204');
   assert.deepEqual([r.tpl_verified, r.added], [1, 0], 'a returned item is not verified and not waiting');
-  const again = await dmem.req('POST', `/api/projects/${p.id}/submissions`, { template_id: model.id, name: '3D Model', signature: SIG });
+  const again = await dmem.req('POST', `/api/projects/${p.id}/submissions`, { template_id: model.id, name: '3D Model', signature: SIG, signature_name: dmem.name });
   assert.equal(again.status, 200, again.text);
   assert.equal((await ceo.req('POST', `/api/submissions/${again.json.id}/verify`, { note: '' })).status, 200);
   r = await byName('Smile Clinic #204');
@@ -42,7 +42,7 @@ test('an extra verified submission counts as extra, a verified checklist item as
 test('a department without checklist items has tpl_total 0 and every verified submission is extra', async () => {
   const made = await createProject(admin, { name: 'Rows Sales project', doctor: 'Dr. R', department_id: 5 });
   assert.equal(made.status, 200, made.text);
-  const s = await admin.req('POST', `/api/projects/${made.json.id}/submissions`, { name: 'Price list', signature: SIG });
+  const s = await admin.req('POST', `/api/projects/${made.json.id}/submissions`, { name: 'Price list', signature: SIG, signature_name: admin.name });
   assert.equal(s.status, 200, s.text);
   assert.equal((await ceo.req('POST', `/api/submissions/${s.json.id}/verify`, { note: '' })).status, 200);
   const r = await byName('Rows Sales project');

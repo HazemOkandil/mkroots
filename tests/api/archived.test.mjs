@@ -3,7 +3,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, createProject } from '../helpers/client.mjs';
+import { as, createProject, NAMES } from '../helpers/client.mjs';
 
 const MSG = 'This project is archived. Ask the coordinator to restore it first.';
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -25,9 +25,9 @@ before(async () => {
   assert.ok(p);
   lv = (await who.admin.req('POST', `/api/projects/${p}/levels`, { name: 'Level 1' })).json.id;
   assert.ok(lv);
-  assert.equal((await who.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG })).status, 200);
-  sub = (await who.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'To verify', signature: SIG })).json.id;
-  ownSub = (await who.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'To remove', signature: SIG })).json.id;
+  assert.equal((await who.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG, signature_name: who.dmem.name })).status, 200);
+  sub = (await who.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'To verify', signature: SIG, signature_name: who.dmem.name })).json.id;
+  ownSub = (await who.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'To remove', signature: SIG, signature_name: who.dmem.name })).json.id;
   assert.ok(sub && ownSub);
   const up = await who.dlead.upload(`/api/upload?kind=paper&project=${p}&title=Paper`, 'p.pdf', PDF);
   assert.equal(up.status, 200); paper = up.json.id;
@@ -36,7 +36,7 @@ before(async () => {
 after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });
 
 const refused = () => [
-  ['dmem', 'POST', `/api/projects/${p}/sign`, { signature: SIG }], ['dmem', 'POST', `/api/projects/${p}/submissions`, { name: 'x', signature: SIG }],
+  ['dmem', 'POST', `/api/projects/${p}/sign`, { signature: SIG, signature_name: NAMES.dmem }], ['dmem', 'POST', `/api/projects/${p}/submissions`, { name: 'x', signature: SIG, signature_name: NAMES.dmem }],
   ['dmem', 'UPLOAD', `/api/upload?kind=paper&project=${p}&title=x`], ['dmem', 'UPLOAD', `/api/upload?kind=submission&project=${p}`],
   ['dlead', 'POST', `/api/submissions/${sub}/verify`, {}], ['dlead', 'POST', `/api/submissions/${sub}/return`, { note: 'x' }],
   ['dmem', 'POST', '/api/escalations', { title: 'x', project_id: p }], ['dmem', 'POST', '/api/requests', { to_department_id: 2, title: 'x', project_id: p }],
@@ -72,7 +72,7 @@ test('allowed on an archived project', async () => {
 });
 
 test('a restored project accepts work again', async () => {
-  assert.equal((await who.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG })).status, 200);
+  assert.equal((await who.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG, signature_name: who.dmem.name })).status, 200);
   assert.equal((await who.dlead.req('POST', `/api/submissions/${sub}/verify`, {})).status, 200);
   assert.equal((await who.admin.req('PATCH', `/api/levels/${lv}`, { progress: 10 })).status, 200);
   assert.equal((await who.dlead.req('PATCH', `/api/projects/${p}`, { phase: 'review' })).status, 200);

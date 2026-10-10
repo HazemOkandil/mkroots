@@ -2,6 +2,7 @@
 const BASE = (process.env.QA_BASE || 'http://127.0.0.1:8099');
 const jar = {};
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+const NAMES = { admin: 'Coordinator', ceo: 'Chief Executive', dlead: 'Taher (Design lead)', dmem: 'Nour (Designer)', slead: 'Karim (Site lead)', smem: 'Omar (Site engineer)', ilead: 'Mona (Installation lead)', sales: 'Hana (Sales)', mkt: 'Salma (Marketing)', acc: 'Youssef (Accounting)', rec: 'Rania (Reception)' }; // C1 (Task A6): the typed name sent with a signature
 async function req(who, method, path, body, opts = {}) {
   const headers = { ...(opts.headers || {}) };
   if (who && jar[who]) headers.cookie = (process.env.SESSION_COOKIE || 'dfsession') + '=' + jar[who];
@@ -38,8 +39,8 @@ if (which === 'all' || which === 'A6') {
   let pj = (await req('admin', 'GET', `/api/projects/${pid}`)).json; console.log('project.archived =', pj.project.archived);
   const ws = (await req('dmem', 'GET', '/api/departments/1/workspace')).json; console.log('archived project in design workspace list?', ws.projects.some((x) => x.id === pid));
   const beforeLead = (await notifs('dlead')).length;
-  r = await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG }); show('member signs ARCHIVED project', r);
-  r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-VERIFY A6 work on archived', details: 'should be rejected', signature: SIG }); show('member submits on ARCHIVED project', r); const sid = r.json && r.json.id;
+  r = await req('dmem', 'POST', `/api/projects/${pid}/sign`, { signature: SIG, signature_name: NAMES.dmem }); show('member signs ARCHIVED project', r);
+  r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-VERIFY A6 work on archived', details: 'should be rejected', signature: SIG, signature_name: NAMES.dmem }); show('member submits on ARCHIVED project', r); const sid = r.json && r.json.id;
   r = await upload('dmem', `/api/upload?kind=paper&project=${pid}&title=QA-VERIFY%20A6%20paper`, 'QA-VERIFY a6.pdf', '%PDF-1.4 a6'); show('member uploads paper to ARCHIVED project', r);
   r = await req('dmem', 'PATCH', `/api/projects/${pid}`, { phase: 'review' }); show('member changes phase of ARCHIVED project', r);
   pj = (await req('admin', 'GET', `/api/projects/${pid}`)).json;
@@ -56,7 +57,7 @@ if (which === 'all' || which === 'A7') {
   console.log('project A =', A, ' project B =', B);
   r = await upload('dmem', `/api/upload?kind=paper&project=${A}&title=QA-VERIFY%20A7%20permit%20for%20A`, 'QA-VERIFY a7-permit.pdf', '%PDF-1.4 permit A'); show('member uploads paper to A', r); const fid = r.json.id;
   let pa = (await req('dmem', 'GET', `/api/projects/${A}`)).json; console.log('A papers before:', pa.papers.map((f) => `${f.id}:${f.title}`));
-  r = await req('dmem', 'POST', `/api/projects/${B}/submissions`, { name: 'QA-VERIFY A7 submission on B', details: 'reusing paper of A', file_id: fid, signature: SIG }); show('member submits on B with file_id of A paper', r);
+  r = await req('dmem', 'POST', `/api/projects/${B}/submissions`, { name: 'QA-VERIFY A7 submission on B', details: 'reusing paper of A', file_id: fid, signature: SIG, signature_name: NAMES.dmem }); show('member submits on B with file_id of A paper', r);
   pa = (await req('dmem', 'GET', `/api/projects/${A}`)).json; const pb = (await req('dmem', 'GET', `/api/projects/${B}`)).json;
   console.log('A papers after :', pa.papers.map((f) => `${f.id}:${f.title}`));
   console.log('B papers after :', pb.papers.map((f) => `${f.id}:${f.title} (project_id=${f.project_id}, kind=${f.kind})`));
@@ -65,12 +66,12 @@ if (which === 'all' || which === 'A7') {
   r = await upload('admin', `/api/upload?kind=paper&project=${A}&title=QA-VERIFY%20A7%20admin%20design%20paper`, 'QA-VERIFY a7-admin.pdf', '%PDF-1.4 admin'); const fid2 = r.json.id; show('admin uploads paper to Design project A', r);
   r = await req('dmem', 'GET', `/api/files/${fid2}/view`); console.log('design member views it before:', r.status);
   r = await req('admin', 'GET', '/api/departments/2/workspace'); const siteProj = r.json.projects[0].id;
-  r = await req('admin', 'POST', `/api/projects/${siteProj}/submissions`, { name: 'QA-VERIFY A7 cross-dept', file_id: fid2, signature: SIG }); show(`admin submits on SITE project ${siteProj} with Design paper file_id`, r);
+  r = await req('admin', 'POST', `/api/projects/${siteProj}/submissions`, { name: 'QA-VERIFY A7 cross-dept', file_id: fid2, signature: SIG, signature_name: NAMES.admin }); show(`admin submits on SITE project ${siteProj} with Design paper file_id`, r);
   r = await req('dmem', 'GET', `/api/files/${fid2}/view`); console.log('design member views it after :', r.status, r.text.slice(0, 80));
   pa = (await req('dmem', 'GET', `/api/projects/${A}`)).json; console.log('A papers after cross-dept move:', pa.papers.map((f) => `${f.id}:${f.title}`));
   // shared document variant: a document shared with ALL departments becomes Site-only
   r = await upload('admin', `/api/upload?kind=document&department=all&title=QA-VERIFY%20A7%20handbook`, 'QA-VERIFY a7-handbook.pdf', '%PDF hb'); const doc = r.json.id;
-  r = await req('admin', 'POST', `/api/projects/${siteProj}/submissions`, { name: 'QA-VERIFY A7 doc reuse', file_id: doc, signature: SIG }); show('admin submits with a shared-with-all document file_id', r);
+  r = await req('admin', 'POST', `/api/projects/${siteProj}/submissions`, { name: 'QA-VERIFY A7 doc reuse', file_id: doc, signature: SIG, signature_name: NAMES.admin }); show('admin submits with a shared-with-all document file_id', r);
   r = await req('dmem', 'GET', '/api/documents'); console.log('design member still sees the all-dept document?', r.json.documents.some((d) => d.id === doc));
 }
 
@@ -81,9 +82,9 @@ if (which === 'all' || which === 'U4') {
   let d = (await req('dmem', 'GET', `/api/projects/${pid}`)).json; console.log('design standard tasks:', d.templates.map((t) => t.name));
   const t0 = d.templates[0];
   const ids = [];
-  r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: t0.id, details: 'QA-VERIFY std', signature: SIG }); ids.push(r.json.id);
-  r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-VERIFY U4 extra 1', signature: SIG }); ids.push(r.json.id);
-  r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-VERIFY U4 extra 2', signature: SIG }); ids.push(r.json.id);
+  r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { template_id: t0.id, details: 'QA-VERIFY std', signature: SIG, signature_name: NAMES.dmem }); ids.push(r.json.id);
+  r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-VERIFY U4 extra 1', signature: SIG, signature_name: NAMES.dmem }); ids.push(r.json.id);
+  r = await req('dmem', 'POST', `/api/projects/${pid}/submissions`, { name: 'QA-VERIFY U4 extra 2', signature: SIG, signature_name: NAMES.dmem }); ids.push(r.json.id);
   for (const id of ids) { r = await req('dlead', 'POST', `/api/submissions/${id}/verify`, {}); console.log('lead verifies', id, r.status); }
   d = (await req('dmem', 'GET', `/api/projects/${pid}`)).json;
   // replicate app.js:390-392 (tab counter), 423 (overview), 432-433 (progress line)

@@ -58,9 +58,9 @@ test('R4: a submission in a department without a lead waits for the coordinator 
   const other = await newUser(demo, c.admin, { role: 'member', department_id: SALES, name: 'A4 Sales Two' });
   c.sales2 = other.client; id.sales2 = other.id; ALL.push('sales2');
   await quiet();
-  ok(await c.sales.req('POST', `/api/projects/${p}/sign`, { signature: SIG }));
+  ok(await c.sales.req('POST', `/api/projects/${p}/sign`, { signature: SIG, signature_name: c.sales.name }));
   assert.equal((await one('sales2', /Hana \(Sales\) signed onto A4 R2 sales project/)).link, `#/project/${p}`);
-  const s = ok(await c.sales.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 R4 sales work', signature: SIG }));
+  const s = ok(await c.sales.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 R4 sales work', signature: SIG, signature_name: c.sales.name }));
   for (const w of ['admin', 'ceo']) { const n = await one(w, /^A4 R4 sales work submitted/); assert.equal(n.major, 1, w); assert.equal(n.entity_type, 'submission'); assert.equal(n.entity_id, s.id); assert.equal(n.link, `#/project/${p}/tasks`); }
   await none('sales2', /A4 R4 sales work/); await none('sales', /A4 R4 sales work/);
   assert.equal((await c.sales2.req('POST', `/api/submissions/${s.id}/verify`, {})).status, 403, 'members still cannot verify');
@@ -71,7 +71,7 @@ test('R4: a submission in a department without a lead waits for the coordinator 
   // a department with a lead: the lead verifies (urgent), the coordinator and CEO get a normal row
   const dp = ok(await createProject(c.admin, { name: 'A4 R4 design project', department_id: DESIGN })).id;
   await quiet();
-  ok(await c.dmem.req('POST', `/api/projects/${dp}/submissions`, { name: 'A4 R4 design work', signature: SIG }));
+  ok(await c.dmem.req('POST', `/api/projects/${dp}/submissions`, { name: 'A4 R4 design work', signature: SIG, signature_name: c.dmem.name }));
   assert.equal((await one('dlead', /^A4 R4 design work submitted/)).major, 1);
   assert.notEqual((await one('ceo', /^A4 R4 design work submitted/)).major, 1);
 });
@@ -130,7 +130,7 @@ test('M3: saving a problem in the status it already has changes nothing and tell
 // ---------------------------------------------------------------- projects
 test('phase change: the department lead and the people signed onto the project are told (plus the coordinator and CEO); never the one who moved it', async () => {
   const p = ok(await createProject(c.admin, { name: 'A4 phase project', department_id: DESIGN })).id;
-  ok(await c.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG }));
+  ok(await c.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG, signature_name: c.dmem.name }));
   await quiet();
   ok(await c.dlead.req('PATCH', `/api/projects/${p}`, { phase: 'review' }));
   for (const w of ['dmem', 'admin', 'ceo']) { const n = await one(w, /^A4 phase project moved to review$/); assert.equal(n.link, `#/project/${p}`); assert.notEqual(n.major, 1); }
@@ -139,7 +139,7 @@ test('phase change: the department lead and the people signed onto the project a
 
 test('project details changed: one notification for one save, to the lead, the people signed on and the coordinator and CEO', async () => {
   const p = ok(await createProject(c.admin, { name: 'A4 details project', department_id: DESIGN })).id;
-  ok(await c.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG }));
+  ok(await c.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG, signature_name: c.dmem.name }));
   await quiet();
   ok(await c.dlead.req('PATCH', `/api/projects/${p}`, { name: 'A4 details project renamed', doctor: 'Dr. A4', details: 'new details' }));
   const n = await one('dmem', /^Project details changed: A4 details project renamed$/);
@@ -165,7 +165,7 @@ test('archive and restore: the department, Marketing (content pipeline) and the 
 
 test('removing your signature from a project tells the lead (and the coordinator and CEO), as signing on does', async () => {
   const p = ok(await createProject(c.admin, { name: 'A4 unsign project', department_id: DESIGN })).id;
-  ok(await c.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG }));
+  ok(await c.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG, signature_name: c.dmem.name }));
   await quiet();
   ok(await c.dmem.req('DELETE', `/api/projects/${p}/sign`));
   assert.equal((await one('dlead', /^Nour \(Designer\) removed their signature from A4 unsign project$/)).link, `#/project/${p}`);
@@ -179,8 +179,8 @@ test('removing your signature from a project tells the lead (and the coordinator
 // ---------------------------------------------------------------- submissions
 test('a submission verified or returned by the coordinator is also told to the lead who was asked to verify it', async () => {
   const p = ok(await createProject(c.admin, { name: 'A4 verify project', department_id: DESIGN })).id;
-  const s1 = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 sub verify', signature: SIG }));
-  const s2 = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 sub return', signature: SIG }));
+  const s1 = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 sub verify', signature: SIG, signature_name: c.dmem.name }));
+  const s2 = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 sub return', signature: SIG, signature_name: c.dmem.name }));
   await quiet();
   ok(await c.admin.req('POST', `/api/submissions/${s1.id}/verify`, {}));
   ok(await c.admin.req('POST', `/api/submissions/${s2.id}/return`, { note: 'redo' }));
@@ -191,8 +191,8 @@ test('a submission verified or returned by the coordinator is also told to the l
 
 test('a submission removed: the person who sent it (when someone else removed it), the lead and the coordinator and CEO are told', async () => {
   const p = ok(await createProject(c.admin, { name: 'A4 remove sub project', department_id: DESIGN })).id;
-  const s1 = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 sub withdrawn', signature: SIG }));
-  const s2 = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 sub removed by ceo', signature: SIG }));
+  const s1 = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 sub withdrawn', signature: SIG, signature_name: c.dmem.name }));
+  const s2 = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 sub removed by ceo', signature: SIG, signature_name: c.dmem.name }));
   await quiet();
   ok(await c.dmem.req('DELETE', `/api/submissions/${s1.id}`));
   assert.equal((await one('dlead', /^Submission removed: A4 sub withdrawn on A4 remove sub project$/)).link, `#/project/${p}/tasks`);
@@ -596,9 +596,9 @@ test('visibility: a member of an unrelated department never receives anything ab
   const beforeRec = (await c.rec.req('GET', '/api/notifications')).json.max_id;
   // a full round of Design and Site work, none of it involving Sales or Reception
   const p = ok(await createProject(c.dlead, { name: 'A4 vis project', department_id: DESIGN })).id;
-  ok(await c.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG }));
+  ok(await c.dmem.req('POST', `/api/projects/${p}/sign`, { signature: SIG, signature_name: c.dmem.name }));
   ok(await c.dlead.req('PATCH', `/api/projects/${p}`, { phase: 'in_progress', details: 'vis details' }));
-  const s = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 vis sub', signature: SIG }));
+  const s = ok(await c.dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'A4 vis sub', signature: SIG, signature_name: c.dmem.name }));
   ok(await c.dlead.req('POST', `/api/submissions/${s.id}/return`, { note: 'again' }));
   const f = ok(await c.dmem.upload(`/api/upload?kind=paper&project=${p}&title=A4%20vis%20paper`, 'a4-vis.pdf', Buffer.from('%PDF vis'))).id;
   ok(await c.dmem.req('DELETE', `/api/files/${f}`));

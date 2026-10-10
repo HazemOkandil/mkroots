@@ -1,0 +1,25 @@
+// C1 (Task A6): the typed-signature name rule as cases, shared by the unit test (nameKey in public/js/format.js) and the API test
+// (the same rule inside server.js). [account name, typed name, accepted?]. The rule: trim, collapse spaces, ignore case and Latin accents,
+// drop invisible direction marks, Arabic diacritics and tatweel, and read أ إ آ ٱ as ا, ى as ي and ة as ه. Nothing else is forgiven.
+export const NAME_CASES = [
+  ['Nour (Designer)', 'Nour (Designer)', true],
+  ['Nour (Designer)', '  nour   (DESIGNER) ', true], // spaces at the ends and inside, and case
+  ['Nour (Designer)', 'Nour\t(Designer)', true], // a tab is a space
+  ['Nour (Designer)', 'Nour Designer', false], // the brackets are part of the name
+  ['Nour (Designer)', 'Taher (Design lead)', false], // someone else's name
+  ['Nour (Designer)', 'Nour', false], // part of the name
+  ['José Núñez', 'jose nunez', true], // Latin accents
+  ['Nour', '\u200fNour\u200e', true], // invisible direction marks (pasted text)
+  ['أحمد عبد الله', 'احمد عبد الله', true], // أ -> ا
+  ['إيمان', 'ايمان', true], // إ -> ا
+  ['آمال', 'امال', true], // آ -> ا
+  ['أحمد', 'أَحْمَدُ', true], // harakat
+  ['أحمد', 'أحـــمد', true], // tatweel
+  ['مصطفى', 'مصطفي', true], // ى / ي
+  ['فاطمة', 'فاطمه', true], // ة / ه
+  ['أحمد عبد الله', '  أحمد   عبد  الله ', true], // spaces in Arabic
+  ['أحمد عبد الله', 'أحمد عبدالله', false], // a missing space is another spelling
+  ['أحمد', 'محمد', false],
+  ['سارة', 'ساره', true],
+  ['Nour', '', false],
+];

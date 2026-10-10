@@ -68,7 +68,7 @@ test('drawer: A14 escalate list, U4 wording, U5 stepper, U7 tabs, U11 signature 
     const sales = (await createProject(admin, { name: 'Sales Task13 project', doctor: 'Dr. S', department_id: 5 }));
     assert.equal(sales.status, 200, sales.text);
     const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
-    const sub = await admin.req('POST', `/api/projects/${sales.json.id}/submissions`, { name: 'Price list', signature: SIG });
+    const sub = await admin.req('POST', `/api/projects/${sales.json.id}/submissions`, { name: 'Price list', signature: SIG, signature_name: admin.name });
     assert.equal(sub.status, 200, sub.text);
     assert.equal((await (await as(d, 'ceo')).req('POST', `/api/submissions/${sub.json.id}/verify`, { note: 'ok' })).status, 200);
 
@@ -144,14 +144,13 @@ test('drawer: A14 escalate list, U4 wording, U5 stepper, U7 tabs, U11 signature 
     assert.equal(mem.requests.slice(before).filter((r) => r.method === 'PATCH').length, 0, 'clicking Delivered as a member sends no PATCH');
     assert.equal(await count(mem, '.modal'), 0, 'and opens no confirm');
 
-    // ---- U11: the signature message goes away on the first stroke
+    // ---- U11: the signature message goes away as soon as the person starts again (C1: typing the name, no drawing pad)
     await mem.click('.drawer [data-act=sign]');
     await mem.waitFor(`!!document.querySelector('form[data-form=sign]')`);
     await mem.click('form[data-form=sign] [type=submit]');
-    await mem.waitFor(`/signature/i.test(document.querySelector('form[data-form=sign] .form-error').textContent)`);
-    const r = await mem.eval(`(() => { const b = document.querySelector('.sigpad canvas').getBoundingClientRect(); return { x: b.x, y: b.y, w: b.width, h: b.height }; })()`);
-    await mem.drag(r.x + r.w * 0.2, r.y + r.h * 0.5, r.x + r.w * 0.7, r.y + r.h * 0.3);
-    assert.equal(await mem.eval(`document.querySelector('form[data-form=sign] .form-error').textContent`), '', 'the signature message clears after drawing');
+    await mem.waitFor(`/sign/i.test(document.querySelector('form[data-form=sign] .form-error').textContent)`);
+    await mem.type('form[data-form=sign] input[name=signature_name]', 'N');
+    assert.equal(await mem.eval(`document.querySelector('form[data-form=sign] .form-error').textContent`), '', 'the signature message clears on the first letter');
     await mem.click('[data-act=modal-close]');
     await mem.close();
 

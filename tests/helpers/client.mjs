@@ -5,12 +5,17 @@ export const DEMO = {
   sales: 'sales@dentflow.local', mkt: 'marketing@dentflow.local', acc: 'accounting@dentflow.local', rec: 'reception@dentflow.local',
 };
 export const DEMO_PW = 'demo1234';
+// C1 (Task A6): signing is by typed name, so a test that signs sends the person's account name as signature_name (client.name).
+export const NAMES = {
+  admin: 'Coordinator', ceo: 'Chief Executive', dlead: 'Taher (Design lead)', dmem: 'Nour (Designer)', slead: 'Karim (Site lead)', smem: 'Omar (Site engineer)',
+  ilead: 'Mona (Installation lead)', sales: 'Hana (Sales)', mkt: 'Salma (Marketing)', acc: 'Youssef (Accounting)', rec: 'Rania (Reception)',
+};
 export const ADMIN = { email: 'admin@dentflow.local', first: 'admin1234', pw: 'TestAdmin!2026x' };
 const TEMP_PW = 'TempUser!2026a';
-const USER_PW = 'TestUser!2026b';
+export const USER_PW = 'TestUser!2026b'; // the password newUser() ends with (a browser check signs in with it)
 
 export class Client {
-  constructor(base) { this.base = base; this.cookie = ''; }
+  constructor(base) { this.base = base; this.cookie = ''; this.name = ''; } // name: the account name, typed to sign (C1)
 
   // Remember the first name=value pair of a Set-Cookie header and send it back later, whatever the cookie is called.
   #remember(res) {
@@ -43,7 +48,7 @@ export class Client {
 
 // A signed-in client for one of the demo people, or for the admin (whose first sign-in forces a password change).
 export async function as(demo, who) {
-  const c = new Client(demo.base);
+  const c = new Client(demo.base); c.name = NAMES[who] || '';
   if (who === 'admin') {
     let r = await c.login(ADMIN.email, ADMIN.first);
     if (r.status === 200) {
@@ -81,7 +86,7 @@ export async function newUser(demo, admin, { role, department_id, email, name, p
   if (r.status !== 200) throw new Error(`First sign-in for ${email} failed: ${r.status} ${r.text}`);
   r = await first.req('POST', '/api/me/password', { current: TEMP_PW, next: USER_PW });
   if (r.status !== 200) throw new Error(`Password change for ${email} failed: ${r.status} ${r.text}`);
-  const client = new Client(demo.base);
+  const client = new Client(demo.base); client.name = body.name;
   r = await client.login(email, USER_PW);
   if (r.status !== 200) throw new Error(`Second sign-in for ${email} failed: ${r.status} ${r.text}`);
   return { id: made.json.id, email, client };
