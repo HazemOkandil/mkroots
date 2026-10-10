@@ -44,14 +44,6 @@ test('a request to a department: its leads and the tagged person get a major not
   ids.req1 = r.json.id;
 });
 
-test('answers to a request (accepted, done, declined) are normal notifications', async () => {
-  assert.equal((await dlead.req('PATCH', `/api/requests/${ids.req1}`, { status: 'accepted' })).status, 200);
-  const n = await find(slead, /^Request accepted: MA request one/);
-  assert.ok(n); assert.notEqual(n.major, 1);
-  assert.equal((await dlead.req('PATCH', `/api/requests/${ids.req1}`, { status: 'done', response: 'sent' })).status, 200);
-  assert.notEqual((await find(slead, /^Request done: MA request one/)).major, 1);
-});
-
 test('a request to a department with no lead and nobody tagged: the coordinator and CEO, who must answer it, get it as major', async () => {
   const r = await dlead.req('POST', '/api/requests', { to_department_id: salesId, title: 'MA request to sales' });
   assert.equal(r.status, 200, r.text);
@@ -66,8 +58,6 @@ test('a problem: the leads of the project department and of the department it is
   assert.equal(s.major, 1); assert.equal(s.entity_type, 'problem'); assert.equal(s.link, `#/dept/${SITE}/problems`, 'the Site lead sees it on the Site Problems tab'); assert.equal(s.can_open, true);
   assert.notEqual((await find(admin, /MA problem/)).major, 1);
   ids.prob = r.json.id;
-  assert.equal((await slead.req('PATCH', `/api/escalations/${ids.prob}`, { status: 'resolved', resolution: 'fixed' })).status, 200);
-  assert.notEqual((await find(dmem, /^Problem resolved: MA problem/)).major, 1, 'resolving is a normal notification');
 });
 
 test('a submission waiting for verification is major for the lead; verifying is normal; a return is major for the person who submitted', async () => {
@@ -107,7 +97,7 @@ test('GET /api/notifications lists the unread major ones (newest first) with the
   const d = (await dlead.req('GET', '/api/notifications')).json;
   assert.ok(Array.isArray(d.major));
   assert.equal(d.major_unread, d.major.length);
-  assert.ok(d.major.length >= 3 && d.major.every((n) => n.major === 1 && !n.read));
+  assert.ok(d.major.length >= 2 && d.major.every((n) => n.major === 1 && !n.read)); // the request and the problem (the verified and returned submissions were cleared, R1)
   assert.deepEqual(d.major.map((n) => n.id), [...d.major.map((n) => n.id)].sort((a, b) => b - a));
   assert.ok(d.major.every((n) => n.department_id === DESIGN), JSON.stringify(d.major.map((n) => [n.link, n.department_id])));
   const s = (await slead.req('GET', '/api/notifications')).json;
@@ -123,13 +113,77 @@ test('opening the item marks its major notifications read for that person only',
   assert.equal(r.status, 200, r.text); assert.equal(r.json.marked, 1);
   assert.equal(await unreadMajor(dlead, /MA request one/), 0);
   assert.equal(await unreadMajor(dmem, /MA request one/), 1, "the tagged designer's alert stays until she opens it");
-  assert.equal(await unreadMajor(dlead, /MA problem|MA sub/), 3, 'the other items are still waiting');
+  assert.equal(await unreadMajor(dlead, /MA problem/), 1, 'the other item is still waiting');
   const again = await dlead.req('POST', '/api/notifications/read', { entity_type: 'request', entity_id: ids.req1 });
   assert.equal(again.json.marked, 0, 'a second open changes nothing');
   for (const bad of [{ entity_type: 'project', entity_id: 1 }, { entity_type: 'request' }, { entity_type: 'request', entity_id: 'x' }]) {
     assert.equal((await dlead.req('POST', '/api/notifications/read', bad)).status, 400, JSON.stringify(bad));
   }
   assert.equal((await dmem.req('POST', '/api/notifications/read', { entity_type: 'submission', entity_id: ids.sub2 })).json.marked, 1);
+});
+
+// ---------------------------------------------------------------- controller ruling R1: a resolved item clears its urgent alerts for everyone
+const majorsFor = async (c, type, id) => (await c.req('GET', '/api/notifications')).json.major.filter((n) => n.entity_type === type && n.entity_id === id);
+const newRequest = async (title, extra = {}) => { const r = await slead.req('POST', '/api/requests', { to_department_id: DESIGN, title, tagged_user_id: ids.dmem, ...extra }); assert.equal(r.status, 200, r.text); return r.json.id; };
+
+test('R1: a request accepted by the tagged person clears the lead\'s alert too; the answers themselves are normal notifications', async () => {
+  // req1 is still unread for the tagged designer (only the lead opened it)
+  assert.equal((await majorsFor(dmem, 'request', ids.req1)).length, 1);
+  assert.equal((await dlead.req('PATCH', `/api/requests/${ids.req1}`, { status: 'accepted' })).status, 200);
+  assert.equal((await majorsFor(dmem, 'request', ids.req1)).length, 0, "accepted by the lead: the designer's alert goes");
+  const acc = await find(slead, /^Request accepted: MA request one/); assert.ok(acc); assert.notEqual(acc.major, 1);
+  const id = await newRequest('MA R1 accepted by tag');
+  assert.equal((await majorsFor(dlead, 'request', id)).length, 1); assert.equal((await majorsFor(dmem, 'request', id)).length, 1);
+  assert.equal((await dmem.req('PATCH', `/api/requests/${id}`, { status: 'accepted' })).status, 200);
+  assert.equal((await majorsFor(dlead, 'request', id)).length, 0, 'the lead is no longer alerted about a request someone accepted');
+  assert.equal((await majorsFor(dmem, 'request', id)).length, 0);
+  assert.equal((await dmem.req('PATCH', `/api/requests/${id}`, { status: 'done', response: 'sent' })).status, 200);
+  assert.notEqual((await find(slead, /^Request done: MA R1 accepted by tag/)).major, 1);
+});
+
+test('R1: a request declined or marked done straight away clears every alert for it', async () => {
+  for (const [status, extra] of [['declined', { response: 'not ours' }], ['done', { response: 'ok' }]]) {
+    const id = await newRequest(`MA R1 ${status}`);
+    assert.equal((await majorsFor(dmem, 'request', id)).length, 1);
+    assert.equal((await dlead.req('PATCH', `/api/requests/${id}`, { status, ...extra })).status, 200);
+    for (const c of [dlead, dmem]) assert.equal((await majorsFor(c, 'request', id)).length, 0, status);
+  }
+});
+
+test('R1: the coordinator accepting a request to a department without a lead clears the CEO\'s alert', async () => {
+  const r = await dlead.req('POST', '/api/requests', { to_department_id: salesId, title: 'MA R1 sales' });
+  assert.equal((await majorsFor(ceo, 'request', r.json.id)).length, 1);
+  assert.equal((await admin.req('PATCH', `/api/requests/${r.json.id}`, { status: 'accepted' })).status, 200);
+  assert.equal((await majorsFor(ceo, 'request', r.json.id)).length, 0);
+  assert.equal((await majorsFor(admin, 'request', r.json.id)).length, 0);
+});
+
+test('R1: a resolved problem clears the alerts of both departments\' leads; reopening is not an alert', async () => {
+  assert.equal((await majorsFor(dlead, 'problem', ids.prob)).length, 1);
+  assert.equal((await majorsFor(slead, 'problem', ids.prob)).length, 1);
+  assert.equal((await slead.req('PATCH', `/api/escalations/${ids.prob}`, { status: 'resolved', resolution: 'fixed' })).status, 200);
+  assert.equal((await majorsFor(dlead, 'problem', ids.prob)).length, 0, 'resolved by the Site lead: the Design lead\'s alert goes');
+  assert.equal((await majorsFor(slead, 'problem', ids.prob)).length, 0);
+  assert.notEqual((await find(dmem, /^Problem resolved: MA problem/)).major, 1, 'resolving is a normal notification');
+  assert.equal((await slead.req('PATCH', `/api/escalations/${ids.prob}`, { status: 'open' })).status, 200);
+  assert.equal((await majorsFor(dlead, 'problem', ids.prob)).length, 0);
+});
+
+test('R1: a submission verified by the coordinator clears the lead\'s "waiting for verification" alert', async () => {
+  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA R1 verified', signature: SIG });
+  assert.equal((await majorsFor(dlead, 'submission', s.json.id)).length, 1);
+  assert.equal((await admin.req('POST', `/api/submissions/${s.json.id}/verify`, {})).status, 200);
+  assert.equal((await majorsFor(dlead, 'submission', s.json.id)).length, 0);
+  assert.equal((await majorsFor(dmem, 'submission', s.json.id)).length, 0, 'verifying is not an alert for the submitter');
+});
+
+test('R1: a return clears the lead\'s alert but the submitter\'s new "returned" alert survives (exactly one)', async () => {
+  const s = await dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'MA R1 returned', signature: SIG });
+  assert.equal((await majorsFor(dlead, 'submission', s.json.id)).length, 1);
+  assert.equal((await admin.req('POST', `/api/submissions/${s.json.id}/return`, { note: 'add the section' })).status, 200);
+  assert.equal((await majorsFor(dlead, 'submission', s.json.id)).length, 0, "the lead's alert goes");
+  const mine = await majorsFor(dmem, 'submission', s.json.id);
+  assert.equal(mine.length, 1, 'the submitter keeps exactly one urgent alert for it'); assert.equal(mine[0].type, 'returned');
 });
 
 test('removing a submission that was waiting clears its urgent alerts', async () => {
@@ -158,6 +212,10 @@ test('email: urgent alerts are emailed only when email is set up and the person 
     const quiet = await add({ name: 'Quiet Lead', email: 'quiet.lead@mk-roots.com', role: 'lead', department_id: DESIGN });
     assert.equal((await adm.req('PATCH', `/api/users/${quiet}`, { email_notify: 0 })).status, 200);
     await add({ name: 'Site Asker', email: 'site.asker@mk-roots.com', role: 'member', department_id: SITE });
+    // a lead whose address is (no longer) a company address: created while partner.test was allowed, then the list is narrowed (C5)
+    assert.equal((await adm.req('PATCH', '/api/settings', { email_domains: 'mk-roots.com,dentflow.local,partner.test' })).status, 200);
+    await add({ name: 'Outside Lead', email: 'outside.lead@partner.test', role: 'lead', department_id: DESIGN });
+    assert.equal((await adm.req('PATCH', '/api/settings', { email_domains: 'mk-roots.com,dentflow.local' })).status, 200);
     const signedIn = async (email) => { // first sign-in, own password, then a fresh session with it
       const first = new Client(live.base);
       assert.equal((await first.login(email, 'TempUser!2026a')).status, 200);
@@ -185,6 +243,8 @@ test('email: urgent alerts are emailed only when email is set up and the person 
     assert.ok(decodeBody(msg).includes('Urgent mail check'));
     await wait(600);
     assert.equal(to('quiet.lead@mk-roots.com').length, 0, 'email off: no email');
+    assert.equal(withDb(live.dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications n JOIN users u ON u.id=n.user_id WHERE u.email='outside.lead@partner.test' AND n.major=1 AND n.title LIKE '%Urgent mail check'`).get().n), 1, 'the outside lead did get the urgent alert in the app');
+    assert.equal(smtp.messages.filter((m) => /partner\.test/.test(m)).length, 0, 'an address outside the company domains gets no urgent email');
     assert.equal(smtp.messages.length, 1, 'one email in all (demo @dentflow.local people and the coordinator get none)');
 
     // 3. a normal notification (the request was accepted) is not emailed while its category is off

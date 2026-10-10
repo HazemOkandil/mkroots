@@ -1,5 +1,5 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
-import { S, UI, HOOKS, ACT, FORM, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
+import { S, UI, HOOKS, ACT, FORM, modalAria, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
 import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow } from './requests.js';
@@ -50,7 +50,7 @@ export async function openProject(id, tab, silent) {
   const phaseIdx = PHASES.findIndex((x) => x[0] === p.phase);
   const root = $('#drawer-root'); const prevScroll = silent && root.querySelector('.drawer-body') ? root.querySelector('.drawer-body').scrollTop : 0;
   const opening = wasOpen ? '' : ' is-opening'; // the drawer slides in once, when it opens; a tab change or a refresh redraws it in place
-  root.innerHTML = `<div class="drawer-back${opening}" data-act="drawer-close"></div><aside class="drawer${opening}" role="dialog" aria-modal="${S.expired ? 'false' : 'true'}" aria-labelledby="drawer-title" tabindex="-1">
+  root.innerHTML = `<div class="drawer-back${opening}" data-act="drawer-close"></div><aside class="drawer${opening}" role="dialog" aria-modal="${modalAria()}" aria-labelledby="drawer-title" tabindex="-1">
     <button class="btn quiet close" data-act="drawer-close" aria-label="Close">${icon('x')}</button>
     <div class="drawer-head"><div class="row"><i class="dot" style="background:${esc(p.department_color)}"></i><span class="muted small" dir="auto">${esc(p.department_name)}</span></div>
       <h1 id="drawer-title" dir="auto">${esc(p.name)}</h1><div class="doctor" dir="auto">${esc(p.doctor)}</div>

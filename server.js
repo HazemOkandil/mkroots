@@ -300,6 +300,10 @@ function notify(userIds, type, title, body, link, exceptUserId, opts = {}) {
 }
 // Who gets a new item as major: the people who must act on it, or (nobody there, e.g. a department without a lead) the coordinator and CEO.
 const actors = (ids, exceptUserId) => { const l = ids.filter((id) => id != null && id !== exceptUserId); return l.length ? l : oversightIds(); };
+// Controller ruling R1: once an item is dealt with (a request accepted, declined or done, a problem resolved, a submission verified,
+// returned or removed), its urgent alerts are read for everyone. A route that also sends a new urgent alert for the same item (a return)
+// calls this first. Only the unread major rows of that one item change; nothing is deleted. Task A3's reminder uses it too.
+const clearMajor = (type, id) => q.run(`UPDATE notifications SET read=1 WHERE major=1 AND read=0 AND entity_type=? AND entity_id=?`, type, id);
 function log(user, action, o = {}) {
   q.run(`INSERT INTO activity (user_id,action,entity_type,entity_id,department_id,project_id,detail,created_at) VALUES (?,?,?,?,?,?,?,?)`,
     user ? user.id : null, action, o.entity_type || '', o.entity_id ?? null, o.department_id ?? null, o.project_id ?? null, o.detail || '', now());
@@ -980,6 +984,7 @@ route('POST', '/api/submissions/:id/verify', (ctx) => {
   assertLive(p); awaiting(s);
   q.run(`UPDATE submissions SET status='verified', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), str(ctx.body.note, 500), s.id);
   log(ctx.user, 'submission_verified', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
+  clearMajor('submission', s.id); // R1: verified, so nobody is still asked to verify it
   notify([s.submitted_by, ...oversightIds()], 'verified', `${s.name} verified on ${p.name}`, `by ${ctx.user.name}`, `#/project/${p.id}/tasks`, ctx.user.id, { entity: ['submission', s.id] });
   return { ok: true };
 });
@@ -989,6 +994,7 @@ route('POST', '/api/submissions/:id/return', (ctx) => {
   assertLive(p); awaiting(s); const note = str(ctx.body.note, 500); if (!note) bad('Say what needs to change.');
   q.run(`UPDATE submissions SET status='returned', verified_by=?, verified_at=?, note=? WHERE id=?`, ctx.user.id, now(), note, s.id);
   log(ctx.user, 'submission_returned', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}: ${note}` });
+  clearMajor('submission', s.id); // R1: the leads' "waiting for verification" alerts go; BEFORE the submitter's new urgent alert for the same item
   notify([s.submitted_by, ...oversightIds()], 'returned', `${s.name} returned on ${p.name}`, note, `#/project/${p.id}/tasks`, ctx.user.id, { major: [s.submitted_by], entity: ['submission', s.id] }); // C7: urgent for the person whose work came back
   return { ok: true };
 });
@@ -996,7 +1002,7 @@ route('DELETE', '/api/submissions/:id', (ctx) => {
   const { s, p } = submissionCtx(ctx);
   if (!(isOversight(ctx.user) || (s.submitted_by === ctx.user.id && s.status !== 'verified'))) forbid();
   q.run(`DELETE FROM submissions WHERE id=?`, s.id);
-  q.run(`UPDATE notifications SET read=1 WHERE major=1 AND read=0 AND entity_type='submission' AND entity_id=?`, s.id); // C7: no urgent banner for an item that is gone
+  clearMajor('submission', s.id); // C7 / R1: no urgent banner for an item that is gone
   log(ctx.user, 'submission_deleted', { entity_type: 'submission', entity_id: s.id, department_id: p.department_id, project_id: p.id, detail: `${s.name} — ${p.name}` });
   return { ok: true };
 });
@@ -1213,6 +1219,7 @@ route('PATCH', '/api/requests/:id', (ctx) => {
   q.run(`UPDATE requests SET status=?, response=?, accepted_by=?, accepted_at=?, resolved_by=?, resolved_at=?, done_file_id=? WHERE id=?`, status, response,
     status === 'accepted' ? u.id : status === 'open' ? null : r.accepted_by, status === 'accepted' ? stamp : status === 'open' ? null : r.accepted_at,
     finished ? u.id : null, finished ? stamp : null, doneFile ? doneFile.id : null, r.id);
+  if (status !== 'open') clearMajor('request', r.id); // R1: accepted, declined or done: nobody is still alerted about it
   log(u, 'request_' + status, { entity_type: 'request', entity_id: r.id, department_id: r.to_department_id, project_id: r.project_id, detail: r.title + (response ? ': ' + response : '') + (doneFile ? ` (file: ${doneFile.original_name})` : '') });
   notify([r.created_by, ...leadIds(r.from_department_id), ...oversightIds()], 'request', `Request ${status}: ${r.title}`, `${u.name}${response ? ' — ' + response : ''}`, `#/dept/${r.from_department_id}/requests`, u.id, { entity: ['request', r.id] });
   return { ok: true };
@@ -1250,6 +1257,7 @@ route('PATCH', '/api/escalations/:id', (ctx) => {
   const resolution = str(ctx.body.resolution, 1000);
   if (status === 'resolved' && !resolution) bad('Write how it was resolved.');
   q.run(`UPDATE escalations SET status=?, resolution=?, resolved_by=?, resolved_at=? WHERE id=?`, status, resolution, status === 'resolved' ? u.id : null, status === 'resolved' ? now() : null, e.id);
+  if (status === 'resolved') clearMajor('problem', e.id); // R1
   log(u, status === 'resolved' ? 'problem_resolved' : 'problem_reopened', { entity_type: 'escalation', entity_id: e.id, department_id: e.department_id, project_id: e.project_id, detail: e.title + (resolution ? ': ' + resolution : '') });
   notify([e.created_by, ...oversightIds(), ...leadIds(e.department_id)], 'problem', `Problem ${status}: ${e.title}`, `${u.name}${resolution ? ' — ' + resolution : ''}`, e.project_id ? `#/project/${e.project_id}/problems` : `#/dept/${e.department_id}/problems`, u.id, { entity: ['problem', e.id] });
   return { ok: true };
@@ -1259,10 +1267,16 @@ route('PATCH', '/api/escalations/:id', (ctx) => {
 // Can this person open the page a notification points to? Links to a project (#/project/<id>, #/mkt/<id>) that they cannot see are
 // answered with false, so the app can say so instead of leading to a dead end (spec 7.1). Other links, and a project that no longer
 // exists, are left to the app (its own "not found" page). Task 23 uses this too.
-function canOpenLink(u, link) {
-  const m = /^#\/(project|mkt)\/(\d+)(?:[/?]|$)/.exec(String(link || ''));
+// projDepts (optional): a Map project id -> department id already loaded for a whole list (projectDepts), so a list costs one query.
+const LINK_PROJECT = /^#\/(project|mkt)\/(\d+)(?:[/?]|$)/;
+function projectDepts(links) {
+  const ids = [...new Set(links.map((l) => LINK_PROJECT.exec(String(l || ''))).filter(Boolean).map((m) => Number(m[2])))];
+  return new Map(ids.length ? q.all(`SELECT id, department_id FROM projects WHERE id IN (${ids.map(() => '?').join(',')})`, ...ids).map((r) => [r.id, r.department_id]) : []);
+}
+function canOpenLink(u, link, projDepts) {
+  const m = LINK_PROJECT.exec(String(link || ''));
   if (!m) return true;
-  const p = q.get(`SELECT department_id FROM projects WHERE id=?`, Number(m[2]));
+  const p = projDepts ? (projDepts.has(Number(m[2])) ? { department_id: projDepts.get(Number(m[2])) } : null) : q.get(`SELECT department_id FROM projects WHERE id=?`, Number(m[2]));
   if (!p) return true;
   if (m[1] === 'project') return canAccessDept(u, p.department_id);
   return canMkt(u) && (isOversight(u) || inFeed(p.department_id)); // the same test as mktProject()
@@ -1272,18 +1286,19 @@ route('GET', '/api/notifications', (ctx) => {
   const rows = q.all(`SELECT * FROM notifications WHERE user_id=? ${unreadOnly ? 'AND read=0' : ''} ORDER BY created_at DESC, id DESC LIMIT 60`, ctx.user.id);
   // C7: the unread major ones (the red banner and the menu count), newest first, each with the department its item lives in
   const major = q.all(`SELECT * FROM notifications WHERE user_id=? AND read=0 AND major=1 ORDER BY id DESC LIMIT 50`, ctx.user.id);
+  const pd = projectDepts([...rows, ...major].map((n) => n.link)); // one query for every project link in both lists (fix round M6)
   return {
-    notifications: rows.map((n) => ({ ...n, can_open: canOpenLink(ctx.user, n.link) })),
+    notifications: rows.map((n) => ({ ...n, can_open: canOpenLink(ctx.user, n.link, pd) })),
     unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, ctx.user.id).n,
-    major: major.map((n) => ({ ...n, can_open: canOpenLink(ctx.user, n.link), department_id: linkDept(n.link) })),
+    major: major.map((n) => ({ ...n, can_open: canOpenLink(ctx.user, n.link, pd), department_id: linkDept(n.link, pd) })),
     major_unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0 AND major=1`, ctx.user.id).n,
   };
 });
 // The department a notification's item lives in, read from its link (#/dept/<id>/… or a project's department), or null.
-function linkDept(link) {
+function linkDept(link, projDepts) {
   const m = /^#\/(dept|project)\/(\d+)(?:[/?]|$)/.exec(String(link || '')); if (!m) return null;
   if (m[1] === 'dept') return Number(m[2]);
-  const p = q.get(`SELECT department_id FROM projects WHERE id=?`, Number(m[2])); return p ? p.department_id : null;
+  return projDepts.get(Number(m[2])) ?? null;
 }
 const OPEN_TYPES = ['request', 'problem', 'submission'];
 route('POST', '/api/notifications/read', (ctx) => {

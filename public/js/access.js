@@ -10,7 +10,7 @@
    or the tab becoming visible) asks /api/me again: once the person is signed in again the banner goes and polling resumes, and the
    dialog is still there to send.
    Wired into core.js through HOOKS (core.js never imports this module); upload.js and marketing.js import it directly. */
-import { S, ACT, HOOKS, $, busyEditing, render, setMe, EXPIRED_TEXT, expiredError, sessionEnded, otherUserBlock, offlineError } from './core.js';
+import { S, ACT, HOOKS, $, syncModal, busyEditing, render, setMe, EXPIRED_TEXT, expiredError, sessionEnded, otherUserBlock, offlineError } from './core.js';
 
 const RELOAD_KEY = 'df_expiry_reload_at', RELOAD_GAP_MS = 60000;
 const HELP = 'What you typed is still here.';
@@ -59,7 +59,7 @@ export function handleExpiry(kind) {
 //    button and the dialog, and Escape or a click beside the dialog does not close it);
 //  - the line "What you typed is still here." shows only when something typed is there: a dialog is open or a form holds unsaved changes
 //    (body.access-banner-help gives the banner its taller phone layout).
-const setModal = (on) => { for (const d of document.querySelectorAll('#modal-root [role=dialog], #drawer-root [role=dialog]')) d.setAttribute('aria-modal', String(on)); };
+const setModal = () => syncModal(); // core.js: "false" while this banner (S.expired) or the urgent-alert banner shows
 function syncHelp() {
   const b = $('#access-banner'); if (!b) return;
   const show = !!($('#modal-root').firstChild || S.dirty);

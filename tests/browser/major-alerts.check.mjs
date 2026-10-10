@@ -9,7 +9,7 @@ import { startDemo } from '../helpers/demo-server.mjs';
 import { as } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 import { launchEdge } from './cdp.mjs';
-import { signIn, noHorizontalScroll } from './ui.mjs';
+import { signIn, signOut, noHorizontalScroll } from './ui.mjs';
 
 const SIGNED_OUT_ME = /^Failed to load resource: the server responded with a status of 401 \(Unauthorized\) \(http:\/\/127\.0\.0\.1:\d+\/api\/me\)$/;
 const FONTS = ['*fonts.googleapis.com*', '*fonts.gstatic.com*'];
@@ -140,9 +140,17 @@ test('it stacks under the sign-in banner (which keeps the top spot), keyboard us
     let m = await page.eval(rect('#major-alert'));
     assert.ok(m.top >= strip.bottom - 0.5, 'under the TEST COPY strip');
     assert.ok((await page.eval(rect('.topbar'))).top >= m.bottom - 1, 'the page header starts below it');
-    // a dialog is open, then the sign-in runs out: both banners show, the sign-in one on top
+    // M5: first in the page for a keyboard user (before #app), as it is first on screen
+    assert.equal(await page.eval(`!!(document.querySelector('#major-alert').compareDocumentPosition(document.getElementById('app')) & Node.DOCUMENT_POSITION_FOLLOWING)`), true);
+    // M4: a dialog opened while it shows is not aria-modal (the banner stays reachable), and Tab from the dialog itself starts at its first control
     await page.click('[data-act=my-account]');
     await page.waitFor(`!!document.querySelector('#modal-root .modal')`);
+    assert.equal(await page.eval(`document.querySelector('#modal-root .modal').getAttribute('aria-modal')`), 'false');
+    await sleep(100);
+    await page.eval(`document.querySelector('#modal-root .modal').focus(); true`);
+    await page.press('Tab');
+    assert.equal(await page.eval(`(() => { const box = document.querySelector('#modal-root .modal'), f = box.querySelector('input:not([type=hidden]),button,select,textarea'); return document.activeElement === f; })()`), true, 'Tab from the dialog itself goes to its first control, not the banner');
+    // then the sign-in runs out: both banners show, the sign-in one on top
     await page.eval(`import('/js/core.js').then((c) => { c.HOOKS.handleExpiry('session'); return true; })`);
     await page.waitFor(`!!document.querySelector('#access-banner')`);
     const a = await page.eval(rect('#access-banner'));
@@ -162,6 +170,7 @@ test('it stacks under the sign-in banner (which keeps the top spot), keyboard us
     m = await page.eval(rect('#major-alert'));
     assert.ok(Math.abs(m.top - strip.bottom) <= 1, 'back under the strip');
     assert.equal(await page.eval(`document.body.classList.contains('has-major-alert') && !document.body.classList.contains('has-access-banner')`), true);
+    assert.equal(await page.eval(`document.querySelector('#modal-root .modal').getAttribute('aria-modal')`), 'false', 'still not aria-modal: the urgent banner still shows');
     await page.click('[data-act=modal-close]');
     // a phone: no sideways scroll, the buttons fit
     await page.setViewport(390, 844, true);
@@ -169,5 +178,106 @@ test('it stacks under the sign-in banner (which keeps the top spot), keyboard us
     assert.equal(await noHorizontalScroll(page), true);
     assert.equal(await page.eval(`[...document.querySelectorAll('#major-alert button')].every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.width > 0; })`), true);
     assert.ok((await page.eval(rect('.topbar'))).top >= (await page.eval(rect('#major-alert'))).bottom - 1);
+    // M8: the closed phone menu shows that urgent alerts wait inside it
+    assert.deepEqual(await page.eval(`(() => { const b = document.querySelector('.menu-btn'); return [b.classList.contains('has-urgent'), getComputedStyle(b, '::after').backgroundColor, b.getAttribute('aria-label')]; })()`),
+      [true, 'rgb(238, 149, 131)', 'Menu, urgent alerts waiting']);
+  } finally { await page.close(); }
+});
+
+// ---------------------------------------------------------------- fix round 1
+const deptId = async (key) => (await slead.req('GET', '/api/me')).json.all_departments.find((d) => d.key === key).id;
+const askTo = async (to, title) => { const r = await slead.req('POST', '/api/requests', { to_department_id: to, title, urgency: 4 }); assert.equal(r.status, 200, r.text); return r.json.id; };
+
+test('M9: no AudioContext and no sound before the first click; after it, a new alert chimes once', { timeout: 90000 }, async () => {
+  const inst = await deptId('installation');
+  const c = await as(demo, 'ilead'); const eq = c.cookie.indexOf('='), name = c.cookie.slice(0, eq), value = c.cookie.slice(eq + 1);
+  const page = await edge.newPage({ width: 1440, height: 900 }); await page.block(FONTS);
+  for (const source of [FAST_POLL, AUDIO]) await page.send('Page.addScriptToEvaluateOnNewDocument', { source });
+  await page.send('Network.setCookie', { name, value, url: demo.base });
+  try {
+    await page.goto(demo.base + '/'); // already signed in: no click or key press on this page yet
+    await page.waitFor(`!!document.querySelector('#app .shell')`, 10000);
+    await sleep(2 * POLL_MS);
+    await askTo(inst, 'Urgent before any click');
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('Urgent before any click')`, 8000);
+    await sleep(2 * POLL_MS);
+    assert.deepEqual(await page.eval('[window.__contexts, window.__tones.length]'), [0, 0], 'nothing made, nothing played');
+    await page.click('.topbar h1');
+    assert.equal(await page.eval('window.__contexts'), 1, 'the first click makes the AudioContext');
+    await askTo(inst, 'Urgent after the click');
+    await page.waitFor('window.__tones.length > 0', 8000);
+    await sleep(2 * POLL_MS);
+    assert.equal(await tones(page), 2);
+  } finally { await page.close(); }
+});
+
+test('M2 and I2: an urgent row in the panel opens its whole item; the next person on the same tab still gets their own banner and count', { timeout: 120000 }, async () => {
+  const title = 'Urgent shared PC check';
+  const rid = await ask(title, { tagged_user_id: ids.dmem }); // the Design lead's row is written first, the designer's after it
+  const page = await open('dmem');
+  try {
+    await page.eval(SPY);
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes(${JSON.stringify(title)})`, 8000);
+    await page.click('.bell');
+    await page.waitFor(`!!document.querySelector('#notif-panel .notif.major[data-entity="request:${rid}"]')`, 5000);
+    await page.click(`#notif-panel .notif.major[data-entity="request:${rid}"]`);
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/requests'`, 5000);
+    await page.settle();
+    assert.ok((await page.eval('window.__reads')).some((x) => x.entity_type === 'request' && x.entity_id === rid), 'the panel click marks the item, not just one row: ' + JSON.stringify(await page.eval('window.__reads')));
+    assert.equal(withDb(demo.dataDir, (db) => db.prepare('SELECT COUNT(*) n FROM notifications WHERE user_id=? AND major=1 AND read=0 AND entity_type=? AND entity_id=?').get(ids.dmem, 'request', rid).n), 0);
+    // the designer signs out; the Design lead signs in on the same tab and still has the alert for that request
+    await signOut(page);
+    assert.equal(await page.eval(`!!document.querySelector('#major-alert') || document.body.classList.contains('has-major-alert')`), false, 'nothing of the designer\'s is left on the sign-in page');
+    await signIn(page, demo, 'dlead');
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes(${JSON.stringify(title)})`, 8000);
+    assert.ok(Number(await menuCount(page)) >= 1);
+    assert.equal(unreadMajor(ids.dlead) > 0, true);
+  } finally { await page.close(); }
+});
+
+test('I3: two tabs of one person chime once for a new alert', { timeout: 120000 }, async () => {
+  const inst = await deptId('installation');
+  const a = await open('ilead');
+  const b = await edge.newPage({ width: 1440, height: 900, sameContextAs: a }); await b.block(FONTS);
+  try {
+    for (const source of [FAST_POLL, AUDIO]) await b.send('Page.addScriptToEvaluateOnNewDocument', { source });
+    await b.goto(demo.base + '/'); // the same browser: already signed in
+    await b.waitFor(`!!document.querySelector('#app .shell')`, 10000);
+    await b.click('.topbar h1'); // both tabs may play sound
+    await sleep(2 * POLL_MS);
+    await askTo(inst, 'Urgent for two tabs');
+    await a.send('Page.bringToFront');
+    await a.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('Urgent for two tabs')`, 8000);
+    await b.send('Page.bringToFront');
+    await b.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('Urgent for two tabs')`, 8000);
+    await sleep(3 * POLL_MS);
+    assert.equal(await tones(a) + await tones(b), 2, `one sound in all (a ${await tones(a)}, b ${await tones(b)})`);
+  } finally { await b.close(); await a.close(); }
+});
+
+test('I3: with more than 50 urgent alerts, opening one lets an older one into the list without a sound', { timeout: 120000 }, async () => {
+  const inst = await deptId('installation');
+  const uid = (await (await as(demo, 'ilead')).req('GET', '/api/me')).json.user.id;
+  const t = Date.now();
+  withDb(demo.dataDir, (db) => { const st = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,created_at,major,entity_type,entity_id) VALUES (?,?,?,?,?,0,?,1,'request',?)`);
+    for (let i = 0; i < 52; i++) st.run(uid, 'request', `Seeded urgent ${i}`, '', `#/dept/${inst}/requests`, new Date(t + i).toISOString(), 900000 + i); });
+  const page = await open('ilead');
+  try {
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('Seeded urgent 51')`, 8000);
+    await sleep(2 * POLL_MS);
+    assert.equal(await tones(page), 0);
+    await page.click('#major-alert [data-act=major-open]'); // the newest goes; an older one slides into the newest-50 window
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('Seeded urgent 50')`, 8000);
+    await sleep(3 * POLL_MS);
+    assert.equal(await tones(page), 0, 'no sound for an alert that is not new');
+  } finally { await page.close(); }
+});
+
+test('M7: Setup → Email says that urgent alerts are always emailed', { timeout: 60000 }, async () => {
+  const page = await open('admin');
+  try {
+    await page.eval(`location.hash = '#/setup/email'`);
+    await page.waitFor(`!!document.querySelector('[data-urgent-hint]')`, 8000);
+    assert.equal(await page.eval(`document.querySelector('[data-urgent-hint]').textContent`), 'Urgent alerts (requests, problems and submissions sent to you) are always emailed.');
   } finally { await page.close(); }
 });

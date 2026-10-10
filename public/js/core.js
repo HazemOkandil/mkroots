@@ -217,9 +217,13 @@ export const busyEditing = () => S.dirty || S.uploading > 0 || /^(INPUT|TEXTAREA
 // ---------------------------------------------------------------- modal, toast, drawer
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([type=hidden]):not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 const focusBack = (el) => { if (el && el.isConnected && el.focus) try { el.focus(); } catch { /* gone */ } };
+// aria-modal of the open dialog and drawer: "false" while a banner outside them must stay reachable for assistive tech (the sign-in banner,
+// access.js, or the urgent-alert banner, notifications.js); syncModal() applies it to whatever is open when a banner comes or goes.
+export const modalAria = () => String(!(S.expired || $('#major-alert')));
+export function syncModal() { for (const d of $$('#modal-root [role=dialog], #drawer-root [role=dialog]')) d.setAttribute('aria-modal', modalAria()); }
 export function modal(html, wide) {
   const root = $('#modal-root'); if (!root.firstChild) S.modalOpener = document.activeElement;
-  root.innerHTML = `<div class="modal-back" data-act="modal-back"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="${S.expired ? 'false' : 'true'}" tabindex="-1">${html}</div></div>`; // not modal to assistive tech while the sign-in banner shows (access.js), so the banner stays reachable
+  root.innerHTML = `<div class="modal-back" data-act="modal-back"><div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="${modalAria()}" tabindex="-1">${html}</div></div>`; // not modal to assistive tech while a banner shows, so the banner stays reachable
   const m = $('.modal', root), h = $('h2', m); if (h) { h.id = 'modal-title'; m.setAttribute('aria-labelledby', 'modal-title'); }
   UI.initSigPads?.(root); setTimeout(() => ($('input:not([type=hidden]),textarea,select', m) || $(FOCUSABLE, m) || m).focus(), 30);
 }
@@ -242,14 +246,17 @@ export function toast(msg, kind = 'ok') {
 // The error toast for a caught error. An error already shown (e.toasted: the sign-in banner, api.upload's size check) is not shown twice.
 export function errToast(e) { if (e && e.toasted) return; toast((e && e.message) || 'Something went wrong.', 'err'); }
 // keep Tab inside the open dialog (modal first, then the project drawer). While the sign-in banner (access.js) or the urgent-alert banner
-// (notifications.js, C7) shows, their buttons join the cycle (the sign-in banner first, then the urgent one, then the dialog), so a keyboard
-// user reaches "Sign in again" or "Open" without closing the dialog.
+// (notifications.js, C7) shows, their buttons join the cycle: the sign-in banner first, then the dialog, then the urgent banner, so a keyboard
+// user reaches "Sign in again" or "Open" without closing the dialog. From the dialog itself (a drawer holds the focus when it opens) or from
+// outside the cycle, Tab goes to the dialog's first control; an urgent alert never changes where a dialog's Tab order starts.
+const visible = (x) => x.offsetParent !== null;
 function trapTab(ev) { const box = $('#modal-root .modal') || $('#drawer-root .drawer'); if (!box) return;
-  const bans = ['#access-banner', '#major-alert'].map((s) => $(s)).filter(Boolean);
-  if (bans.length) {
-    const f = [...bans.flatMap((b) => $$(FOCUSABLE, b)), ...$$(FOCUSABLE, box)].filter((x) => x.offsetParent !== null), a = document.activeElement; if (!f.length) return;
+  const ab = $('#access-banner'), ma = $('#major-alert');
+  if (ab || ma) {
+    const inBox = $$(FOCUSABLE, box).filter(visible);
+    const f = [...(ab ? $$(FOCUSABLE, ab).filter(visible) : []), ...inBox, ...(ma ? $$(FOCUSABLE, ma).filter(visible) : [])], a = document.activeElement; if (!f.length) return;
     const i = f.indexOf(a); ev.preventDefault();
-    (i < 0 ? (ev.shiftKey ? f[f.length - 1] : f[0]) : f[(i + (ev.shiftKey ? -1 : 1) + f.length) % f.length]).focus();
+    (i < 0 ? (ev.shiftKey ? f[f.length - 1] : (inBox[0] || f[0])) : f[(i + (ev.shiftKey ? -1 : 1) + f.length) % f.length]).focus();
     return;
   }
   const f = $$(FOCUSABLE, box).filter((x) => x.offsetParent !== null); if (!f.length) { ev.preventDefault(); box.focus(); return; }

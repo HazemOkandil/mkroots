@@ -216,7 +216,7 @@ class Page {
   async close() {
     if (this.closed) return; this.closed = true;
     try { await this.conn.send('Target.closeTarget', { targetId: this.targetId }); } catch { /* the browser may already be gone */ }
-    try { await this.conn.send('Target.disposeBrowserContext', { browserContextId: this.contextId }); } catch { /* same */ }
+    if (this.ownsContext !== false) try { await this.conn.send('Target.disposeBrowserContext', { browserContextId: this.contextId }); } catch { /* same */ }
     this.conn.off(this.sessionId);
   }
 }
@@ -224,12 +224,14 @@ class Page {
 class Browser {
   constructor(child, conn, userDataDir, onExit) { this.child = child; this.conn = conn; this.userDataDir = userDataDir; this.onExit = onExit; this.closing = null; }
 
-  async newPage({ width = 1440, height = 900, mobile = false, reducedMotion = false } = {}) {
-    // every page gets its own browser context, so cookies and local storage are never shared between pages
-    const { browserContextId } = await this.conn.send('Target.createBrowserContext');
+  async newPage({ width = 1440, height = 900, mobile = false, reducedMotion = false, sameContextAs = null } = {}) {
+    // every page gets its own browser context, so cookies and local storage are never shared between pages; sameContextAs: a second tab
+    // of that page's browser (shared cookies and local storage), whose close leaves the first page's context alone
+    const browserContextId = sameContextAs ? sameContextAs.contextId : (await this.conn.send('Target.createBrowserContext')).browserContextId;
     const { targetId } = await this.conn.send('Target.createTarget', { url: 'about:blank', browserContextId });
     const { sessionId } = await this.conn.send('Target.attachToTarget', { targetId, flatten: true });
     const page = new Page(this, this.conn, targetId, sessionId, browserContextId, { width, height, mobile });
+    page.ownsContext = !sameContextAs;
     await page.init({ reducedMotion });
     return page;
   }

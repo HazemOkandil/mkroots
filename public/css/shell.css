@@ -41,7 +41,8 @@
 .bell { position: relative; }
 .bell .badge { position: absolute; top: -6px; right: -6px; min-width: 20px; height: 20px; padding: 0 var(--sp-4); border-radius: 10px; background: var(--text); color: var(--page); font-size: var(--fs-12); font-weight: var(--fw-strong); display: grid; place-items: center; }
 .bell .i { width: 20px; height: 20px; }
-.menu-btn { display: none; }
+.menu-btn { display: none; position: relative; }
+.menu-btn.has-urgent::after { content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border-radius: 50%; background: var(--st-problem-fg); } /* C7: urgent alerts wait in the closed phone menu */
 .menu-btn .i { width: 20px; height: 20px; }
 
 /* ---------- notifications panel ---------- */
