@@ -91,6 +91,29 @@ test('a fonts.googleapis link is a problem', () => {
   expectProblem(dir, /public\/index\.html: mentions "fonts\.googleapis"/);
 });
 
+// C1 (Task A6): public/fonts holds only the listed fonts, each a real font file with its licence beside it
+test('fonts: a font file that is not on the font list is a problem', () => {
+  const dir = fixture();
+  fs.copyFileSync(path.join(dir, 'public', 'fonts', 'aref-ruqaa-400-v1.ttf'), path.join(dir, 'public', 'fonts', 'some-other-font-v1.ttf'));
+  expectProblem(dir, /public\/fonts\/some-other-font-v1\.ttf: is not on the font list/);
+});
+
+test('fonts: a listed font that is not a real font file (wrong first bytes) is a problem', () => {
+  const dir = fixture();
+  fs.writeFileSync(path.join(dir, 'public', 'fonts', 'dancing-script-var-v1.ttf'), '<html>not a font</html>');
+  expectProblem(dir, /public\/fonts\/dancing-script-var-v1\.ttf: is not a TrueType font/);
+  fs.writeFileSync(path.join(dir, 'public', 'fonts', 'ibm-plex-sans-arabic-400-v1.woff2'), 'nope');
+  expectProblem(dir, /public\/fonts\/ibm-plex-sans-arabic-400-v1\.woff2: is not a WOFF2 font/);
+});
+
+test('fonts: a missing listed font or a missing licence file is a problem', () => {
+  const dir = fixture();
+  fs.rmSync(path.join(dir, 'public', 'fonts', 'aref-ruqaa-ofl.txt'));
+  fs.rmSync(path.join(dir, 'public', 'fonts', 'dancing-script-var-v1.ttf'));
+  expectProblem(dir, /public\/fonts\/aref-ruqaa-ofl\.txt: is missing \(the licence of Aref Ruqaa\)/);
+  expectProblem(dir, /public\/fonts\/dancing-script-var-v1\.ttf: is missing \(Dancing Script\)/);
+});
+
 test('a version mismatch between core.js and server.js is a problem', () => {
   const dir = fixture();
   edit(path.join(dir, 'server.js'), (t) => t.replace(/APP_VERSION\s*=\s*'[^']+'/, "APP_VERSION = '9.9.9'"));

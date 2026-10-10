@@ -37,6 +37,9 @@
   --fw-regular: 400;
   --fw-strong: 600;
   --sans: "IBM Plex Sans", "IBM Plex Sans Arabic", system-ui, sans-serif;
+  /* C1 typed signatures only: the name in a handwriting font (Arabic letters in Aref Ruqaa, everything else in Dancing Script) */
+  --hand-latin: "Dancing Script", "Aref Ruqaa", var(--sans);
+  --hand-arabic: "Aref Ruqaa", "Dancing Script", var(--sans);
 
   /* spacing scale */
   --sp-4: 4px;
@@ -79,6 +82,24 @@
   font-weight: 600;
   font-display: swap;
   src: url("/fonts/ibm-plex-sans-arabic-600-v1.woff2") format("woff2");
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+}
+/* C1 typed signatures: two handwriting fonts (SIL OFL 1.1, from github.com/google/fonts), TrueType as published. Only the signature form's
+   name uses them, so no other screen downloads them. Aref Ruqaa claims only Arabic letters; Dancing Script never claims them. */
+@font-face {
+  font-family: "Dancing Script";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/dancing-script-var-v1.ttf") format("truetype");
+  unicode-range: U+0000-024F, U+0259, U+1E00-1EFF, U+2000-206F, U+20AC, U+2122;
+}
+@font-face {
+  font-family: "Aref Ruqaa";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("/fonts/aref-ruqaa-400-v1.ttf") format("truetype");
   unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
 }
 

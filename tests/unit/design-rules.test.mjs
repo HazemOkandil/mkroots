@@ -95,11 +95,33 @@ test('@font-face: Plex Sans variable Latin and Plex Sans Arabic 400/600, swap, A
     assert.match(f, /unicode-range:\s*U\+0600-06FF, U\+0750-077F, U\+08A0-08FF, U\+FB50-FDFF, U\+FE70-FEFF;/); assert.match(f, /font-display:\s*swap;/);
   }
   for (const f of ['ibm-plex-sans-var-latin-v1.woff2', 'ibm-plex-sans-arabic-400-v1.woff2', 'ibm-plex-sans-arabic-600-v1.woff2', 'ofl.txt']) assert.ok(fs.existsSync(path.join(PUB, 'fonts', f)), `public/fonts/${f}`);
-  for (const f of fs.readdirSync(path.join(PUB, 'fonts'))) if (f.endsWith('.woff2')) assert.match(f, /-v\d+\.woff2$/, `${f}: a font name carries its version, so the year-long cache never serves an old file`);
+  for (const f of fs.readdirSync(path.join(PUB, 'fonts'))) if (/\.(woff2|ttf)$/.test(f)) assert.match(f, /-v\d+\.(woff2|ttf)$/, `${f}: a font name carries its version, so the year-long cache never serves an old file`);
   assert.equal(fs.readFileSync(path.join(PUB, 'fonts', 'ibm-plex-sans-var-latin-v1.woff2')).toString('latin1', 0, 4), 'wOF2');
   assert.match(fs.readFileSync(path.join(PUB, 'fonts', 'ofl.txt'), 'utf8'), /SIL OPEN FONT LICENSE Version 1\.1/);
   assert.match(tokens, /body\s*\{[^}]*font-variant-numeric:\s*lining-nums tabular-nums;/);
   assert.match(tokens, /body\s*\{[^}]*font-family:\s*var\(--sans\);/);
+});
+
+// C1 (Task A6): the two handwriting fonts of the typed signature, self-hosted beside IBM Plex with their licences. Each claims only its
+// own script (unicode-range), so a Latin name never borrows Aref Ruqaa's Latin letters and the Arabic file is only fetched for Arabic letters.
+test('@font-face: the handwriting fonts for typed signatures (Dancing Script for Latin, Aref Ruqaa for Arabic)', () => {
+  const faces = [...tokens.matchAll(/@font-face\s*\{([^}]*)\}/g)].map((m) => m[1]);
+  const latin = faces.filter((f) => /font-family:\s*"Dancing Script";/.test(f)), arabic = faces.filter((f) => /font-family:\s*"Aref Ruqaa";/.test(f));
+  assert.equal(latin.length, 1, 'one Dancing Script face'); assert.equal(arabic.length, 1, 'one Aref Ruqaa face');
+  assert.match(latin[0], /src:\s*url\("\/fonts\/dancing-script-var-v1\.ttf"\)\s*format\("truetype"\);/);
+  assert.match(latin[0], /font-weight:\s*400 700;/);
+  assert.doesNotMatch(latin[0], /U\+06/, 'the Latin handwriting never claims Arabic letters');
+  assert.match(arabic[0], /src:\s*url\("\/fonts\/aref-ruqaa-400-v1\.ttf"\)\s*format\("truetype"\);/);
+  assert.match(arabic[0], /font-weight:\s*400;/);
+  assert.match(arabic[0], /unicode-range:\s*U\+0600-06FF, U\+0750-077F, U\+08A0-08FF, U\+FB50-FDFF, U\+FE70-FEFF;/, 'Aref Ruqaa only for Arabic letters');
+  for (const f of [latin[0], arabic[0]]) assert.match(f, /font-display:\s*swap;/);
+  for (const [font, licence] of [['dancing-script-var-v1.ttf', 'dancing-script-ofl.txt'], ['aref-ruqaa-400-v1.ttf', 'aref-ruqaa-ofl.txt']]) {
+    assert.equal(fs.readFileSync(path.join(PUB, 'fonts', font)).toString('hex', 0, 4), '00010000', `${font} is a TrueType font`);
+    assert.match(fs.readFileSync(path.join(PUB, 'fonts', licence), 'utf8'), /SIL OPEN FONT LICENSE Version 1\.1/, licence);
+  }
+  assert.match(tokens, /--hand-latin:\s*"Dancing Script", "Aref Ruqaa", var\(--sans\);/);
+  assert.match(tokens, /--hand-arabic:\s*"Aref Ruqaa", "Dancing Script", var\(--sans\);/);
+  assert.doesNotMatch(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), /dancing|aref/i, 'never preloaded: only the signature form uses them');
 });
 
 test('only the six type sizes and two weights', () => {

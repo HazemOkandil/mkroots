@@ -83,6 +83,24 @@ test('/fonts/* is cached for a year, immutable; a missing font is still 404', as
   assert.equal((await get('/fonts/ibm-plex-sans-var-latin-v0.woff2')).status, 404, 'a missing font is still 404');
 });
 
+test('C1 (Task A6): the two handwriting fonts for typed signatures are TrueType files served as font/ttf, cached like the others', async () => {
+  for (const name of ['dancing-script-var-v1.ttf', 'aref-ruqaa-400-v1.ttf']) {
+    const r = await fetch(base + '/fonts/' + name);
+    assert.equal(r.status, 200, name);
+    const body = Buffer.from(await r.arrayBuffer());
+    assert.equal(body.toString('hex', 0, 4), '00010000', `${name} starts like a TrueType font`);
+    assert.equal(body.length, statOf('fonts/' + name).size, name);
+    assert.equal(r.headers.get('content-type'), 'font/ttf', name);
+    assert.equal(r.headers.get('cache-control'), 'public, max-age=31536000, immutable', name);
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff', name);
+  }
+  for (const name of ['dancing-script-ofl.txt', 'aref-ruqaa-ofl.txt']) {
+    const r = await get('/fonts/' + name);
+    assert.equal(r.status, 200, name);
+    assert.match(r.text, /SIL OPEN FONT LICENSE Version 1\.1/, name);
+  }
+});
+
 test('unknown types, missing files, directories, traversal, bad % -> 404/404/404/404/400', async () => {
   assert.equal((await get('/nope.zzz')).status, 404);
   assert.equal((await get('/missing.css')).status, 404);

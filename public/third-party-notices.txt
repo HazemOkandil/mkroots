@@ -30,7 +30,30 @@ website: the browser gets every font and icon from DentFlow itself.
    SHA-256 37784B44044A4FFD9256702B7C0982C37E5C8887BA90C6DCA0479AEA93DC898D).
    "Plex" is a Reserved Font Name of IBM Corp.; the fonts are used unmodified under their own name.
 
-3. Lucide icons (20 of them, in public/icons.svg)    ISC License (full text below)
+3. Dancing Script (variable, weights 400-700)         SIL Open Font License 1.1 (text: /fonts/dancing-script-ofl.txt)
+   File:     public/fonts/dancing-script-var-v1.ttf  (133,636 bytes)
+   SHA-256:  21808625578FE8D8CD10CB684BE546DCA077B27CD03A53A2F1EC11DC743C924C
+   From:     the official Google Fonts repository (github.com/google/fonts), file ofl/dancingscript/DancingScript[wght].ttf
+             https://raw.githubusercontent.com/google/fonts/main/ofl/dancingscript/DancingScript%5Bwght%5D.ttf
+   Licence:  ofl/dancingscript/OFL.txt, stored unchanged as /fonts/dancing-script-ofl.txt
+             https://raw.githubusercontent.com/google/fonts/main/ofl/dancingscript/OFL.txt
+             SHA-256 6F090277C00AF96651CE6DBCC38FF1591047A3BFFEF486E80B6A32E8276A8201
+   Notes:    The handwriting of a typed signature written in Latin letters. TrueType as published (no WOFF2 tool
+             was available), renamed only. "Dancing Script" is a Reserved Font Name; the font is used unmodified
+             under its own name. Only the signature form uses it, so no other screen downloads it.
+
+4. Aref Ruqaa, Regular (400)                          SIL Open Font License 1.1 (text: /fonts/aref-ruqaa-ofl.txt)
+   File:     public/fonts/aref-ruqaa-400-v1.ttf  (110,696 bytes)
+   SHA-256:  CEB786D83BA92F35E96EFCD8623C2858D288E0C543C8761BA35B1020989464F9
+   From:     the official Google Fonts repository (github.com/google/fonts), file ofl/arefruqaa/ArefRuqaa-Regular.ttf
+             https://raw.githubusercontent.com/google/fonts/main/ofl/arefruqaa/ArefRuqaa-Regular.ttf
+   Licence:  ofl/arefruqaa/OFL.txt, stored unchanged as /fonts/aref-ruqaa-ofl.txt
+             https://raw.githubusercontent.com/google/fonts/main/ofl/arefruqaa/OFL.txt
+             SHA-256 41AC14451A624C69490E24B9AAAAA1F65DC9DC17C3F6F38172FC43D5BA654A1B
+   Notes:    The handwriting of a typed signature written in Arabic letters (CSS unicode-range: Arabic only).
+             TrueType as published, renamed only; used unmodified.
+
+5. Lucide icons (20 of them, in public/icons.svg)    ISC License (full text below)
    From:     the official npm package lucide-static 1.52.0 (github.com/lucide-icons/lucide)
              https://cdn.jsdelivr.net/npm/lucide-static@1.52.0/icons/<name>.svg
    Icons:    menu, x, bell, arrow-left, arrow-right, chevron-left, chevron-right, download, upload,

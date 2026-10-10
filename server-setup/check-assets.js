@@ -14,6 +14,7 @@
 //  * index.html has no inline <script>, <style> or on…= handler;
 //  * the sign-in template region in public/js/shell.js has no style= attribute and no on…= handler;
 //  * no text file in public/ mentions Google Fonts or the 1.1 fonts (Manrope, Tajawal, Playfair, Cormorant);
+//  * public/fonts holds exactly the fonts on the font list (FONTS below), each a real WOFF2 or TrueType file with its licence;
 //  * every icon('name') / #i-name used in public/js and public/css is a symbol in public/icons.svg;
 //  * APP_VERSION is the same in public/js/core.js and server.js.
 // Release rules for the whole repository:
@@ -128,7 +129,36 @@ const TEXT_EXT = ['.html', '.css', '.js', '.mjs', '.svg', '.json', '.webmanifest
 for (const f of files) {
   if (!TEXT_EXT.includes(path.extname(f).toLowerCase())) continue;
   const text = fs.readFileSync(f, 'utf8');
-  for (const name of OLD_FONTS) if (text.includes(name)) problem(rel(f), `mentions "${name}" (fonts come only from public/fonts: IBM Plex Sans and IBM Plex Sans Arabic)`);
+  for (const name of OLD_FONTS) if (text.includes(name)) problem(rel(f), `mentions "${name}" (fonts come only from public/fonts: IBM Plex Sans, IBM Plex Sans Arabic, and Dancing Script and Aref Ruqaa for typed signatures)`);
+}
+
+// The font list: public/fonts holds exactly these files. Each font is a real font file (its first bytes: "wOF2" for WOFF2,
+// 00 01 00 00 for TrueType) and has its licence beside it. A new font is added here, with its licence and its source in
+// public/third-party-notices.txt. The handwriting fonts are for typed signatures (C1, acceptance round 1).
+const FONTS = [
+  { file: 'ibm-plex-sans-var-latin-v1.woff2', family: 'IBM Plex Sans', licence: 'ofl.txt' },
+  { file: 'ibm-plex-sans-arabic-400-v1.woff2', family: 'IBM Plex Sans Arabic', licence: 'ofl.txt' },
+  { file: 'ibm-plex-sans-arabic-600-v1.woff2', family: 'IBM Plex Sans Arabic', licence: 'ofl.txt' },
+  { file: 'dancing-script-var-v1.ttf', family: 'Dancing Script', licence: 'dancing-script-ofl.txt' },
+  { file: 'aref-ruqaa-400-v1.ttf', family: 'Aref Ruqaa', licence: 'aref-ruqaa-ofl.txt' },
+];
+const FONT_MAGIC = { '.woff2': ['774f4632', 'a WOFF2 font'], '.ttf': ['00010000', 'a TrueType font'] };
+// (A tree without public/fonts at all, like the small test trees, has no font list to keep; a font the CSS names is still checked as a reference above.)
+if (fs.existsSync(path.join(PUB, 'fonts'))) {
+  const fontDir = path.join(PUB, 'fonts');
+  const present = fs.readdirSync(fontDir);
+  const listed = new Set(FONTS.flatMap((f) => [f.file, f.licence]));
+  for (const name of present) if (!listed.has(name)) problem(`public/fonts/${name}`, 'is not on the font list (FONTS in server-setup/check-assets.js)');
+  for (const f of FONTS) {
+    const abs = path.join(fontDir, f.file);
+    if (!present.includes(f.file)) { problem(`public/fonts/${f.file}`, `is missing (${f.family})`); continue; }
+    const [hex, what] = FONT_MAGIC[path.extname(f.file)];
+    if (fs.readFileSync(abs).subarray(0, 4).toString('hex') !== hex) problem(`public/fonts/${f.file}`, `is not ${what} (its first bytes are wrong)`);
+  }
+  for (const licence of new Set(FONTS.map((f) => f.licence))) {
+    const of = FONTS.filter((f) => f.licence === licence).map((f) => f.family).filter((v, i, a) => a.indexOf(v) === i).join(', ');
+    if (!present.includes(licence)) problem(`public/fonts/${licence}`, `is missing (the licence of ${of})`);
+  }
 }
 
 // Icons: every icon('name') and #i-name in public/js and public/css is a <symbol id="i-name"> in public/icons.svg.
