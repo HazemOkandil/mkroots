@@ -296,14 +296,17 @@ function notify(userIds, type, title, body, link, exceptUserId, opts = {}) {
     seen.add(id); if (isMajor(id)) major.push(id);
     stmt.run(id, type, title, body || '', link || '', now(), isMajor(id) ? 1 : null, etype, eid ?? null);
   }
-  queueEmail([...seen], type, title, body, link, major);
+  const mail = () => queueEmail([...seen], type, title, body, link, major);
+  if (opts.deferEmail) return mail; // C4 (A3 fix M6): inside a transaction, the caller sends the email only after COMMIT
+  mail();
 }
 // Who gets a new item as major: the people who must act on it, or (nobody there, e.g. a department without a lead) the coordinator and CEO.
 const actors = (ids, exceptUserId) => { const l = ids.filter((id) => id != null && id !== exceptUserId); return l.length ? l : oversightIds(); };
-// C4/C7: the people who must answer a request: the receiving department's lead(s) and the tagged person (if still active), through actors().
+// C4/C7: the people who must answer a request: the receiving department's lead(s) and the tagged person, through actors(). The tagged person
+// counts only while they can still open the request: active, and in the receiving department or the coordinator/CEO (C11; A3 fix M2).
 // The one place that decides it for a new request, a reopened one and the 12 h reminder (Task A4 changes the "no lead" rule here).
 const requestActors = (r, exceptUserId) => actors([...leadIds(r.to_department_id),
-  r.tagged_user_id && q.get(`SELECT id FROM users WHERE id=? AND active=1`, r.tagged_user_id) ? r.tagged_user_id : null], exceptUserId);
+  r.tagged_user_id && q.get(`SELECT id FROM users WHERE id=? AND active=1 AND (department_id=? OR role IN ('admin','ceo'))`, r.tagged_user_id, r.to_department_id) ? r.tagged_user_id : null], exceptUserId);
 // Controller ruling R1: once an item is dealt with (a request accepted, declined or done, a problem resolved, a submission verified,
 // returned or removed), its urgent alerts are read for everyone. A route that also sends a new urgent alert for the same item (a return)
 // calls this first. Only the unread major rows of that one item change; nothing is deleted. Task A3's reminder uses it too.
@@ -423,7 +426,12 @@ if (!getSet('depts_v2')) {
   putSet('depts_v2', '1');
 }
 
+// C4 (A3 fix I2): the hourly sweep deletes notifications only on a database that has nothing from before 1.2 left to protect: either the
+// backup-gated one-time clean-up has run (its flag, below), or the database was created by 1.2 (this marker, written with the first account
+// and by the demo seed). A database upgraded from 1.1 has neither until the owner's verified backup lets the one-time clean-up run.
+const FRESH_DB_FLAG = 'created_by_1_2';
 if (!q.get(`SELECT id FROM users LIMIT 1`)) {
+  if (!getSet(FRESH_DB_FLAG)) putSet(FRESH_DB_FLAG, `${now()} · a new database, nothing from before 1.2`);
   q.run(`INSERT INTO users (name,email,password,role,department_id,must_change_password,created_at) VALUES (?,?,?,?,?,?,?)`,
     'Coordinator', 'admin@dentflow.local', hashPassword('admin1234'), 'admin', null, 1, now());
   console.log('\n  First run: an admin account was created.');
@@ -442,6 +450,7 @@ if (!fs.existsSync(DATA_NOTE) && q.get(`SELECT id FROM users LIMIT 1`)) {
 // ---------------------------------------------------------------- demo data (optional: node server.js --demo)
 if (DEMO && !getSet('email_domains')) putSet('email_domains', `${DEFAULT_EMAIL_DOMAIN},dentflow.local`); // the sample accounts are @dentflow.local (C5); runs on every demo start, a saved list is never replaced
 if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
+  if (!getSet(FRESH_DB_FLAG)) putSet(FRESH_DB_FLAG, `${now()} · demo data`); // C4: demo data is made here, so the sweep may tidy it from the start
   const d = Object.fromEntries(q.all(`SELECT key,id FROM departments`).map(r => [r.key, r.id]));
   const mk = (name, email, role, dep) => q.run(`INSERT INTO users (name,email,password,role,department_id,created_at) VALUES (?,?,?,?,?,?)`,
     name, email, hashPassword('demo1234'), role, dep, now()).lastInsertRowid;
@@ -1698,38 +1707,50 @@ const READ_KEEP_MS = 24 * 3600e3, NOTIF_CAP = 300, LOGIN_KEEP_MS = 180 * 864e5;
 const ISO_TIME = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*'; // only a real timestamp can be "older than": a blank or odd value is never deleted
 // The ONLY rows this deletes: notifications read more than 24 h ago; notifications over 300 for one person (their oldest read ones first,
 // then their oldest unread); sessions past expiry; sign-in records (logins) older than 180 days. Nothing else, ever: activity, requests,
-// problems, submissions, files, media and accounting are records and stay. All of it lands together or not at all.
+// problems, submissions, files, media and accounting are records and stay.
+// Notifications are deleted only once nothing from before 1.2 is left to protect (fix I2): the backup-gated one-time clean-up has run
+// (CLEANUP_FLAG) or 1.2 created this database (FRESH_DB_FLAG). Until then only sessions and sign-in records are tidied.
+// Each kind is its own transaction with its own error report, so one failing kind never holds back the others (fix M4).
+const notificationSweepAllowed = () => !!(getSet(CLEANUP_FLAG) || getSet(FRESH_DB_FLAG));
 function sweepOld(t = Date.now()) {
   const stamp = new Date(t).toISOString(), before = (ms) => new Date(t - ms).toISOString();
-  return tx(() => {
-    q.run(`UPDATE notifications SET read_at=? WHERE read_at IS NULL AND read=1`, stamp); // a read row without read_at (1.1) ages from now
-    const read = Number(q.run(`DELETE FROM notifications WHERE read=1 AND read_at < ? AND read_at GLOB ?`, before(READ_KEEP_MS), ISO_TIME).changes);
-    let capped = 0;
-    for (const { user_id, n } of q.all(`SELECT user_id, COUNT(*) n FROM notifications GROUP BY user_id HAVING COUNT(*) > ?`, NOTIF_CAP)) {
-      capped += Number(q.run(`DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE user_id=?
-        ORDER BY CASE WHEN read=0 THEN 1 ELSE 0 END, created_at, id LIMIT ?)`, user_id, n - NOTIF_CAP).changes);
-    }
-    const sessions = Number(q.run(`DELETE FROM sessions WHERE expires_at < ?`, stamp).changes);
-    const logins = Number(q.run(`DELETE FROM logins WHERE created_at < ? AND created_at GLOB ?`, before(LOGIN_KEEP_MS), ISO_TIME).changes);
-    return { read, capped, sessions, logins };
-  });
+  const out = {}, step = (name, fn) => { try { out[name] = tx(fn); } catch (e) { out[name] = null; console.error(`  Clean-up (${name}) failed:`, e.message); } };
+  // a read row without read_at (read before 1.2, or by 1.1) ages from now; this only fills empty values, it deletes nothing
+  step('read_at', () => Number(q.run(`UPDATE notifications SET read_at=? WHERE read_at IS NULL AND read=1`, stamp).changes));
+  if (notificationSweepAllowed()) {
+    step('read', () => Number(q.run(`DELETE FROM notifications WHERE read=1 AND read_at < ? AND read_at GLOB ?`, before(READ_KEEP_MS), ISO_TIME).changes));
+    step('capped', () => {
+      let n = 0;
+      for (const r of q.all(`SELECT user_id, COUNT(*) n FROM notifications GROUP BY user_id HAVING COUNT(*) > ?`, NOTIF_CAP)) {
+        n += Number(q.run(`DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE user_id=?
+          ORDER BY CASE WHEN read=0 THEN 1 ELSE 0 END, created_at, id LIMIT ?)`, r.user_id, r.n - NOTIF_CAP).changes);
+      }
+      return n;
+    });
+  }
+  step('sessions', () => Number(q.run(`DELETE FROM sessions WHERE expires_at < ? AND expires_at GLOB ?`, stamp, ISO_TIME).changes));
+  step('logins', () => Number(q.run(`DELETE FROM logins WHERE created_at < ? AND created_at GLOB ?`, before(LOGIN_KEEP_MS), ISO_TIME).changes));
+  return out;
 }
 // Who is reminded: the people who must answer it (requestActors, as for a new request) and always the coordinator.
 const coordinatorIds = () => q.all(`SELECT id FROM users WHERE active=1 AND role='admin'`).map((r) => r.id);
 // One urgent reminder per open period. reminded_at is written in the same transaction as the notifications, guarded by the value just
 // read, so a reminder can never go out twice. Its earlier urgent alerts are read first (R1), so the banner shows the reminder once.
+// The email goes out only after COMMIT (fix M6), and each request has its own try/catch, so one bad request never stops the rest (fix M3).
 function remindUnanswered(t = Date.now()) {
   let sent = 0;
   for (const r of q.all(`SELECT * FROM requests WHERE status='open'`)) {
-    if (!reminderDue(r, t)) continue;
-    sent += tx(() => {
-      if (!q.run(`UPDATE requests SET reminded_at=? WHERE id=? AND status='open' AND reminded_at IS ?`, new Date(t).toISOString(), r.id, r.reminded_at).changes) return 0;
-      clearMajor('request', r.id);
-      notify([...requestActors(r), ...coordinatorIds()], 'request', `No answer for 12 hours: ${r.title}`,
-        `Request from ${deptName(r.from_department_id)} to ${deptName(r.to_department_id)} · urgency ${r.urgency}/5`, `#/dept/${r.to_department_id}/requests`,
-        { major: true, entity: ['request', r.id] });
-      return 1;
-    });
+    try {
+      if (!reminderDue(r, t)) continue;
+      const mail = tx(() => {
+        if (!q.run(`UPDATE requests SET reminded_at=? WHERE id=? AND status='open' AND reminded_at IS ?`, new Date(t).toISOString(), r.id, r.reminded_at).changes) return null;
+        clearMajor('request', r.id);
+        return notify([...requestActors(r), ...coordinatorIds()], 'request', `No answer for 12 hours: ${r.title}`,
+          `Request from ${deptName(r.from_department_id)} to ${deptName(r.to_department_id)} · urgency ${r.urgency}/5`, `#/dept/${r.to_department_id}/requests`,
+          { major: true, entity: ['request', r.id], deferEmail: true });
+      });
+      if (mail) { sent++; mail(); }
+    } catch (e) { console.error(`  Request reminder failed (request ${r.id}):`, e.message); }
   }
   return sent;
 }
