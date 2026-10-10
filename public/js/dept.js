@@ -1,5 +1,5 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Documents, Team, and Calls & visits. */
-import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, TAB_ORDER, MODULE_INFO } from './core.js';
+import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
 import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink } from './format.js';
 import { reqRow, escRow, projectOptions, seenOf } from './requests.js';
 import { accountingView } from './accounting.js';
@@ -90,13 +90,19 @@ async function viewDept(id, tab) {
   const incoming = d.requests.filter((r) => r.to_department_id === dep.id), sent = d.requests.filter((r) => r.from_department_id === dep.id);
   const openIn = incoming.filter((r) => r.status === 'open' || r.status === 'accepted').length;
   const openProb = d.escalations.filter((e) => e.status === 'open').length;
-  const mods = dep.modules || [];
+  const mods = toolsOf(dep); // C3: the tools shown. Team only with two or more active people (dep.team_count), for everyone including the coordinator and CEO
   // M6: without the Problems tool, the open problems shown on the Requests tab count there
   const counts = { projects: d.projects.length, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: d.papers.length, log: d.logs.length, documents: d.documents.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
   const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
-  if (!tabs.some((t) => t[0] === tab)) tab = tabs.some((t) => t[0] === firstTool(dep.id)) ? firstTool(dep.id) : (tabs.length ? tabs[0][0] : 'team');
+  if (!tabs.some((t) => t[0] === tab)) { // a tab this department does not show (an old #/dept/<id>/team address, or a tool since switched off): its main tool, and the address says so
+    const wanted = tab; tab = firstToolOf(dep);
+    if (tab && location.hash.split('?')[0] === `#/dept/${dep.id}/${wanted}`) { history.replaceState(null, '', `#/dept/${dep.id}/${tab}`); S.baseParts = ['dept', String(dep.id), tab]; S.baseQ = ''; }
+  }
   let body = '';
-  if (tab === 'projects') body = (d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`) + archivedSection(dep.id, d.archived_projects);
+  if (!tab) body = `<div class="panel">${(dep.modules || []).includes('team')
+    ? empty('Nothing to show in ' + esc(dep.name) + ' yet', 'The Team list appears when a second person joins. ' + (isOversight() ? 'Add people in Setup, under People.' : 'The coordinator adds people.'))
+    : empty('No tools are switched on for ' + esc(dep.name) + ' yet', isOversight() ? 'Switch tools on in Setup, under Departments & tools.' : 'The coordinator switches tools on.')}</div>`;
+  else if (tab === 'projects') body = (d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`) + archivedSection(dep.id, d.archived_projects);
   else if (tab === 'requests') body = `<div class="cols half">
       <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list" data-opens>${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>
       <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>${problemsHere(dep, mods, d.escalations)}`;

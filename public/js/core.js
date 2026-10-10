@@ -30,7 +30,7 @@ export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
 export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team signs on to each one'], tasks: ['Submissions', 'The verified checklist inside each project'], levels: ['Levels & timelines', 'Progress % per stage, with dates you set'],
   papers: ['Papers', 'Upload PDFs, photos and site papers'], requests: ['Requests', 'Ask other departments for things, with urgency'], problems: ['Problems', 'Report and escalate blockers'],
-  log: ['Calls & visits', 'Log phone calls, visits and papers received'], documents: ['Documents', 'Vendor lists and files you share'], team: ['Team', 'Who is in the department'],
+  log: ['Calls & visits', 'Log phone calls, visits and papers received'], documents: ['Documents', 'Vendor lists and files you share'], team: ['Team', 'Who is in the department; shown once two people work there'],
   accounting: ['Accounting', 'Chart of accounts, journal entries with verification, trial balance and P&L per project'],
   marketing: ['Content', 'Project pipeline, capture plans with review, photo and video library, trading devices and podcast'],
   shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'] };
@@ -42,13 +42,19 @@ export const canMktUI = () => !!S.me && (isOversight() || modsOf(S.me.department
 // Where each person lands (spec 7.2): the coordinator on the Overview, everyone else on their department's main tool. Accounting and Marketing
 // come first (their department's main tool is its own page), then the standard tab order; a department added later follows the same rule.
 export const LANDING_ORDER = ['accounting', 'marketing', ...TAB_ORDER.filter((m) => m !== 'accounting' && m !== 'marketing')];
-export const firstTool = (deptId) => LANDING_ORDER.find((m) => modsOf(deptId).includes(m)) || 'team';
+// C3 (Task A7): the Team tool shows only in a department with two or more active people. The server counts them (team_count, leads plus
+// members) and sends the number with the department; the coordinator and CEO see the same rule and manage people in Setup → People.
+// `modules` itself stays as saved in Setup. toolsOf() is the list of tools a department actually shows, and landing never picks a hidden one.
+export const teamShown = (dep) => !!dep && (dep.modules || []).includes('team') && Number(dep.team_count) > 1;
+export const toolsOf = (dep) => ((dep && dep.modules) || []).filter((m) => m !== 'team' || teamShown(dep));
+export const firstToolOf = (dep) => LANDING_ORDER.find((m) => toolsOf(dep).includes(m)) || ''; // '' = nothing to show yet
+export const firstTool = (deptId) => firstToolOf(S.allDepts.find((d) => d.id === Number(deptId)));
 // a department with the Levels tool opens its projects on Levels (site and installation work is tracked there), the others on Overview
 export const projectDefaultTab = (deptId) => (modsOf(deptId).includes('levels') ? 'levels' : 'overview');
 export const homeParts = () => {
   if (seesOv()) return ['overview'];
   const id = isOversight() ? (S.depts[0] || {}).id : S.me.department_id;
-  return id == null ? ['documents'] : ['dept', String(id), firstTool(id)];
+  return id == null ? ['documents'] : ['dept', String(id), firstTool(id)].filter(Boolean);
 };
 export const parseHash = () => (location.hash || '').split('?')[0].replace(/^#\/?/, '').split('/').filter(Boolean);
 export const hashQuery = () => (location.hash || '').split('?')[1] || '';

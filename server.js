@@ -263,6 +263,10 @@ const requireAdmin = (u) => { if (u.role !== 'admin') forbid('Only the coordinat
 const seesOverview = (u) => u.role === 'admin' || (u.role === 'ceo' && getSet('ceo_overview', '0') === '1');
 const overviewIds = () => q.all(`SELECT id, role FROM users WHERE active=1 AND role IN ('admin','ceo')`).filter(seesOverview).map((r) => r.id);
 const deptMods = (id) => { const d = q.get(`SELECT modules FROM departments WHERE id=?`, id); return d ? (d.modules || DEFAULT_MODULES).split(',').filter(Boolean) : []; };
+// C3 (Task A7): the Team section shows only when a department has two or more active people (leads plus members). The server counts them
+// once and sends the number with the department, so every screen agrees; the coordinator manages people in Setup → People.
+const TEAM_COUNT_SQL = `(SELECT COUNT(*) FROM users tu WHERE tu.department_id=d.id AND tu.active=1 AND tu.role IN ('lead','member'))`;
+const teamCount = (id) => q.get(`SELECT ${TEAM_COUNT_SQL} AS n FROM departments d WHERE d.id=?`, id).n;
 const requireModule = (u, deptId, m) => { if (!isOversight(u) && !deptMods(deptId).includes(m)) forbid('This tool is not switched on for your department.'); };
 // TRUST_PROXY (spec 17.19): '' (the laptop) = the socket address only; '1' = behind one proxy that appends to X-Forwarded-For, so the
 // LAST entry is the one it saw; 'cloudflare' = CF-Connecting-IP only (X-Forwarded-For can be forged through Cloudflare). A header that
@@ -786,13 +790,14 @@ route('GET', '/api/me', (ctx) => {
   const depts = q.all(`SELECT d.*, (SELECT COUNT(*) FROM projects p WHERE p.department_id=d.id AND p.archived=0) AS projects,
       (SELECT COUNT(*) FROM escalations e WHERE (e.department_id=d.id OR e.escalated_to_department_id=d.id) AND e.status='open') AS open_issues,
       (SELECT COUNT(*) FROM submissions s JOIN projects p ON p.id=s.project_id WHERE p.department_id=d.id AND p.archived=0 AND s.status='verified') AS done,
-      (SELECT COUNT(*) FROM submissions s JOIN projects p ON p.id=s.project_id WHERE p.department_id=d.id AND p.archived=0 AND s.status='submitted') AS added
+      (SELECT COUNT(*) FROM submissions s JOIN projects p ON p.id=s.project_id WHERE p.department_id=d.id AND p.archived=0 AND s.status='submitted') AS added,
+      ${TEAM_COUNT_SQL} AS team_count
     FROM departments d WHERE d.active=1 ORDER BY sort`);
   for (const d of depts) d.modules = (d.modules || DEFAULT_MODULES).split(',').filter(Boolean);
   return {
     user: { ...publicUser(u), sees_overview: seesOverview(u) },
     departments: isOversight(u) ? depts : depts.filter(d => d.id === u.department_id),
-    all_departments: depts.map(d => ({ id: d.id, key: d.key, name: d.name, color: d.color, modules: d.modules })),
+    all_departments: depts.map(d => ({ id: d.id, key: d.key, name: d.name, color: d.color, modules: d.modules, team_count: d.team_count })),
     templates: q.all(`SELECT * FROM task_templates ORDER BY department_id, sort, id`),
     unread: q.get(`SELECT COUNT(*) AS n FROM notifications WHERE user_id=? AND read=0`, u.id).n,
     upload_limit_mb: MAX_UPLOAD_MB, // papers, documents and submissions (the app checks a file's size before sending it)
@@ -903,7 +908,7 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
   const id = int(ctx.params.id); const d = dept(id) || notFound('Department not found.');
   assertDept(ctx.user, id);
   return {
-    department: { ...d, modules: deptMods(id) },
+    department: { ...d, modules: deptMods(id), team_count: teamCount(id) },
     shots_open: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE assigned_department_id=? AND status IN ('open','reshoot')`, id).n,
     mkt_to_review: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE status='submitted'`).n,
     logs: q.all(`SELECT l.*, u.name AS created_by_name, e.name AS edited_by_name FROM logs l JOIN users u ON u.id=l.created_by LEFT JOIN users e ON e.id=l.edited_by WHERE l.department_id=? ORDER BY l.created_at DESC, l.id DESC LIMIT 300`, id),

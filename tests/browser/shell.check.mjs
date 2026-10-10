@@ -491,3 +491,105 @@ test('a file over the upload limit is refused before sending, with a toast (Task
     assert.deepEqual(r.toasts, ['This file is larger than 1 MB.']);
   } finally { await page.close(); }
 });
+// ------------------------------------------------------------------------------------------------ C3 (Task A7): the Team section
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const tabHrefs = (page) => page.eval(`[...document.querySelectorAll('#app .tabs .tab')].map((a) => a.getAttribute('href'))`);
+const activeTab = (page) => page.eval(`document.querySelector('#app .tabs .tab.active')?.getAttribute('href') || ''`);
+async function openHash(page, hash, ready) { await page.eval(`location.hash = ${JSON.stringify(hash)}`); await page.waitFor(ready, 10000); await page.settle(); }
+
+test('Team section: hidden for everyone in a one-person department, an old team address goes to the default tab, back when a second person joins', { timeout: 240000 }, async () => {
+  const REC = 7, INST = 3, DESIGN = 1;
+  // Reception (one person): the member, the coordinator and the CEO see no Team tab, and the old address lands on Calls & visits
+  for (const who of ['rec', 'admin', 'ceo']) {
+    const page = await open(who);
+    try {
+      await openHash(page, `#/dept/${REC}/team`, `!!document.querySelector('#app .tabs .tab.active')`);
+      assert.equal(await page.eval('location.hash'), `#/dept/${REC}/log`, `${who}: the old Team address is replaced by the default tab`);
+      assert.equal(await activeTab(page), `#/dept/${REC}/log`, `${who}: Calls & visits is the active tab`);
+      assert.ok(!(await tabHrefs(page)).some((h) => /\/team$/.test(h)), `${who}: no Team tab`);
+      assert.equal(await page.eval(`document.querySelectorAll('#app .team-row').length`), 0, `${who}: no team list`);
+      assert.equal(await page.eval(`!!document.querySelector('#app [data-log-list], #app [data-act=new-log]')`), true, `${who}: the default tab is drawn, not a dead page`);
+      await page.eval('history.back()'); await sleep(200);
+      assert.notEqual(await page.eval('location.hash'), `#/dept/${REC}/team`, `${who}: Back does not return to the Team address`);
+      assert.deepEqual(clean(page), [], `${who}: no console errors`);
+    } finally { await page.close(); }
+  }
+  // Installation (one lead): the coordinator is sent to Projects, not to a dead page
+  let page = await open('admin');
+  try {
+    await openHash(page, `#/dept/${INST}/team`, `!!document.querySelector('#app .tabs .tab.active')`);
+    assert.equal(await page.eval('location.hash'), `#/dept/${INST}/projects`);
+    assert.ok(!(await tabHrefs(page)).some((h) => /\/team$/.test(h)));
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+  // Design (two or more people): the tab stays, with its count
+  const designCount = String((await admin.req('GET', '/api/me')).json.all_departments.find((x) => x.id === DESIGN).team_count);
+  assert.ok(Number(designCount) >= 2);
+  page = await open('dlead');
+  try {
+    await openHash(page, `#/dept/${DESIGN}/team`, `!!document.querySelector('#app .team-row')`);
+    assert.equal(await page.eval('location.hash'), `#/dept/${DESIGN}/team`);
+    assert.equal(String(await page.eval(`document.querySelectorAll('#app .team-row').length`)), designCount);
+    assert.equal(await page.eval(`document.querySelector('#app .tabs .tab[href$="/team"] .count')?.textContent`), designCount);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+  // a second person joins Reception: the tab is there for the member and the coordinator, with no setting changed
+  const second = await newUser(demo, admin, { role: 'member', department_id: REC, name: 'Second Reception' });
+  for (const who of ['rec', 'admin']) {
+    page = await open(who);
+    try {
+      await openHash(page, `#/dept/${REC}/team`, `!!document.querySelector('#app .team-row')`);
+      assert.equal(await page.eval('location.hash'), `#/dept/${REC}/team`, `${who}: the Team address now stays`);
+      assert.equal(await page.eval(`document.querySelectorAll('#app .team-row').length`), 2, `${who}: both people`);
+      assert.ok((await tabHrefs(page)).some((h) => h === `#/dept/${REC}/team`), `${who}: the Team tab is back`);
+      assert.deepEqual(clean(page), [], `${who}: no console errors`);
+    } finally { await page.close(); }
+  }
+  // and when that person leaves, an open Team page is replaced at the next load
+  page = await open('rec');
+  try {
+    await openHash(page, `#/dept/${REC}/team`, `!!document.querySelector('#app .team-row')`);
+    assert.equal((await admin.req('PATCH', `/api/users/${second.id}`, { active: 0 })).status, 200);
+    await page.eval('location.reload()'); await page.waitFor(`!!document.querySelector('#app .tabs .tab.active')`, 10000); await page.settle();
+    assert.equal(await page.eval('location.hash'), `#/dept/${REC}/log`, 'a reload on the Team address lands on the default tab');
+    assert.ok(!(await tabHrefs(page)).some((h) => /\/team$/.test(h)));
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+
+test('Team section: landing never puts anyone on a hidden Team tab', { timeout: 240000 }, async () => {
+  // a department whose only tool is Team: with one person there is nothing to show, so nobody is sent to a Team page that is not there
+  const dep = (await admin.req('POST', '/api/departments', { name: 'Team Only Lab' })).json.id; assert.ok(dep);
+  assert.equal((await admin.req('PATCH', `/api/departments/${dep}`, { modules: ['team'] })).status, 200);
+  const lead = await newUser(demo, admin, { role: 'lead', department_id: dep, email: 'team.only@dentflow.local' });
+  const signInAs = async (email) => {
+    const page = await edge.newPage({ width: 1440, height: 900 }); await page.block(FONTS); await page.goto(demo.base + '/');
+    await page.waitFor(`!!document.querySelector('form[data-form=login]')`);
+    await page.type('form[data-form=login] [name=email]', email); await page.type('form[data-form=login] [name=password]', USER_PW);
+    await page.click('form[data-form=login] [type=submit]'); await page.waitFor(`!!document.querySelector('#app .shell')`); await page.settle(); return page;
+  };
+  let page = await signInAs(lead.email);
+  try {
+    assert.ok(!/\/team$/.test(await page.eval('location.hash')), 'the lead does not land on the Team address: ' + await page.eval('location.hash'));
+    assert.equal((await tabHrefs(page)).length, 0, 'no tabs at all');
+    assert.match(await page.eval(`document.querySelector('#app').innerText`), /Nothing to show in Team Only Lab/, 'a plain sentence instead of a dead page');
+    const mod = await page.eval(`import('/js/core.js').then((m) => [m.firstTool(${dep}), m.firstTool(1), m.firstTool(7), m.firstTool(3)])`);
+    assert.deepEqual(mod, ['', 'projects', 'log', 'projects'], 'firstTool skips a hidden Team tab');
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+  // the coordinator opening that department by its plain address, and by the old Team address, sees the same sentence (no redirect loop)
+  page = await open('admin');
+  try {
+    await openHash(page, `#/dept/${dep}/team`, `!!document.querySelector('#app .topbar')`);
+    assert.match(await page.eval(`document.querySelector('#app').innerText`), /Nothing to show in Team Only Lab/);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+  // a second person joins: Team is the department's first tool, and the lead lands on it
+  await newUser(demo, admin, { role: 'member', department_id: dep });
+  page = await signInAs(lead.email);
+  try {
+    assert.equal(await page.eval('location.hash'), `#/dept/${dep}/team`);
+    assert.equal(await page.eval(`document.querySelectorAll('#app .team-row').length`), 2);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
