@@ -2340,6 +2340,7 @@ CREATE TABLE IF NOT EXISTS mkt_media (id INTEGER PRIMARY KEY, kind TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS idx_mkt_shots_project ON mkt_shots(project_id);
 CREATE INDEX IF NOT EXISTS idx_mkt_media_project ON mkt_media(project_id);
 `);
+addCol('mkt_episodes', 'link', 'TEXT'); // 1.2 C9: where the episode can be heard (http/https, at most 500 characters); NULL = none. 1.1 ignores the column
 
 const mktDeptIds = () => q.all(`SELECT id FROM departments WHERE active=1 AND (','||modules||',') LIKE '%,marketing,%'`).map((r) => r.id);
 const canMkt = (u) => isOversight(u) || mktDeptIds().includes(u.department_id);
@@ -2839,13 +2840,31 @@ route('DELETE', '/api/mkt/devices/:id', (ctx) => { requireMkt(ctx.user); const d
 route('GET', '/api/mkt/episodes', (ctx) => { requireMkt(ctx.user);
   const eps = q.all(`SELECT * FROM mkt_episodes ORDER BY CASE status WHEN 'published' THEN 1 ELSE 0 END, COALESCE(record_date,'9999') , id DESC`); const media = q.all(`SELECT m.*, u.name AS uploaded_by_name FROM mkt_media m JOIN users u ON u.id=m.uploaded_by WHERE m.episode_id IS NOT NULL ORDER BY m.created_at`);
   for (const e of eps) e.media = mediaOut(media.filter((m) => m.episode_id === e.id)); return { episodes: eps }; });
+// C9 (Task A7): the link of an episode. Empty (or null) clears it. Anything else must be a web address that new URL() accepts and whose scheme is
+// http or https, at most 500 characters (what was typed, and what is stored). It is stored as the parsed address, so it carries no spaces or control
+// characters. javascript:, data:, file: and the like never get in, so no page ever has to trust a stored link.
+const EP_LINK_MAX = 500;
+function epLink(v) {
+  if (v == null) return null;
+  if (typeof v !== 'string') bad('Enter the link as a web address that starts with http:// or https://.');
+  const s = v.trim(); if (!s) return null;
+  const tooLong = () => bad(`The link is too long (${EP_LINK_MAX} characters at most).`);
+  if (s.length > EP_LINK_MAX) tooLong();
+  let u = null; try { u = new URL(s); } catch { /* reported below */ }
+  if (!u) bad('Enter a full web address that starts with http:// or https://.');
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') bad('The link must start with http:// or https://.');
+  if (u.href.length > EP_LINK_MAX) tooLong();
+  return u.href;
+}
 route('POST', '/api/mkt/episodes', (ctx) => { requireMkt(ctx.user); const b = ctx.body; const title = str(b.title, 200); if (!title) bad('Episode title is required.');
-  const r = q.run(`INSERT INTO mkt_episodes (title,guest,status,record_date,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?)`, title, str(b.guest, 120), EP_STATUS.includes(b.status) ? b.status : 'idea', optDate(b.record_date, 'Recording date'), str(b.notes, 600), ctx.user.id, now());
+  const link = epLink(b.link);
+  const r = q.run(`INSERT INTO mkt_episodes (title,guest,status,record_date,notes,link,created_by,created_at) VALUES (?,?,?,?,?,?,?,?)`, title, str(b.guest, 120), EP_STATUS.includes(b.status) ? b.status : 'idea', optDate(b.record_date, 'Recording date'), str(b.notes, 600), link, ctx.user.id, now());
   log(ctx.user, 'episode_added', { entity_type: 'episode', entity_id: r.lastInsertRowid, detail: title });
   notifyMkt('episode', `New podcast episode: ${title}`, `by ${ctx.user.name}`, ctx.user.id); // C7 (Task A4): the rest of Marketing
   return { id: r.lastInsertRowid }; });
 route('PATCH', '/api/mkt/episodes/:id', (ctx) => { requireMkt(ctx.user); const e = q.get(`SELECT * FROM mkt_episodes WHERE id=?`, int(ctx.params.id)) || notFound(); const b = ctx.body;
-  q.run(`UPDATE mkt_episodes SET title=?,guest=?,status=?,record_date=?,notes=? WHERE id=?`, str(b.title ?? e.title, 200) || e.title, str(b.guest ?? e.guest, 120), EP_STATUS.includes(b.status) ? b.status : e.status, b.record_date === undefined ? e.record_date : optDate(b.record_date, 'Recording date'), str(b.notes ?? e.notes, 600), e.id);
+  const link = b.link === undefined ? e.link : epLink(b.link); // a save that does not mention the link (the status drop-down) leaves it alone
+  q.run(`UPDATE mkt_episodes SET title=?,guest=?,status=?,record_date=?,notes=?,link=? WHERE id=?`, str(b.title ?? e.title, 200) || e.title, str(b.guest ?? e.guest, 120), EP_STATUS.includes(b.status) ? b.status : e.status, b.record_date === undefined ? e.record_date : optDate(b.record_date, 'Recording date'), str(b.notes ?? e.notes, 600), link, e.id);
   if (EP_STATUS.includes(b.status) && b.status !== e.status) notifyMkt('episode', `Podcast episode ${str(b.title ?? e.title, 200) || e.title}: ${EP_LABEL[b.status]}`, `by ${ctx.user.name}`, ctx.user.id);
   return { ok: true }; });
 route('DELETE', '/api/mkt/episodes/:id', (ctx) => { requireMkt(ctx.user); const e = q.get(`SELECT * FROM mkt_episodes WHERE id=?`, int(ctx.params.id)) || notFound(); dropMediaFiles(q.all(`SELECT * FROM mkt_media WHERE episode_id=?`, e.id)); q.run(`DELETE FROM mkt_episodes WHERE id=?`, e.id);

@@ -67,12 +67,14 @@ async function tradingView() {
   return `<div class="row between wrap mb-16"><p class="muted small measure">The devices Marketing promotes. Stock is entered by hand for now; it will read from the real inventory once the ERP purchasing module is connected.</p><button class="btn primary" data-act="dev-add">Add device</button></div>
     ${devices.length ? `<div class="stack">${devices.map(panel).join('')}</div>` : `<div class="panel">${empty('No devices yet', 'Add the devices you market, then attach their photos and videos.')}</div>`}`;
 }
+// C9: the Listen link of an episode. Only an http or https address becomes a link (the server stores nothing else; a damaged value is still never trusted).
+const listenLink = (x) => (/^https?:\/\//i.test(x.link || '') ? `<a class="btn sm" href="${esc(x.link)}" target="_blank" rel="noopener noreferrer" aria-label="Listen to ${esc(x.title)} (opens in a new tab)">Listen</a>` : '');
 async function podcastView() {
   const { episodes } = await api.get('/api/mkt/episodes'); episodes.forEach((x) => regMedia(x.media));
   const ES = { idea: 'Idea', scheduled: 'Scheduled', recorded: 'Recorded', editing: 'Editing', published: 'Published' };
   const row = (x) => { const { media, ...rest } = x; return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="ttl" dir="auto">${esc(x.title)}</span></div><div class="muted small">${x.guest ? 'Guest: <bdi>' + esc(x.guest) + '</bdi>' : 'No guest yet'}${x.record_date ? ' · ' + fmtDate(x.record_date) : ''}</div>${x.notes ? `<div class="small text-main mt-4" dir="auto">${esc(x.notes)}</div>` : ''}${mediaGrid(media)}</div>
       <div class="row wrap"><select class="select w-auto" data-mkt-status="ep" data-id="${x.id}" aria-label="Episode status">${Object.entries(ES).map(([k, l]) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select>
-      <button class="btn sm" data-act="mkt-upload" data-line="podcast" data-episode="${x.id}" data-accept="audio/*,video/*,image/*" data-multi="1">Upload</button><button class="btn sm quiet" data-act="ep-edit" data-ep='${esc(JSON.stringify(rest))}'>Edit</button><button class="btn sm quiet danger" data-act="ep-del" data-id="${x.id}" data-name="${esc(x.title)}" aria-label="Delete">${icon('trash')}</button></div></div></div>`; };
+      ${listenLink(x)}<button class="btn sm" data-act="mkt-upload" data-line="podcast" data-episode="${x.id}" data-accept="audio/*,video/*,image/*" data-multi="1">Upload</button><button class="btn sm quiet" data-act="ep-edit" data-ep='${esc(JSON.stringify(rest))}'>Edit</button><button class="btn sm quiet danger" data-act="ep-del" data-id="${x.id}" data-name="${esc(x.title)}" aria-label="Delete">${icon('trash')}</button></div></div></div>`; };
   return `<div class="row between wrap mb-16"><p class="muted small measure">Podcast episodes live on their own, separate from projects and devices.</p><button class="btn primary" data-act="ep-add">New episode</button></div>
     <div class="panel list">${episodes.length ? episodes.map(row).join('') : empty('No episodes yet', 'Add an episode, then upload the recording, cover and clips.')}</div>`;
 }
@@ -135,6 +137,7 @@ function epForm(x) { x = x || {}; return `<h2>${x.id ? 'Edit episode' : 'New epi
   <label class="field"><span>Title</span><input class="input" name="title" value="${esc(x.title || '')}" required></label>
   <div class="two"><label class="field"><span>Guest</span><input class="input" name="guest" value="${esc(x.guest || '')}"></label><label class="field"><span>Recording date</span><input class="input" type="date" name="record_date" value="${x.record_date || ''}"></label></div>
   <label class="field"><span>Status</span><select class="select" name="status">${[['idea', 'Idea'], ['scheduled', 'Scheduled'], ['recorded', 'Recorded'], ['editing', 'Editing'], ['published', 'Published']].map(([k, l]) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+  <label class="field"><span>Link to listen (optional)</span><input class="input" name="link" value="${esc(x.link || '')}" maxlength="500" inputmode="url" autocomplete="off" spellcheck="false" dir="ltr" placeholder="https://…"></label>
   <label class="field"><span>Notes</span><textarea class="textarea" name="notes">${esc(x.notes || '')}</textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">${x.id ? 'Save' : 'Add episode'}</button></div></form>`; }
 
 VIEWS.mkt = (a) => viewMktProject(Number(a));

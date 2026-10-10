@@ -10,6 +10,7 @@ import { startDemo } from '../helpers/demo-server.mjs';
 import { as } from '../helpers/client.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn, noHorizontalScroll } from './ui.mjs';
+import { withDb } from '../helpers/db.mjs';
 
 let edge, d;
 before(async () => { edge = await launchEdge(); d = await startDemo(); });
@@ -160,5 +161,85 @@ test('marketing on a phone: a long project name wraps to two lines, stays in 120
     assert.equal(t.title, name); assert.equal(t.text, name);
     assert.ok(await noHorizontalScroll(page));
     assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+});
+// ------------------------------------------------------------------------------------------------ C9 (Task A7): the podcast episode link
+test('podcast: the Listen link opens in a new tab with rel noopener noreferrer, is set and cleared in the form, and never renders javascript: or data: addresses', { timeout: 240000 }, async () => {
+  const mkt = await as(d, 'mkt');
+  const mk = async (body) => { const r = await mkt.req('POST', '/api/mkt/episodes', body); assert.equal(r.status, 200, r.text); return r.json.id; };
+  const LISTEN = 'https://podcasts.example.com/mk-roots/ep-1?a=1&b=2';
+  await mk({ title: 'Linked episode', link: LISTEN }); await mk({ title: 'Plain episode' });
+  // addresses an older or damaged database could hold: the page must not turn them into links
+  const NASTY = ['javascript:alert(1)', 'data:text/html,<b>x</b>', 'JAVASCRIPT:alert(2)', ' javascript:alert(3)', 'https://example.com/a"onmouseover="alert(4)<b>&amp;'];
+  withDb(d.dataDir, (db) => { NASTY.forEach((l, i) => db.prepare(`INSERT INTO mkt_episodes (title,guest,status,notes,link,created_at) VALUES (?,'','idea','',?,?)`).run('Nasty ' + i, l, new Date().toISOString())); });
+  const page = await openApp('mkt');
+  const row = (title) => `[...document.querySelectorAll('#app .panel.list .item')].find((r) => r.querySelector('.ttl').textContent.trim() === ${J(title)})`;
+  const listen = (title) => page.eval(`(() => { const r = ${row(title)}; const a = r && r.querySelector('a[href]'); return a ? { text: a.textContent.trim(), href: a.getAttribute('href'), target: a.target, rel: a.rel, attrs: a.getAttributeNames().sort(), label: a.getAttribute('aria-label'), cls: a.className } : null; })()`);
+  const OK_400 = /^Failed to load resource: the server responded with a status of 400 \(Bad Request\) \(http:\/\/127\.0\.0\.1:\d+\/api\/mkt\/episodes\/\d+\)$/;
+  try {
+    await goHash(page, `#/dept/${MKT}/marketing`, `!!document.querySelector('[data-act=mkt-sub][data-sub=podcast]')`);
+    await page.click('[data-act=mkt-sub][data-sub=podcast]');
+    await page.waitFor(`!!document.querySelector('[data-act=ep-add]')`, 8000); await page.settle();
+    // the stored link shows as "Listen", in a new tab, with rel, and the address is exactly the stored one (the & survived the HTML)
+    const a = await listen('Linked episode');
+    assert.ok(a, 'the episode with a link has a Listen link');
+    assert.equal(a.text, 'Listen'); assert.equal(a.href, LISTEN); assert.equal(a.target, '_blank'); assert.equal(a.rel, 'noopener noreferrer');
+    assert.deepEqual(a.attrs, ['aria-label', 'class', 'href', 'rel', 'target'], 'no style, no event attributes');
+    assert.match(a.label, /^Listen to Linked episode/); assert.ok(!/\bprimary\b/.test(a.cls), 'not the gold button');
+    assert.equal(await listen('Plain episode'), null, 'no link, no Listen');
+    // nothing dangerous became a link: the four rows with javascript: or data: have no Listen link, and no anchor on the page points at javascript: or data:
+    for (let i = 0; i < 4; i++) assert.equal(await listen('Nasty ' + i), null, `Nasty ${i} has no link`);
+    const quoted = await listen('Nasty 4'); // a real https address with quote and angle characters: it is a link, escaped, and the quote does not open a new attribute
+    assert.ok(quoted && quoted.href === NASTY[4], 'the https address is a link with its exact text'); assert.deepEqual(quoted.attrs, ['aria-label', 'class', 'href', 'rel', 'target']);
+    assert.equal(await page.eval(`[...document.querySelectorAll('#app a[href]')].filter((x) => /^\\s*(javascript|data|vbscript):/i.test(x.getAttribute('href'))).length`), 0, 'no javascript: or data: anchor anywhere');
+    assert.equal(await page.eval(`document.querySelectorAll('#app [onmouseover], #app [onclick]').length`), 0, 'no event attributes were injected');
+    assert.equal(await page.eval(`document.querySelectorAll('#app .btn.primary').length`), 1, 'one gold button on the screen (New episode)');
+    assert.ok(await noHorizontalScroll(page));
+
+    // set it in the form: the field is there with the same look as the others, a bad address shows a plain message and saves nothing
+    await page.eval(`(() => { const r = ${row('Plain episode')}; r.querySelector('[data-act=ep-edit]').click(); })()`);
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=ep] [name=link]')`, 5000);
+    const f = await page.eval(`(() => { const i = document.querySelector('#modal-root [name=link]'); const t = document.querySelector('#modal-root [name=title]'); return { cls: i.className, titleCls: t.className, maxlength: i.maxLength, value: i.value, label: i.closest('label').querySelector('span').textContent.trim(), placeholder: i.placeholder }; })()`);
+    assert.equal(f.cls, f.titleCls, 'same input style as the other fields'); assert.equal(f.maxlength, 500); assert.equal(f.value, ''); assert.match(f.label, /^Link/); assert.match(f.placeholder, /^https:\/\//);
+    await page.type('#modal-root [name=link]', 'javascript:alert(1)');
+    await page.click('#modal-root form[data-form=ep] [type=submit]');
+    await page.waitFor(`(document.querySelector('#modal-root .form-error')?.textContent || '').trim() !== ''`, 5000);
+    assert.match(await page.eval(`document.querySelector('#modal-root .form-error').textContent`), /http:\/\/ or https:\/\//);
+    assert.equal(await page.eval(`!!document.querySelector('#modal-root form[data-form=ep]')`), true, 'the form stays open with what was typed');
+    assert.equal(await page.eval(`document.querySelector('#modal-root [name=link]').value`), 'javascript:alert(1)');
+    assert.equal((await mkt.req('GET', '/api/mkt/episodes')).json.episodes.find((e) => e.title === 'Plain episode').link, null);
+    await page.type('#modal-root [name=link]', '  https://open.example.org/shows/mk-roots/2  ');
+    const before = page.requests.filter((r) => r.method === 'PATCH' && /\/api\/mkt\/episodes\/\d+$/.test(r.url)).length;
+    await page.eval(`(() => { const b = document.querySelector('#modal-root form[data-form=ep] [type=submit]'); b.click(); b.click(); })()`);
+    await page.waitFor(`!document.querySelector('#modal-root form')`, 5000);
+    await page.waitFor(`!!(${row('Plain episode')}).querySelector('a[href]')`, 5000);
+    // one PATCH for the bad address (400) is already counted before; the double click on the good one sent exactly one more
+    assert.equal(page.requests.filter((r) => r.method === 'PATCH' && /\/api\/mkt\/episodes\/\d+$/.test(r.url)).length - before, 1, 'a double click sends one request');
+    const b = await listen('Plain episode');
+    assert.deepEqual([b.text, b.href, b.target, b.rel], ['Listen', 'https://open.example.org/shows/mk-roots/2', '_blank', 'noopener noreferrer']);
+
+    // the status drop-down saves only the status: the link stays
+    await page.eval(`(() => { const s = ${row('Plain episode')}.querySelector('select[data-mkt-status]'); s.value = 'published'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.includes('Status updated'))`, 5000);
+    assert.equal((await mkt.req('GET', '/api/mkt/episodes')).json.episodes.find((e) => e.title === 'Plain episode').link, 'https://open.example.org/shows/mk-roots/2');
+
+    // clear it: an empty box removes the link and the Listen link disappears
+    await page.eval(`${row('Plain episode')}.querySelector('[data-act=ep-edit]').click()`);
+    await page.waitFor(`!!document.querySelector('#modal-root [name=link]')`, 5000);
+    assert.equal(await page.eval(`document.querySelector('#modal-root [name=link]').value`), 'https://open.example.org/shows/mk-roots/2', 'the form shows the saved link');
+    await page.type('#modal-root [name=link]', '');
+    await page.click('#modal-root form[data-form=ep] [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root form')`, 5000);
+    await page.waitFor(`!(${row('Plain episode')}).querySelector('a[href]')`, 5000);
+    assert.equal((await mkt.req('GET', '/api/mkt/episodes')).json.episodes.find((e) => e.title === 'Plain episode').link, null);
+
+    // a new episode can be made with a link straight away
+    await page.click('[data-act=ep-add]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=ep] [name=link]')`, 5000);
+    await page.type('#modal-root [name=title]', 'Brand new episode'); await page.type('#modal-root [name=link]', 'http://example.net/new');
+    await page.click('#modal-root form[data-form=ep] [type=submit]');
+    await page.waitFor(`!!(${row('Brand new episode')})`, 5000);
+    assert.equal((await listen('Brand new episode')).href, 'http://example.net/new');
+    assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e) && !OK_400.test(e)), []);
   } finally { await page.close(); }
 });
