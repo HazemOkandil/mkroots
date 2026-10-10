@@ -273,11 +273,29 @@ test('I3: with more than 50 urgent alerts, opening one lets an older one into th
   } finally { await page.close(); }
 });
 
+test('N1: a "highest heard" mark above every id (a restored backup, reused ids) is lowered quietly, and the next alert sounds once', { timeout: 90000 }, async () => {
+  const inst = await deptId('installation');
+  const uid = (await (await as(demo, 'ilead')).req('GET', '/api/me')).json.user.id;
+  const page = await open('ilead');
+  try {
+    await sleep(2 * POLL_MS);
+    await page.eval(`localStorage.setItem('df-major-heard-${uid}', '999999999'); true`); // as if the ids had gone down under the stored mark
+    await sleep(3 * POLL_MS);
+    const maxId = withDb(demo.dataDir, (db) => db.prepare('SELECT MAX(id) m FROM notifications WHERE user_id=?').get(uid).m);
+    assert.equal(Number(await page.eval(`localStorage.getItem('df-major-heard-${uid}')`)), maxId, 'lowered to this person\'s newest id');
+    assert.equal(await tones(page), 0, 'quietly');
+    await askTo(inst, 'Urgent after a restore');
+    await page.waitFor('window.__tones.length > 0', 8000);
+    await sleep(3 * POLL_MS);
+    assert.equal(await tones(page), 2, 'one two-tone sound, once');
+  } finally { await page.close(); }
+});
+
 test('M7: Setup → Email says that urgent alerts are always emailed', { timeout: 60000 }, async () => {
   const page = await open('admin');
   try {
     await page.eval(`location.hash = '#/setup/email'`);
     await page.waitFor(`!!document.querySelector('[data-urgent-hint]')`, 8000);
-    assert.equal(await page.eval(`document.querySelector('[data-urgent-hint]').textContent`), 'Urgent alerts (requests, problems and submissions sent to you) are always emailed.');
+    assert.equal(await page.eval(`document.querySelector('[data-urgent-hint]').textContent`), 'Urgent alerts are always emailed to people who have email on, whatever is ticked here.');
   } finally { await page.close(); }
 });

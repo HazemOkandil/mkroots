@@ -101,6 +101,9 @@ function resetMajors(uid) { majors = []; majorTotal = 0; majorUser = uid; primed
 const MARK_KEY = (uid) => 'df-major-heard-' + uid;
 function heardMark(uid) { let v = 0; try { v = Number(localStorage.getItem(MARK_KEY(uid))) || 0; } catch { /* storage off */ } return Math.max(v, markMem); }
 function raiseMark(uid, v) { markMem = Math.max(markMem, v); try { if ((Number(localStorage.getItem(MARK_KEY(uid))) || 0) < v) localStorage.setItem(MARK_KEY(uid), String(v)); } catch { /* storage off */ } }
+// Ids can go down (fix round N1: a restored backup, or ids reused after the newest rows were deleted). A mark above this person's newest
+// notification id (max_id) would keep every new alert silent, so it is lowered to max_id, quietly; a new alert above it then sounds as usual.
+function lowerMark(uid, maxId) { if (!Number.isFinite(maxId) || maxId < 0 || heardMark(uid) <= maxId) return; markMem = maxId; try { localStorage.setItem(MARK_KEY(uid), String(maxId)); } catch { /* storage off */ } }
 
 function setMajors(d, uid) {
   if (!S.me || uid !== S.me.id) return; // an answer for someone who has since signed out
@@ -108,6 +111,7 @@ function setMajors(d, uid) {
   const all = d.major || []; majors = all.filter((n) => !stale(n));
   majorTotal = Math.max(majors.length, (Number(d.major_unread) || 0) - (all.length - majors.length));
   const top = Math.max(0, ...all.map((n) => n.id));
+  if (d.max_id !== undefined) lowerMark(uid, Number(d.max_id));
   if (primed && top > heardMark(uid)) chime(); // once, however many arrived together
   primed = true; raiseMark(uid, top);
   drawMajor();

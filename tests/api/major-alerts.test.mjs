@@ -97,6 +97,10 @@ test('GET /api/notifications lists the unread major ones (newest first) with the
   const d = (await dlead.req('GET', '/api/notifications')).json;
   assert.ok(Array.isArray(d.major));
   assert.equal(d.major_unread, d.major.length);
+  // N1: max_id is this person's newest notification id (any kind, read or not), so the app can lower its "heard" mark after ids go down
+  assert.equal(d.max_id, withDb(demo.dataDir, (db) => db.prepare('SELECT MAX(id) m FROM notifications WHERE user_id=?').get(ids.dlead).m));
+  const fresh = await startDemo();
+  try { const c = await as(fresh, 'dmem'); assert.equal((await c.req('GET', '/api/notifications')).json.max_id, 0, 'nobody notified yet: 0'); } finally { await fresh.stop(); }
   assert.ok(d.major.length >= 2 && d.major.every((n) => n.major === 1 && !n.read)); // the request and the problem (the verified and returned submissions were cleared, R1)
   assert.deepEqual(d.major.map((n) => n.id), [...d.major.map((n) => n.id)].sort((a, b) => b - a));
   assert.ok(d.major.every((n) => n.department_id === DESIGN), JSON.stringify(d.major.map((n) => [n.link, n.department_id])));

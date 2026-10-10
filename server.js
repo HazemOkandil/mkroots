@@ -1292,6 +1292,9 @@ route('GET', '/api/notifications', (ctx) => {
     unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, ctx.user.id).n,
     major: major.map((n) => ({ ...n, can_open: canOpenLink(ctx.user, n.link, pd), department_id: linkDept(n.link, pd) })),
     major_unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0 AND major=1`, ctx.user.id).n,
+    // fix round N1: this person's newest notification id now (0 with none). Ids can go down (a restored backup, or SQLite reusing ids after
+    // the newest rows were deleted), so the app lowers its "highest urgent id heard" mark to this instead of staying silent below it.
+    max_id: q.get(`SELECT COALESCE(MAX(id), 0) m FROM notifications WHERE user_id=?`, ctx.user.id).m,
   };
 });
 // The department a notification's item lives in, read from its link (#/dept/<id>/… or a project's department), or null.
