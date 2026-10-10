@@ -29,6 +29,15 @@ export const stripBidi = (s) => String(s ?? '').replace(/[\u200E\u200F]/g, '');
 // (the English part, or a name inside it, may contain more separators). A message with no such separator is returned whole.
 export const pickLang = (msg, ar) => { const s = String(msg ?? ''); for (let i = s.indexOf(' — '); i !== -1; i = s.indexOf(' — ', i + 3)) { if (/[؀-ۿ]/.test(s.slice(0, i))) return ar ? s.slice(0, i) : s.slice(i + 3); } return s; };
 export const ago = (iso) => { const s = (Date.now() - new Date(iso)) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago'; if (s < 86400) return Math.floor(s / 3600) + ' h ago'; if (s < 7 * 86400) return Math.floor(s / 86400) + ' d ago'; return fmtDate(iso); };
+// C8 "Seen by" (Task A5): the one line under a request, problem, submission or paper/document, reused by Task A8's Papers. The server sends
+// item.seen_by ([{ name, at }], newest first, without the viewer) only to the people allowed to see it; anyone else, or nobody yet, gets ''.
+// "Seen by Nour, Karim · 2 h ago" (the newest open); more than `shown` names: "+3 more" (data-act="seen-more", requests.js) shows the rest.
+// Each name is in its own <bdi> (Arabic and Latin names mix in one line), with its own date and time on hover (Western digits).
+export const seenLine = (item, shown = 2) => {
+  const l = item && Array.isArray(item.seen_by) ? item.seen_by : []; if (!l.length) return '';
+  const name = (v) => `<bdi title="${esc(fmtDayTime(v.at))}">${esc(v.name)}</bdi>`, rest = l.slice(shown);
+  return `<div class="small muted mt-4 seen-line">Seen by ${l.slice(0, shown).map(name).join(', ')}${rest.length ? `<span class="seen-rest" hidden>, ${rest.map(name).join(', ')}</span> <button type="button" class="seen-more" data-act="seen-more" data-n="${rest.length}" aria-expanded="false">+${rest.length} more</button>` : ''} · ${ago(l[0].at)}</div>`;
+};
 export const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
 export const ext = (name) => ((name || '').split('.').pop() || 'file').slice(0, 4).toUpperCase();
 export const fmtMoney = (n) => (Number(n) || 0).toLocaleString('en-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 });

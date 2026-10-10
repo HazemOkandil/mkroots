@@ -22,6 +22,10 @@ a { color: var(--text); text-decoration: none; transition: color var(--dur-fast)
 /* a plain text link is underlined; links styled as buttons, tabs, cards or menu items carry a class and their own look */
 a:not([class]) { text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
 a:not([class]):hover { text-decoration-color: var(--text); }
+/* C8 "Seen by" line under an item (format.js seenLine): muted text that wraps a long name; "+3 more" looks like a plain text link */
+.seen-line { overflow-wrap: anywhere; }
+.seen-more { background: none; border: 0; padding: 0; color: var(--text); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
+.seen-more:hover { text-decoration-color: var(--text); }
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }

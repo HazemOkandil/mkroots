@@ -275,3 +275,58 @@ test('R3: a Sales member (Sales has no lead) is offered Accept on a request to S
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }
 });
+// Acceptance round 1, C8 (Task A5): "Seen by". Drawing the request on its own Requests page records the open (one POST /api/seen, once);
+// the sender sees "Seen by …" newest first with "+N more"; a member of the receiving department never gets the line.
+test('Seen by: the receiving page records the open once; the sender sees who opened it; a member of the receiving department sees no line', async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dmem = await as(d, 'dmem');
+    const TITLE = 'Wall finish sample for room 3';
+    const id = await makeRequest(dmem, TITLE); // Design asks Site
+    // the Site lead opens the Site Requests page: the request is recorded as opened, in one write (every POST /api/seen body is kept)
+    const lead = await newPage();
+    await lead.goto(d.base + '/');
+    await signIn(lead, d, 'slead');
+    await lead.eval(`(() => { window.__seen = []; const f = window.fetch; window.fetch = (u, o) => { if (/\\/api\\/seen$/.test(String(u))) window.__seen.push(JSON.parse(o.body)); return f.call(window, u, o); }; })()`);
+    await openRequests(lead, SITE); await lead.settle();
+    const withThis = () => lead.eval(`window.__seen.filter((b) => b.items.some((x) => x.entity_type === 'request' && x.entity_id === ${id}))`);
+    let posts = await withThis();
+    assert.equal(posts.length, 1, 'one POST /api/seen names the request: ' + JSON.stringify(await lead.eval('window.__seen')));
+    assert.equal(await lead.eval(`window.__seen.length`), 1, 'the whole list in one write');
+    // drawing the page again (another tab and back) sends nothing new for what was already recorded
+    await lead.eval(`location.hash = '#/dept/${SITE}/problems'`); await lead.settle();
+    await openRequests(lead, SITE); await lead.settle();
+    posts = await withThis();
+    assert.equal(posts.length, 1, 'already recorded: not sent again');
+    // three more people open it, a few ms apart (newest first: CEO, Coordinator, Omar, then Karim)
+    for (const who of ['smem', 'admin', 'ceo']) { const c = await as(d, who); assert.equal((await c.req('POST', '/api/seen', { entity_type: 'request', entity_id: id })).status, 200); await new Promise((r) => setTimeout(r, 5)); }
+    // the sender: "Sent by Design" shows the line under the card
+    const snd = await newPage();
+    await snd.goto(d.base + '/');
+    await signIn(snd, d, 'dmem');
+    await openRequests(snd, DESIGN);
+    const line = () => snd.eval(`(() => { const l = ${card(TITLE)}?.querySelector('.seen-line'); if (!l) return null; const b = l.querySelector('.seen-more'), rest = l.querySelector('.seen-rest');
+      return { text: l.innerText.replace(/\\s+/g, ' ').trim(), bdi: l.querySelectorAll('bdi').length, button: b && b.textContent.trim(), expanded: b && b.getAttribute('aria-expanded'), restShown: !!rest && !rest.hidden && rest.getClientRects().length > 0 }; })()`);
+    let l = await line();
+    assert.ok(l, 'the sender sees the Seen by line');
+    assert.equal(l.text, 'Seen by Chief Executive, Coordinator +2 more · just now', l.text);
+    assert.equal(l.bdi, 4, 'every name is in its own <bdi>'); assert.equal(l.expanded, 'false'); assert.equal(l.restShown, false);
+    await clickIn(snd, TITLE, '.seen-more');
+    l = await line();
+    assert.equal(l.expanded, 'true'); assert.equal(l.restShown, true); assert.equal(l.button, 'Show fewer');
+    assert.match(l.text, /^Seen by Chief Executive, Coordinator, Omar \(Site engineer\), Karim \(Site lead\) Show fewer · just now$/, l.text);
+    await clickIn(snd, TITLE, '.seen-more');
+    l = await line(); assert.equal(l.expanded, 'false'); assert.equal(l.restShown, false); assert.equal(l.button, '+2 more');
+    assert.deepEqual(clean(snd), []);
+    // a member of the receiving department: the card, never the line
+    const mem = await newPage();
+    await mem.goto(d.base + '/');
+    await signIn(mem, d, 'smem');
+    await openRequests(mem, SITE);
+    assert.ok(await cardText(mem, TITLE), 'the member sees the request');
+    assert.equal(await mem.eval(`!!${card(TITLE)}.querySelector('.seen-line')`), false, 'no Seen by line for a member');
+    assert.equal(await mem.eval(`document.querySelectorAll('[data-opens] .seen-line').length`), 0, 'nothing asked of Site carries the line for a member (their own sent requests may)');
+    assert.deepEqual(clean(mem), []); assert.deepEqual(clean(lead), []);
+    assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});

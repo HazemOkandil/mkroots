@@ -348,7 +348,7 @@ const canHandleRequest = (u, r, cache) => isOversight(u) || u.id === r.tagged_us
   || (u.department_id != null && u.department_id === r.to_department_id && (u.role === 'lead' || noLead(u.department_id, cache)));
 const canResolveProblem = (u, e, cache) => isOversight(u) || u.id === e.created_by
   || (u.department_id != null && (u.department_id === e.department_id || u.department_id === e.escalated_to_department_id) && (u.role === 'lead' || noLead(u.department_id, cache)));
-const problemRows = (u, rows) => { const cache = new Map(); return rows.map((e) => ({ ...e, can_resolve: canResolveProblem(u, e, cache) })); };
+const problemRows = (u, rows) => { const cache = new Map(); return withSeen(u, 'problem', rows.map((e) => ({ ...e, can_resolve: canResolveProblem(u, e, cache) })), problemSeen); };
 // Who gets a new item as major: the people who must act on it, or (nobody there: the department has no active people, or the only one is
 // the person who acted) the coordinator and CEO.
 const actors = (ids, exceptUserId) => { const l = ids.filter((id) => id != null && id !== exceptUserId); return l.length ? l : oversightIds(); };
@@ -419,6 +419,9 @@ addCol('users', 'sound_alerts', 'INTEGER');
 addCol('notifications', 'read_at', 'TEXT'); addCol('requests', 'reminded_at', 'TEXT'); addCol('requests', 'reopened_at', 'TEXT');
 // Every start: rows read before 1.2.0 (or by 1.1 after a rollback) have no read_at; they age from now instead of never.
 q.run(`UPDATE notifications SET read_at=? WHERE read_at IS NULL AND read=1`, now());
+// Acceptance round 1, C8 "Seen by": who opened a request, problem, submission or file (paper or document) and when they first did. One row per
+// item and person (the primary key); INSERT OR IGNORE keeps only the first open. A new table that 1.1 never reads.
+db.exec(`CREATE TABLE IF NOT EXISTS item_views (entity_type TEXT, entity_id INTEGER, user_id INTEGER, first_at TEXT, PRIMARY KEY(entity_type, entity_id, user_id))`);
 addCol('projects', 'job_type', 'TEXT'); // 1.2 decision 16: 'clinic' | 'lab'; NULL (every project made before 1.2) means clinic, so no backfill is needed
 db.exec(`UPDATE requests SET accepted_by=resolved_by, accepted_at=resolved_at WHERE status='accepted' AND accepted_by IS NULL AND resolved_by IS NOT NULL`); // cheap and index-free: runs on every start, only empty values are filled
 db.exec(`
@@ -864,12 +867,12 @@ const REQ_EXTRA_JOINS = ' LEFT JOIN users ab ON ab.id=r.accepted_by LEFT JOIN us
 const shapeReq = ({ df_id, df_name, ...r }) => ({ ...r, done_file: df_id ? { id: df_id, original_name: df_name } : null });
 // done_file.can_open: whether THIS viewer may download it (the same rule as fileAccess), so the card shows a link only when it will work.
 // can_handle (R3): whether THIS viewer may accept, decline or finish it (canHandleRequest), so the app shows the buttons only when they work.
-const requestRows = (u, rows) => { const cache = new Map(); return withProjectVisible(u, rows.map(shapeReq).map((r) => {
+const requestRows = (u, rows) => { const cache = new Map(); return withSeen(u, 'request', withProjectVisible(u, rows.map(shapeReq).map((r) => {
   r = { ...r, can_handle: canHandleRequest(u, r, cache) };
   if (!r.done_file) return r;
   const f = q.get(`SELECT * FROM files WHERE id=?`, r.done_file.id);
   return { ...r, done_file: { ...r.done_file, can_open: !!f && fileAccess(u, f) } };
-})); };
+})), requestSeen); };
 route('GET', '/api/overview', (ctx) => {
   if (!seesOverview(ctx.user)) forbid('Only the coordinator can see the overview.');
   const view = (rows) => withProjectVisible(ctx.user, rows);
@@ -918,16 +921,16 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
       FROM escalations e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
       JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
       WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id))),
-    papers: withProjectVisible(ctx.user, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
-      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT 200`, id)),
+    papers: withSeen(ctx.user, 'file', withProjectVisible(ctx.user, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
+      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT 200`, id)), fileSeen),
     documents: (!isOversight(ctx.user) && !deptMods(id).includes('documents')) ? [] : documentRows(ctx.user, id), // A5: the Documents tool applies here too
   };
 });
 function documentRows(user, deptId) {
   const scope = isOversight(user) && deptId == null ? '1=1' : '(f.department_id IS NULL OR f.department_id=?)';
   const params = isOversight(user) && deptId == null ? [] : [deptId ?? user.department_id];
-  return q.all(`SELECT f.*, u.name AS uploaded_by_name, d.name AS department_name FROM files f JOIN users u ON u.id=f.uploaded_by
-    LEFT JOIN departments d ON d.id=f.department_id WHERE f.kind='document' AND ${scope} ORDER BY f.created_at DESC`, ...params);
+  return withSeen(user, 'file', q.all(`SELECT f.*, u.name AS uploaded_by_name, d.name AS department_name FROM files f JOIN users u ON u.id=f.uploaded_by
+    LEFT JOIN departments d ON d.id=f.department_id WHERE f.kind='document' AND ${scope} ORDER BY f.created_at DESC`, ...params), fileSeen);
 }
 route('GET', '/api/documents', (ctx) => ({ documents: (!isOversight(ctx.user) && !deptMods(ctx.user.department_id).includes('documents')) ? [] : documentRows(ctx.user, isOversight(ctx.user) ? null : ctx.user.department_id) }));
 
@@ -957,11 +960,11 @@ route('GET', '/api/projects/:id', (ctx) => {
     project: { ...p, department_name: deptName(p.department_id), department_color: dept(p.department_id).color, created_by_name: (q.get(`SELECT name FROM users WHERE id=?`, p.created_by) || {}).name },
     members: q.all(`SELECT m.*, u.name, u.role FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.signed_at`, p.id),
     templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, p.department_id),
-    submissions: q.all(`SELECT s.*, u.name AS submitted_by_name, v.name AS verified_by_name, f.original_name AS file_name, f.size AS file_size
+    submissions: withSeen(ctx.user, 'submission', q.all(`SELECT s.*, u.name AS submitted_by_name, v.name AS verified_by_name, f.original_name AS file_name, f.size AS file_size
       FROM submissions s JOIN users u ON u.id=s.submitted_by LEFT JOIN users v ON v.id=s.verified_by LEFT JOIN files f ON f.id=s.file_id
-      WHERE s.project_id=? ORDER BY s.submitted_at DESC, s.id DESC`, p.id),
+      WHERE s.project_id=? ORDER BY s.submitted_at DESC, s.id DESC`, p.id), (s) => ({ author: s.submitted_by, depts: [p.department_id], since: s.submitted_at })),
     levels: q.all(`SELECT l.*, u.name AS updated_by_name FROM levels l LEFT JOIN users u ON u.id=l.updated_by WHERE l.project_id=? ORDER BY l.sort, l.id`, p.id),
-    papers: q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id),
+    papers: withSeen(ctx.user, 'file', q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id), fileSeen),
     escalations: problemRows(ctx.user, q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by
       LEFT JOIN departments t ON t.id=e.escalated_to_department_id WHERE e.project_id=? ORDER BY (e.status='open') DESC, e.created_at DESC`, p.id)),
     requests: requestRows(ctx.user, q.all(`SELECT r.*, f.name AS from_name, t.name AS to_name, u.name AS created_by_name, g.name AS tagged_name${REQ_EXTRA_COLS} FROM requests r
@@ -1268,6 +1271,7 @@ function serveFile(ctx, mode) {
   if (!fileAccess(ctx.user, f)) forbid();
   const full = path.join(UPLOAD_DIR, f.stored_name);
   if (!fs.existsSync(full)) notFound('The file is missing from disk.');
+  recordView('file', f.id, ctx.user.id); // C8 "Seen by": viewing or downloading is opening a file (only the first time is kept)
   const akey = `${ctx.user.id}:${f.id}:${mode}`, last = recentAccess.get(akey) || 0;
   if (Date.now() - last > 60000) {
     recentAccess.set(akey, Date.now());
@@ -1474,6 +1478,82 @@ route('POST', '/api/notifications/read', (ctx) => {
   else if (Array.isArray(ctx.body.ids)) for (const id of ctx.body.ids) q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=? AND id=?`, now(), ctx.user.id, int(id));
   else if (ctx.body.ids !== undefined) bad('ids must be a list.');
   return { ok: true };
+});
+
+// ---------------------------------------------------------------- C8 "Seen by" (acceptance round 1, Task A5)
+// Opening an item records (item, person, first time) in item_views, once per person. "Opening" has one meaning, shared with the urgent
+// alerts (C7): a request, problem or submission is opened when its row is drawn in its own list or in the project drawer (the [data-opens]
+// lists), and the app then sends POST /api/seen; a file (paper or document) is opened when it is viewed or downloaded, which serveFile records
+// itself. Only items the person may open are recorded, by the same rules as the pages that list them (never the app's word).
+const SEEN_TYPES = ['request', 'problem', 'submission', 'file'];
+const SEEN_MAX = 500; // items in one POST /api/seen (the longest list on one page is 200 papers)
+const idsJson = (ids) => JSON.stringify([...new Set(ids)]);
+// Which of these ids (all of one type) may this person open? One query per call, whatever the number of ids.
+// request: the coordinator and CEO; its two departments (their Requests pages); the department of its project (the project drawer).
+// problem: the coordinator and CEO; its department and the one it was escalated to; the department of its project.
+// submission: whoever may open its project (canAccessDept). file: fileAccess, the rule of serveFile.
+function openableIds(u, type, ids) {
+  const ok = new Set(); if (!ids.length) return ok;
+  const list = `(SELECT value FROM json_each(?))`;
+  if (type === 'file') { for (const f of q.all(`SELECT * FROM files WHERE id IN ${list}`, idsJson(ids))) if (fileAccess(u, f)) ok.add(f.id); return ok; }
+  if (type === 'submission') {
+    for (const s of q.all(`SELECT s.id, p.department_id FROM submissions s JOIN projects p ON p.id=s.project_id WHERE s.id IN ${list}`, idsJson(ids))) if (canAccessDept(u, s.department_id)) ok.add(s.id);
+    return ok;
+  }
+  const [tbl, a, b] = type === 'request' ? ['requests', 'from_department_id', 'to_department_id'] : ['escalations', 'department_id', 'escalated_to_department_id'];
+  for (const r of q.all(`SELECT x.id, x.${a} AS a, x.${b} AS b, p.department_id AS pd FROM ${tbl} x LEFT JOIN projects p ON p.id=x.project_id WHERE x.id IN ${list}`, idsJson(ids)))
+    if (isOversight(u) || (u.department_id != null && [r.a, r.b, r.pd].includes(u.department_id))) ok.add(r.id);
+  return ok;
+}
+const seenStmt = () => db.prepare(`INSERT OR IGNORE INTO item_views (entity_type,entity_id,user_id,first_at) VALUES (?,?,?,?)`);
+const recordView = (type, id, uid) => seenStmt().run(type, id, uid, now()); // access already checked by the caller
+// Who receives an item's seen_by list (C8): the sender or uploader, the lead(s) of the departments involved, the coordinator and the CEO.
+// A department with no lead adds nobody (its members never get the list; the coordinator and CEO always do).
+const seenAudience = (u, m) => isOversight(u) || u.id === m.author || (u.role === 'lead' && u.department_id != null && m.depts.includes(u.department_id));
+// meta(row) for each kind of row: author (sender, reporter, submitter, uploader), depts (the departments involved), since (opens before this
+// time belong to an older item that had the same id, e.g. a removed submission or file whose id SQLite gave to a new one: never shown).
+const requestSeen = (r) => ({ author: r.created_by, depts: [r.from_department_id, r.to_department_id] });
+const problemSeen = (e) => ({ author: e.created_by, depts: [e.department_id, e.escalated_to_department_id] });
+const fileSeen = (f) => ({ author: f.uploaded_by, depts: [f.department_id], since: f.created_at });
+// Adds seen_by: [{ name, at }] (newest first; without the viewer and without the item's own author) to the rows this person may see it on,
+// and nothing at all to the others. One query for the whole list, never one per row.
+function withSeen(u, type, rows, meta) {
+  const metas = new Map(); for (const r of rows) { const m = meta(r); if (seenAudience(u, m)) metas.set(r.id, m); }
+  if (!metas.size) return rows;
+  const by = new Map();
+  for (const v of q.all(`SELECT v.entity_id AS id, v.user_id AS uid, v.first_at AS at, u.name FROM item_views v JOIN users u ON u.id=v.user_id
+      WHERE v.entity_type=? AND v.entity_id IN (SELECT value FROM json_each(?)) AND v.user_id<>? ORDER BY v.first_at DESC, v.user_id DESC`, type, idsJson([...metas.keys()]), u.id)) {
+    if (!by.has(v.id)) by.set(v.id, []); by.get(v.id).push(v);
+  }
+  return rows.map((r) => {
+    const m = metas.get(r.id); if (!m) return r;
+    return { ...r, seen_by: (by.get(r.id) || []).filter((v) => v.uid !== m.author && !(m.since && v.at < m.since)).map((v) => ({ name: v.name, at: v.at })) };
+  });
+}
+// The app says which items were opened: { entity_type, entity_id } for one, or { items: [{ entity_type, entity_id }, …] } for a page.
+// Every item is checked first (a bad one: 400, nothing written). Items this person may not open (or that do not exist) are not recorded;
+// a single one gets 403 (the same answer either way, so ids cannot be probed), a list counts them in refused.
+const posId = (v) => (Number.isInteger(v) && v > 0 ? v : typeof v === 'string' && /^[1-9]\d{0,15}$/.test(v) ? Number(v) : null);
+route('POST', '/api/seen', (ctx) => {
+  const b = ctx.body || {}, one = b.items === undefined, items = one ? [b] : b.items;
+  if (!Array.isArray(items) || !items.length || items.length > SEEN_MAX) bad(`Send the items that were opened (1 to ${SEEN_MAX}).`);
+  const byType = new Map();
+  for (const it of items) {
+    const t = it && typeof it === 'object' ? it.entity_type : undefined, id = it && typeof it === 'object' ? posId(it.entity_id) : null;
+    if (!SEEN_TYPES.includes(t) || !id) bad('Name the request, problem, submission or file that was opened.');
+    if (!byType.has(t)) byType.set(t, new Set()); byType.get(t).add(id);
+  }
+  let recorded = 0, refused = 0;
+  tx(() => {
+    const st = seenStmt(), at = now();
+    for (const [t, set] of byType) {
+      const ok = openableIds(ctx.user, t, [...set]);
+      for (const id of ok) st.run(t, id, ctx.user.id, at);
+      recorded += ok.size; refused += set.size - ok.size;
+    }
+  });
+  if (one && refused) forbid();
+  return { ok: true, recorded, refused };
 });
 function activityRows(where, limit, ...params) {
   return q.all(`SELECT a.*, u.name AS user_name, u.role AS user_role, d.name AS department_name, p.name AS project_name

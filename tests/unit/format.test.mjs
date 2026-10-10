@@ -89,6 +89,28 @@ test('Login activity labels (Task 29, spec 17.6): a wrong current password in My
   assert.deepEqual(WRONG_PASSWORD_EVENTS, ['failed', 'pw_change_failed', 'blocked_email']); // C5: refused company-email sign-ins are kept by the same filter
   assert.equal(LOGIN_EVENT.blocked_email, 'Refused: not a company email');
 });
+// C8 (Task A5): the one "Seen by" line for requests, problems, submissions and papers (Task A8 reuses it for Papers).
+test('seenLine: names newest first in <bdi>, escaped, the newest open as ago(), and "+N more" for the rest', async () => {
+  const { seenLine } = await import('../../public/js/format.js');
+  const at = (minAgo) => new Date(Date.now() - minAgo * 60e3).toISOString();
+  assert.equal(seenLine({}), '', 'no list: nothing (the person may not see it)');
+  assert.equal(seenLine({ seen_by: [] }), '', 'nobody yet: nothing');
+  assert.equal(seenLine(null), '');
+  const two = seenLine({ seen_by: [{ name: 'Nour', at: at(125) }, { name: 'Karim', at: at(300) }] });
+  assert.match(two, /^<div class="[^"]*\bseen-line\b[^"]*">Seen by <bdi[^>]*>Nour<\/bdi>, <bdi[^>]*>Karim<\/bdi> · 2 h ago<\/div>$/, two);
+  assert.doesNotMatch(two, /seen-more|hidden/);
+  const five = seenLine({ seen_by: ['Nour', 'Karim', 'Ali', 'Sara', 'Mo'].map((name, i) => ({ name, at: at(i + 1) })) });
+  const text = five.replace(/<[^>]+>/g, '');
+  assert.ok(text.startsWith('Seen by Nour, Karim, Ali, Sara, Mo'), text); // the rest is in the markup, hidden until "+3 more"
+  assert.match(five, /<span class="seen-rest" hidden>, <bdi[^>]*>Ali<\/bdi>, <bdi[^>]*>Sara<\/bdi>, <bdi[^>]*>Mo<\/bdi><\/span>/);
+  assert.match(five, /<button type="button" class="seen-more" data-act="seen-more" data-n="3" aria-expanded="false">\+3 more<\/button>/);
+  assert.match(five, / · 1 min ago<\/div>$/);
+  const evil = seenLine({ seen_by: [{ name: '<img src=x onerror=alert(1)>', at: at(0) }] });
+  assert.ok(!evil.includes('<img'), evil); assert.match(evil, /&lt;img src=x onerror=alert\(1\)&gt;/); assert.match(evil, /just now/);
+  // each name's own time on hover: fmtDate + fmtTime, Western digits only
+  const one = seenLine({ seen_by: [{ name: 'نور', at: '2026-10-06T19:05:00.000Z' }] });
+  assert.match(one, /<bdi title="[^"]*\d{2}:\d{2} (AM|PM)">نور<\/bdi>/); assert.doesNotMatch(one, /[٠-٩]/);
+});
 test('"Checklist items" everywhere (U4): the activity feed no longer says "submission task"', () => {
   assert.equal(ACTION.task_defined, 'added checklist item');
   assert.equal(ACTION.task_removed, 'removed checklist item');

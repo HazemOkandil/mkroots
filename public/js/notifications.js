@@ -165,9 +165,32 @@ function loadMajors() {
   return loading;
 }
 function clearMajors() { resetMajors(null); drawMajor(); }
+
+// C8 "Seen by" (Task A5): the same moment opens the item for "Seen by". Every request, problem and submission drawn in a [data-opens] list
+// (its own list, or the project drawer) is sent to the server once per person and page load, all of a drawing in one POST /api/seen. The server
+// records only what this person may open and keeps the first time only. Files are recorded by the server when viewed or downloaded.
+const SEEN_TYPES = ['request', 'problem', 'submission'];
+const SEEN_BATCH = 200;
+let seenUser = null;           // whose opens seenSent holds
+const seenSent = new Set();    // 'type:id' already sent (or on the way) for seenUser
+function recordSeen(root) {
+  if (seenUser !== S.me.id) { seenUser = S.me.id; seenSent.clear(); }
+  const items = [];
+  for (const el of root.querySelectorAll('[data-opens] [data-entity]')) {
+    const [t, raw] = el.dataset.entity.split(':'), id = Number(raw), k = `${t}:${id}`;
+    if (!SEEN_TYPES.includes(t) || !Number.isInteger(id) || id < 1 || seenSent.has(k)) continue;
+    seenSent.add(k); items.push({ entity_type: t, entity_id: id });
+  }
+  for (let i = 0; i < items.length; i += SEEN_BATCH) {
+    const part = items.slice(i, i + SEEN_BATCH), uid = seenUser;
+    api.post('/api/seen', { items: part }).catch(() => { if (seenUser === uid) for (const x of part) seenSent.delete(`${x.entity_type}:${x.entity_id}`); }); // not written: tried again at the next drawing
+  }
+}
+
 // after every drawing (core.js renderView, projects.js openProject); null = signed out or the choose-a-password page
 HOOKS.majorAlerts = (root) => {
-  if (!root || !S.me || S.me.must_change_password) { clearMajors(); return; }
+  if (!root || !S.me || S.me.must_change_password) { clearMajors(); seenUser = null; seenSent.clear(); return; }
+  recordSeen(root); // C8: what is now on screen was opened
   if (majorUser !== S.me.id) { resetMajors(null); drawMajor(); loadMajors(); return; } // another person: nothing of the last one's is kept or shown
   paintRail(); markShown(root);
 };

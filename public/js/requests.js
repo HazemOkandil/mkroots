@@ -1,6 +1,6 @@
 /* DentFlow requests and problems: their rows, and accept, done, decline, report, escalate, resolve and reopen. */
 import { S, ACT, FORM, api, $, $$, modal, toast, errToast, reload, after } from './core.js';
-import { esc, ago, fmtDate, fmtTime, urgencyMeter, URGENCY, STATUS, ROLE, projectLink, icon } from './format.js';
+import { esc, ago, fmtDate, fmtTime, urgencyMeter, URGENCY, STATUS, ROLE, projectLink, icon, seenLine } from './format.js';
 import { dropzone } from './upload.js';
 
 // "Accepted by <name> · 8 Oct 2026 09:05 PM" (spec 17.11). Names go inside <bdi>, the date and time are the fixed Western-digit text.
@@ -14,7 +14,7 @@ export function reqRow(r) {
   return `<div class="item" data-entity="request:${Number(r.id)}"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(r.urgency)}<span class="ttl" dir="auto">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
     <div class="muted small"><bdi>${esc(r.from_name)}</bdi> asked <bdi>${esc(r.to_name)}</bdi>${r.tagged_name ? ` (<bdi>${esc(r.tagged_name)}</bdi>)` : ''}${r.project_name ? ` · ${projectLink(r.project_name, r.project_id, 'requests', r.project_visible)}` : ''} · <bdi>${esc(r.created_by_name)}</bdi>, ${ago(r.created_at)}</div>
-    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${who.length ? `<div class="small muted mt-4">${who.join(' · ')}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">${NOTE_LABEL[r.status] || 'Response'}: ${esc(r.response)}</div>` : ''}${r.status === 'done' && r.done_file ? `<div class="small mt-4">${icon('file')} ${r.done_file.can_open ? `<a href="/api/files/${r.done_file.id}/download" dir="auto">${esc(r.done_file.original_name)}</a>` : `<span dir="auto">${esc(r.done_file.original_name)}</span>`}</div>` : ''}</div>
+    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${who.length ? `<div class="small muted mt-4">${who.join(' · ')}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">${NOTE_LABEL[r.status] || 'Response'}: ${esc(r.response)}</div>` : ''}${r.status === 'done' && r.done_file ? `<div class="small mt-4">${icon('file')} ${r.done_file.can_open ? `<a href="/api/files/${r.done_file.id}/download" dir="auto">${esc(r.done_file.original_name)}</a>` : `<span dir="auto">${esc(r.done_file.original_name)}</span>`}</div>` : ''}${seenLine(r)}</div>
     ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm" data-act="req-done" data-id="${r.id}">Mark done</button><button class="btn sm quiet danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
   </div></div>`;
 }
@@ -23,7 +23,7 @@ export function escRow(e, showDept) {
   return `<div class="item" data-entity="problem:${Number(e.id)}"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl" dir="auto">${esc(e.title)}</span><span class="status ${e.status} problem">${STATUS[e.status]}</span></div>
     <div class="muted small">${showDept && e.department_name ? '<bdi>' + esc(e.department_name) + '</bdi> · ' : ''}${e.project_name ? `${projectLink(e.project_name, e.project_id, 'problems', e.project_visible)} · ` : ''}${e.escalated_to_name ? `escalated to <bdi>${esc(e.escalated_to_name)}</bdi> · ` : ''}<bdi>${esc(e.created_by_name)}</bdi>, ${ago(e.created_at)}</div>
-    ${e.details ? `<div class="small text-main mt-8" dir="auto">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted mt-4" dir="auto">Resolution: ${esc(e.resolution)}</div>` : ''}</div>
+    ${e.details ? `<div class="small text-main mt-8" dir="auto">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted mt-4" dir="auto">Resolution: ${esc(e.resolution)}</div>` : ''}${seenLine(e)}</div>
     ${can ? `<div class="row">${e.status === 'open' ? `<button class="btn sm" data-act="esc-resolve" data-id="${e.id}">Resolve</button>` : `<button class="btn sm quiet" data-act="esc-reopen" data-id="${e.id}">Reopen</button>`}</div>` : ''}
   </div></div>`;
 }
@@ -55,6 +55,9 @@ Object.assign(ACT, {
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Report</button></div></form>`); },
   'esc-resolve': (el) => modal(`<h2>Resolve this problem</h2><form data-form="esc-resolve"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>How was it resolved?</span><textarea class="textarea" name="resolution" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Mark resolved</button></div></form>`),
   'esc-reopen': async (el) => { try { await api.patch(`/api/escalations/${el.dataset.id}`, { status: 'open' }); toast('Problem reopened'); reload(); } catch (e) { errToast(e); } },
+  // C8: "+3 more" on a Seen by line (format.js seenLine) shows the other names; "Show fewer" hides them again. Nothing is sent.
+  'seen-more': (el) => { const rest = el.parentElement.querySelector('.seen-rest'); if (!rest) return; const open = el.getAttribute('aria-expanded') !== 'true';
+    rest.hidden = !open; el.setAttribute('aria-expanded', String(open)); el.textContent = open ? 'Show fewer' : `+${Number(el.dataset.n) || 0} more`; },
 });
 Object.assign(FORM, {
   'add-request': async (f, d) => { await api.post('/api/requests', d); after('Request sent'); },
