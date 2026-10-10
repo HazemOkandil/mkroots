@@ -90,23 +90,32 @@ test('Login activity labels (Task 29, spec 17.6): a wrong current password in My
   assert.equal(LOGIN_EVENT.blocked_email, 'Refused: not a company email');
 });
 // C8 (Task A5): the one "Seen by" line for requests, problems, submissions and papers (Task A8 reuses it for Papers).
-test('seenLine: names newest first in <bdi>, escaped, the newest open as ago(), and "+N more" for the rest', async () => {
+test('seenLine: names newest first in <bdi>, escaped, the newest open as ago(), "+N more" / "Show times" opening everyone with their own time', async () => {
   const { seenLine } = await import('../../public/js/format.js');
   const at = (minAgo) => new Date(Date.now() - minAgo * 60e3).toISOString();
   assert.equal(seenLine({}), '', 'no list: nothing (the person may not see it)');
   assert.equal(seenLine({ seen_by: [] }), '', 'nobody yet: nothing');
   assert.equal(seenLine(null), '');
-  const two = seenLine({ seen_by: [{ name: 'Nour', at: at(125) }, { name: 'Karim', at: at(300) }] });
-  assert.match(two, /^<div class="[^"]*\bseen-line\b[^"]*">Seen by <bdi[^>]*>Nour<\/bdi>, <bdi[^>]*>Karim<\/bdi> · 2 h ago<\/div>$/, two);
-  assert.doesNotMatch(two, /seen-more|hidden/);
-  const five = seenLine({ seen_by: ['Nour', 'Karim', 'Ali', 'Sara', 'Mo'].map((name, i) => ({ name, at: at(i + 1) })) });
-  const text = five.replace(/<[^>]+>/g, '');
-  assert.ok(text.startsWith('Seen by Nour, Karim, Ali, Sara, Mo'), text); // the rest is in the markup, hidden until "+3 more"
-  assert.match(five, /<span class="seen-rest" hidden>, <bdi[^>]*>Ali<\/bdi>, <bdi[^>]*>Sara<\/bdi>, <bdi[^>]*>Mo<\/bdi><\/span>/);
-  assert.match(five, /<button type="button" class="seen-more" data-act="seen-more" data-n="3" aria-expanded="false">\+3 more<\/button>/);
-  assert.match(five, / · 1 min ago<\/div>$/);
-  const evil = seenLine({ seen_by: [{ name: '<img src=x onerror=alert(1)>', at: at(0) }] });
-  assert.ok(!evil.includes('<img'), evil); assert.match(evil, /&lt;img src=x onerror=alert\(1\)&gt;/); assert.match(evil, /just now/);
+  const strip = (h) => h.replace(/<[^>]+>/g, '');
+  // one name: its time is on the line, nothing to open
+  const single = seenLine({ seen_by: [{ name: 'Nour', at: at(125) }] }, 'request:7');
+  assert.match(single, /^<div class="[^"]*\bseen-line\b[^"]*" data-seen="request:7">Seen by <bdi[^>]*>Nour<\/bdi> · 2 h ago<\/div>$/, single);
+  // two names: both named, the newest time; "Show times" opens everyone's own time (fix round M4)
+  const two = seenLine({ seen_by: [{ name: 'Nour', at: at(125) }, { name: 'Karim', at: at(300) }] }, 'problem:3');
+  assert.match(two, /^<div class="[^"]*\bseen-line\b[^"]*" data-seen="problem:3">Seen by <span class="seen-sum"><bdi[^>]*>Nour<\/bdi>, <bdi[^>]*>Karim<\/bdi> · 2 h ago<\/span> /, two);
+  assert.match(two, /<button type="button" class="seen-more" data-act="seen-more" data-label="Show times" aria-expanded="false">Show times<\/button>/);
+  assert.match(two, /<ul class="seen-list" hidden><li><bdi[^>]*>Nour<\/bdi> · 2 h ago<\/li><li><bdi[^>]*>Karim<\/bdi> · 5 h ago<\/li><\/ul><\/div>$/);
+  // five: two named and "+3 more"; open, everyone with their own time
+  const people = ['Nour', 'Karim', 'Ali', 'Sara', 'Mo'].map((name, i) => ({ name, at: at(i + 1) }));
+  const five = seenLine({ seen_by: people }, 'submission:9');
+  assert.match(five, /<span class="seen-sum"><bdi[^>]*>Nour<\/bdi>, <bdi[^>]*>Karim<\/bdi> · 1 min ago<\/span>/);
+  assert.match(five, /<button type="button" class="seen-more" data-act="seen-more" data-label="\+3 more" aria-expanded="false">\+3 more<\/button>/);
+  assert.match(strip(five.match(/<ul class="seen-list" hidden>.*<\/ul>/)[0]), /^Nour · 1 min agoKarim · 2 min agoAli · 3 min agoSara · 4 min agoMo · 5 min ago$/);
+  const opened = seenLine({ seen_by: people }, 'submission:9', true); // drawn open again after a redraw (fix round M3)
+  assert.match(opened, /<span class="seen-sum" hidden>/); assert.match(opened, /aria-expanded="true">Show fewer<\/button><ul class="seen-list">/);
+  assert.match(seenLine({ seen_by: people.slice(0, 2) }, 'x:1', true), /aria-expanded="true">Hide times<\/button>/);
+  const evil = seenLine({ seen_by: [{ name: '<img src=x onerror=alert(1)>', at: at(0) }] }, 'request:"><x');
+  assert.ok(!evil.includes('<img') && !evil.includes('"><x'), evil); assert.match(evil, /&lt;img src=x onerror=alert\(1\)&gt;/); assert.match(evil, /just now/);
   // each name's own time on hover: fmtDate + fmtTime, Western digits only
   const one = seenLine({ seen_by: [{ name: 'نور', at: '2026-10-06T19:05:00.000Z' }] });
   assert.match(one, /<bdi title="[^"]*\d{2}:\d{2} (AM|PM)">نور<\/bdi>/); assert.doesNotMatch(one, /[٠-٩]/);

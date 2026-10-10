@@ -275,48 +275,55 @@ test('R3: a Sales member (Sales has no lead) is offered Accept on a request to S
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }
 });
-// Acceptance round 1, C8 (Task A5): "Seen by". Drawing the request on its own Requests page records the open (one POST /api/seen, once);
-// the sender sees "Seen by …" newest first with "+N more"; a member of the receiving department never gets the line.
-test('Seen by: the receiving page records the open once; the sender sees who opened it; a member of the receiving department sees no line', async () => {
+// Acceptance round 1, C8 (Task A5) and ruling R5: "Seen by". A request counts as opened once its row has been at least half on screen for
+// 1 s in a visible tab (or on an explicit Open); then one POST /api/seen records it, once. The sender sees "Seen by …" newest first with
+// "+N more", which opens everyone with their own time; a member of the receiving department never gets the line.
+const SEEN_SPY = `(() => { window.__seen = []; const f = window.fetch; window.fetch = (u, o) => { if (/\\/api\\/seen$/.test(String(u))) window.__seen.push({ hash: location.hash, items: JSON.parse(o.body).items }); return f.call(window, u, o); }; return true; })()`;
+const postedFor = (page, id) => page.eval(`window.__seen.filter((b) => b.items.some((x) => x.entity_type === 'request' && x.entity_id === ${id})).length`);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const HIDE = `(() => { Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' }); Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); return true; })()`;
+const SHOW = `(() => { delete document.visibilityState; delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); return document.visibilityState; })()`;
+const FAST_POLL = `(() => { const sI = window.setInterval; window.setInterval = function (fn, ms, ...a) { return sI.call(window, fn, ms === 15000 ? 1000 : ms, ...a); }; })()`;
+
+test('Seen by: the receiving lead looks at the request, which is recorded once; the sender sees who opened it; a member of the receiving department sees no line', async () => {
   const d = await startDemo({ testCopy: false });
   try {
     const dmem = await as(d, 'dmem');
     const TITLE = 'Wall finish sample for room 3';
     const id = await makeRequest(dmem, TITLE); // Design asks Site
-    // the Site lead opens the Site Requests page: the request is recorded as opened, in one write (every POST /api/seen body is kept)
+    // the Site lead opens the Site Requests page; the request is near the top, so after 1 s on screen it is recorded
     const lead = await newPage();
     await lead.goto(d.base + '/');
     await signIn(lead, d, 'slead');
-    await lead.eval(`(() => { window.__seen = []; const f = window.fetch; window.fetch = (u, o) => { if (/\\/api\\/seen$/.test(String(u))) window.__seen.push(JSON.parse(o.body)); return f.call(window, u, o); }; })()`);
-    await openRequests(lead, SITE); await lead.settle();
-    const withThis = () => lead.eval(`window.__seen.filter((b) => b.items.some((x) => x.entity_type === 'request' && x.entity_id === ${id}))`);
-    let posts = await withThis();
-    assert.equal(posts.length, 1, 'one POST /api/seen names the request: ' + JSON.stringify(await lead.eval('window.__seen')));
-    assert.equal(await lead.eval(`window.__seen.length`), 1, 'the whole list in one write');
-    // drawing the page again (another tab and back) sends nothing new for what was already recorded
+    await lead.eval(SEEN_SPY);
+    await openRequests(lead, SITE);
+    await lead.waitFor(`window.__seen.some((b) => b.items.some((x) => x.entity_type === 'request' && x.entity_id === ${id}))`, 6000);
+    assert.equal(await postedFor(lead, id), 1, 'one POST /api/seen names the request');
+    // drawing the page again (another tab and back) and looking again sends nothing new for what was already recorded
     await lead.eval(`location.hash = '#/dept/${SITE}/problems'`); await lead.settle();
-    await openRequests(lead, SITE); await lead.settle();
-    posts = await withThis();
-    assert.equal(posts.length, 1, 'already recorded: not sent again');
+    await openRequests(lead, SITE); await lead.settle(); await sleep(1500);
+    assert.equal(await postedFor(lead, id), 1, 'already recorded: not sent again');
     // three more people open it, a few ms apart (newest first: CEO, Coordinator, Omar, then Karim)
-    for (const who of ['smem', 'admin', 'ceo']) { const c = await as(d, who); assert.equal((await c.req('POST', '/api/seen', { entity_type: 'request', entity_id: id })).status, 200); await new Promise((r) => setTimeout(r, 5)); }
+    for (const who of ['smem', 'admin', 'ceo']) { const c = await as(d, who); assert.equal((await c.req('POST', '/api/seen', { entity_type: 'request', entity_id: id })).status, 200); await sleep(5); }
     // the sender: "Sent by Design" shows the line under the card
     const snd = await newPage();
     await snd.goto(d.base + '/');
     await signIn(snd, d, 'dmem');
     await openRequests(snd, DESIGN);
-    const line = () => snd.eval(`(() => { const l = ${card(TITLE)}?.querySelector('.seen-line'); if (!l) return null; const b = l.querySelector('.seen-more'), rest = l.querySelector('.seen-rest');
-      return { text: l.innerText.replace(/\\s+/g, ' ').trim(), bdi: l.querySelectorAll('bdi').length, button: b && b.textContent.trim(), expanded: b && b.getAttribute('aria-expanded'), restShown: !!rest && !rest.hidden && rest.getClientRects().length > 0 }; })()`);
+    const line = () => snd.eval(`(() => { const l = ${card(TITLE)}?.querySelector('.seen-line'); if (!l) return null; const b = l.querySelector('.seen-more'), list = l.querySelector('.seen-list');
+      return { text: l.innerText.replace(/\\s+/g, ' ').trim(), bdi: l.querySelectorAll('.seen-sum bdi').length, button: b && b.textContent.trim(), expanded: b && b.getAttribute('aria-expanded'),
+        listShown: !!list && !list.hidden && list.getClientRects().length > 0, items: list ? [...list.querySelectorAll('li')].map((li) => li.textContent.trim()) : [] }; })()`);
     let l = await line();
     assert.ok(l, 'the sender sees the Seen by line');
-    assert.equal(l.text, 'Seen by Chief Executive, Coordinator +2 more · just now', l.text);
-    assert.equal(l.bdi, 4, 'every name is in its own <bdi>'); assert.equal(l.expanded, 'false'); assert.equal(l.restShown, false);
+    assert.equal(l.text, 'Seen by Chief Executive, Coordinator · just now +2 more', l.text);
+    assert.equal(l.bdi, 2, 'each name in its own <bdi>'); assert.equal(l.expanded, 'false'); assert.equal(l.listShown, false);
     await clickIn(snd, TITLE, '.seen-more');
     l = await line();
-    assert.equal(l.expanded, 'true'); assert.equal(l.restShown, true); assert.equal(l.button, 'Show fewer');
-    assert.match(l.text, /^Seen by Chief Executive, Coordinator, Omar \(Site engineer\), Karim \(Site lead\) Show fewer · just now$/, l.text);
+    assert.equal(l.expanded, 'true'); assert.equal(l.listShown, true); assert.equal(l.button, 'Show fewer');
+    // fix round M4: everyone with their own time, visible without hovering
+    assert.deepEqual(l.items, ['Chief Executive · just now', 'Coordinator · just now', 'Omar (Site engineer) · just now', 'Karim (Site lead) · just now']);
     await clickIn(snd, TITLE, '.seen-more');
-    l = await line(); assert.equal(l.expanded, 'false'); assert.equal(l.restShown, false); assert.equal(l.button, '+2 more');
+    l = await line(); assert.equal(l.expanded, 'false'); assert.equal(l.listShown, false); assert.equal(l.button, '+2 more');
     assert.deepEqual(clean(snd), []);
     // a member of the receiving department: the card, never the line
     const mem = await newPage();
@@ -327,6 +334,107 @@ test('Seen by: the receiving page records the open once; the sender sees who ope
     assert.equal(await mem.eval(`!!${card(TITLE)}.querySelector('.seen-line')`), false, 'no Seen by line for a member');
     assert.equal(await mem.eval(`document.querySelectorAll('[data-opens] .seen-line').length`), 0, 'nothing asked of Site carries the line for a member (their own sent requests may)');
     assert.deepEqual(clean(mem), []); assert.deepEqual(clean(lead), []);
+    assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});
+
+// Ruling R5: drawing a list never counts. A row below the fold is opened only after it has been scrolled into view and stayed at least half
+// on screen for 1 s; a shorter glance does not count; a hidden tab counts nothing.
+test('R5: a row below the fold is opened only after 1 s on screen; a short glance and a hidden tab record nothing', async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dmem = await as(d, 'dmem');
+    for (let i = 0; i < 24; i++) assert.equal((await dmem.req('POST', '/api/requests', { to_department_id: SITE, title: `Filler request ${i}`, urgency: 5 })).status, 200);
+    const TITLE = 'Below the fold request';
+    const r = await dmem.req('POST', '/api/requests', { to_department_id: SITE, title: TITLE, urgency: 1 }); assert.equal(r.status, 200); const id = r.json.id;
+    const page = await newPage({ height: 700 });
+    await page.goto(d.base + '/');
+    await signIn(page, d, 'slead');
+    await page.eval(SEEN_SPY);
+    await openRequests(page, SITE);
+    const onScreen = () => page.eval(`(() => { const b = ${card(TITLE)}.getBoundingClientRect(); return b.top < innerHeight && b.bottom > 0; })()`);
+    const toRow = (sel) => page.eval(`(() => { ${sel}.scrollIntoView({ block: 'center' }); return true; })()`);
+    const toTop = () => page.eval(`(() => { document.querySelector('#app .tabs').scrollIntoView({ block: 'start' }); return true; })()`);
+    // the rows on screen are recorded after 1 s; the one below the fold is not
+    await page.waitFor(`window.__seen.length > 0`, 6000);
+    await sleep(1500);
+    assert.equal(await onScreen(), false, 'the request starts below the fold');
+    assert.equal(await postedFor(page, id), 0, 'drawn but never on screen: not opened');
+    // a glance shorter than 1 s does not count
+    await toRow(card(TITLE)); assert.equal(await onScreen(), true);
+    await sleep(400); await toTop(); await sleep(1500);
+    assert.equal(await postedFor(page, id), 0, 'on screen for 0.4 s: not opened');
+    // a hidden tab counts nothing, even with the row on screen
+    assert.equal(await page.eval(HIDE), true);
+    await toRow(card(TITLE)); await sleep(1600);
+    assert.equal(await postedFor(page, id), 0, 'hidden tab: not opened');
+    // back in view: 1 s later it is opened, in one POST, and the sender's line names the lead
+    assert.equal(await page.eval(SHOW), 'visible');
+    await page.waitFor(`window.__seen.some((b) => b.items.some((x) => x.entity_type === 'request' && x.entity_id === ${id}))`, 4000);
+    assert.equal(await postedFor(page, id), 1);
+    const row = (await dmem.req('GET', `/api/departments/${DESIGN}/workspace`)).json.requests.find((x) => x.id === id);
+    assert.deepEqual(row.seen_by.map((v) => v.name), ['Karim (Site lead)']);
+    assert.deepEqual(clean(page), []);
+    assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});
+
+// Ruling R5: a notification clicked in the bell is an explicit Open: the item is recorded at once, before the page moves on.
+test('R5: a request notification clicked in the bell records the request at once, before the page moves to it', async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dmem = await as(d, 'dmem'), slead = await as(d, 'slead');
+    const TITLE = 'Lighting plan for the waiting room';
+    const id = await makeRequest(dmem, TITLE);
+    assert.equal((await slead.req('PATCH', `/api/requests/${id}`, { status: 'accepted' })).status, 200); // the sender gets a normal "Request accepted"
+    const page = await newPage();
+    await page.goto(d.base + '/');
+    await signIn(page, d, 'dmem');
+    await page.eval(`location.hash = '#/dept/${DESIGN}/team'`);
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/team' && !!document.querySelector('#app .tab.active[href$="/team"]')`, 8000);
+    await page.eval(SEEN_SPY);
+    await page.click('.bell');
+    const sel = `#notif-panel .notif[data-item="request:${id}"]`;
+    await page.waitFor(`!!document.querySelector(${JSON.stringify(sel)})`, 5000);
+    await page.click(sel);
+    await page.waitFor(`window.__seen.length > 0`, 3000);
+    const first = await page.eval('window.__seen[0]');
+    assert.deepEqual(first.items, [{ entity_type: 'request', entity_id: id }], JSON.stringify(first));
+    assert.equal(first.hash, `#/dept/${DESIGN}/team`, 'sent before the page moved on');
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/requests'`, 5000);
+    await page.settle(); await sleep(1500);
+    assert.equal(await postedFor(page, id), 1, 'looking at the row afterwards sends nothing again');
+    assert.deepEqual(clean(page), []);
+    assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});
+
+// Fix round M3: the 15 s poll redraws the page when something new arrives; an open "Seen by" list stays open and keeps the keyboard focus.
+test('M3: a redraw from the poll keeps an open "Seen by" list open and its button focused', async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dmem = await as(d, 'dmem');
+    const TITLE = 'Tile samples for the corridor';
+    const id = await makeRequest(dmem, TITLE);
+    for (const who of ['slead', 'smem', 'admin']) { const c = await as(d, who); assert.equal((await c.req('POST', '/api/seen', { entity_type: 'request', entity_id: id })).status, 200); await sleep(5); }
+    const page = await newPage();
+    await page.send('Page.addScriptToEvaluateOnNewDocument', { source: FAST_POLL });
+    await page.goto(d.base + '/');
+    await signIn(page, d, 'dmem');
+    await openRequests(page, DESIGN);
+    await clickIn(page, TITLE, '.seen-more');
+    const state = () => page.eval(`(() => { const l = ${card(TITLE)}?.querySelector('.seen-line'), b = l && l.querySelector('.seen-more');
+      return { expanded: b && b.getAttribute('aria-expanded'), listShown: !!l && !l.querySelector('.seen-list').hidden, focused: !!b && document.activeElement === b, connected: !!b }; })()`);
+    assert.deepEqual(await state(), { expanded: 'true', listShown: true, focused: true, connected: true });
+    await page.eval(`(() => { ${card(TITLE)}.querySelector('.seen-more').dataset.before = '1'; return true; })()`); // marks the element drawn now
+    // something new for the designer arrives: the poll redraws the page
+    const smem = await as(d, 'smem');
+    const dmemId = (await dmem.req('GET', '/api/me')).json.user.id;
+    assert.equal((await smem.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'Redraw trigger request', tagged_user_id: dmemId })).status, 200);
+    await page.waitFor(`!!${card('Redraw trigger request')}`, 8000);
+    await page.waitFor(`!${card(TITLE)}.querySelector('.seen-more').dataset.before`, 3000); // a new element: the page was redrawn
+    assert.deepEqual(await state(), { expanded: 'true', listShown: true, focused: true, connected: true }, 'still open, and the focus is back on its button');
+    assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }
 });

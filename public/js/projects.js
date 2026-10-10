@@ -1,8 +1,8 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the signature pads. */
 import { S, UI, HOOKS, ACT, FORM, modalAria, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
-import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon, seenLine } from './format.js';
+import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon } from './format.js';
 import { fileRow } from './dept.js';
-import { reqRow, escRow } from './requests.js';
+import { reqRow, escRow, seenOf } from './requests.js';
 import { loadFinance, finTabLoading } from './accounting.js';
 import { loadShots } from './marketing.js';
 import { dropzone, withFile } from './upload.js';
@@ -127,7 +127,7 @@ function checkRow(name, s, templateId, o) {
     <div class="name ${st}" dir="auto">${esc(name)}</div><div class="who">${who}</div>
     ${s && s.details ? `<div class="details">${esc(s.details)}</div>` : ''}${st === 'returned' && s.note ? `<div class="note">${esc(s.note)}</div>` : ''}${st === 'verified' && s.note ? `<div class="muted small mt-4">${esc(s.note)}</div>` : ''}
     ${s && s.file_id ? `<div class="small mt-8"><a href="/api/files/${s.file_id}/view" target="_blank" rel="noopener" dir="auto">${esc(s.file_name)}</a> <span class="muted">(${fmtSize(s.file_size)})</span></div>` : ''}
-    ${s && s.signature && st !== 'returned' ? confirmedLine(s) + sigPreview(s.signature, s.submitted_by_name) : ''}${s ? seenLine(s) : ''}
+    ${s && s.signature && st !== 'returned' ? confirmedLine(s) + sigPreview(s.signature, s.submitted_by_name) : ''}${s ? seenOf('submission', s) : ''}
     <div class="actions">${canSubmit ? `<button class="btn sm" data-act="submit-task" data-template="${templateId || ''}" data-name="${esc(name)}">${st === 'returned' ? 'Submit again' : 'Submit'}</button>` : ''}
       ${o.canVer && st === 'submitted' && !o.archived ? `${own ? '' : `<button class="btn sm" data-act="verify" data-id="${s.id}">Verify</button>`}<button class="btn sm" data-act="return" data-id="${s.id}">Return</button>` : ''}
       ${s && (isOversight() || (s.submitted_by === S.me.id && st !== 'verified')) ? `<button class="btn sm quiet danger" data-act="del-submission" data-id="${s.id}">Remove</button>` : ''}</div></div></div>`;

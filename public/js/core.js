@@ -13,7 +13,8 @@ export const UI = {}; // shellHtml(out, parts), testStripHtml(), signinView(), p
 export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js), signinUnmount() (signin.js: stops the sign-in page's clock, streak and listeners),
 // isCloudExpiry(res, err), handleExpiry(kind), clearExpiry() (access.js: sign-in loss, see sessionEnded),
 // majorAlerts(root) (notifications.js, C7: called after every drawing of the page or the drawer with what was drawn, and with null when
-// nobody is signed in; it marks the urgent notifications of the requests, problems and submissions now on screen read, and keeps the banner and menu count current)
+// nobody is signed in; it watches the rows now drawn, which count as opened once really looked at (ruling R5), and keeps the banner and menu count current),
+// watchOpened(el, type, id) (notifications.js, R5: the shared "opened" helper), seenRedrawn(root) (requests.js, C8: focus back on an open "Seen by" button)
 
 // ---------------------------------------------------------------- utilities
 export const $ = (s, r = document) => r.querySelector(s);
@@ -23,7 +24,7 @@ export const empty = (title, sub) => `<div class="empty">${TOOTH}<div class="emp
 
 // ---------------------------------------------------------------- state
 // Shared mutable state lives here and only here (modules never reassign an imported binding).
-export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0, expired: null, otherUser: false, uploading: 0 }; // expired: 'cloud' | 'session' while the sign-in banner shows (polling pauses); otherUser: see otherUserBlock; uploading: big uploads in progress (upload.js)
+export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey projects', logo: '' }, me: null, leaveWarn: '', dirtyForms: new Set(), depts: [], allDepts: [], templates: [], unread: 0, lastUnread: null, baseParts: null, ws: null, proj: null, projTab: 'overview', railOpen: false, notifOpen: false, scrollMap: {}, popNav: false, navSeq: 0, expired: null, otherUser: false, uploading: 0, seenOpen: new Set(), seenFocus: null }; // expired: 'cloud' | 'session' while the sign-in banner shows (polling pauses); otherUser: see otherUserBlock; uploading: big uploads in progress (upload.js); seenOpen / seenFocus: the open "Seen by" lists ('type:id') and the one whose button had the focus (requests.js, C8 fix round M3)
 export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';

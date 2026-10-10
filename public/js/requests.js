@@ -1,5 +1,5 @@
 /* DentFlow requests and problems: their rows, and accept, done, decline, report, escalate, resolve and reopen. */
-import { S, ACT, FORM, api, $, $$, modal, toast, errToast, reload, after } from './core.js';
+import { S, ACT, FORM, HOOKS, api, $, $$, modal, toast, errToast, reload, after } from './core.js';
 import { esc, ago, fmtDate, fmtTime, urgencyMeter, URGENCY, STATUS, ROLE, projectLink, icon, seenLine } from './format.js';
 import { dropzone } from './upload.js';
 
@@ -14,7 +14,7 @@ export function reqRow(r) {
   return `<div class="item" data-entity="request:${Number(r.id)}"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(r.urgency)}<span class="ttl" dir="auto">${esc(r.title)}</span><span class="status ${r.status}">${STATUS[r.status]}</span></div>
     <div class="muted small"><bdi>${esc(r.from_name)}</bdi> asked <bdi>${esc(r.to_name)}</bdi>${r.tagged_name ? ` (<bdi>${esc(r.tagged_name)}</bdi>)` : ''}${r.project_name ? ` · ${projectLink(r.project_name, r.project_id, 'requests', r.project_visible)}` : ''} · <bdi>${esc(r.created_by_name)}</bdi>, ${ago(r.created_at)}</div>
-    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${who.length ? `<div class="small muted mt-4">${who.join(' · ')}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">${NOTE_LABEL[r.status] || 'Response'}: ${esc(r.response)}</div>` : ''}${r.status === 'done' && r.done_file ? `<div class="small mt-4">${icon('file')} ${r.done_file.can_open ? `<a href="/api/files/${r.done_file.id}/download" dir="auto">${esc(r.done_file.original_name)}</a>` : `<span dir="auto">${esc(r.done_file.original_name)}</span>`}</div>` : ''}${seenLine(r)}</div>
+    ${r.details ? `<div class="small text-main mt-8" dir="auto">${esc(r.details)}</div>` : ''}${who.length ? `<div class="small muted mt-4">${who.join(' · ')}</div>` : ''}${r.response ? `<div class="small muted mt-4" dir="auto">${NOTE_LABEL[r.status] || 'Response'}: ${esc(r.response)}</div>` : ''}${r.status === 'done' && r.done_file ? `<div class="small mt-4">${icon('file')} ${r.done_file.can_open ? `<a href="/api/files/${r.done_file.id}/download" dir="auto">${esc(r.done_file.original_name)}</a>` : `<span dir="auto">${esc(r.done_file.original_name)}</span>`}</div>` : ''}${seenOf('request', r)}</div>
     ${canHandle && active ? `<div class="row">${r.status === 'open' ? `<button class="btn sm" data-act="req-status" data-id="${r.id}" data-status="accepted">Accept</button>` : ''}<button class="btn sm" data-act="req-done" data-id="${r.id}">Mark done</button><button class="btn sm quiet danger" data-act="req-decline" data-id="${r.id}">Decline</button></div>` : ''}
   </div></div>`;
 }
@@ -23,7 +23,7 @@ export function escRow(e, showDept) {
   return `<div class="item" data-entity="problem:${Number(e.id)}"><div class="row between wrap"><div class="grow">
     <div class="row wrap">${urgencyMeter(e.urgency)}<span class="ttl" dir="auto">${esc(e.title)}</span><span class="status ${e.status} problem">${STATUS[e.status]}</span></div>
     <div class="muted small">${showDept && e.department_name ? '<bdi>' + esc(e.department_name) + '</bdi> · ' : ''}${e.project_name ? `${projectLink(e.project_name, e.project_id, 'problems', e.project_visible)} · ` : ''}${e.escalated_to_name ? `escalated to <bdi>${esc(e.escalated_to_name)}</bdi> · ` : ''}<bdi>${esc(e.created_by_name)}</bdi>, ${ago(e.created_at)}</div>
-    ${e.details ? `<div class="small text-main mt-8" dir="auto">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted mt-4" dir="auto">Resolution: ${esc(e.resolution)}</div>` : ''}${seenLine(e)}</div>
+    ${e.details ? `<div class="small text-main mt-8" dir="auto">${esc(e.details)}</div>` : ''}${e.resolution ? `<div class="small muted mt-4" dir="auto">Resolution: ${esc(e.resolution)}</div>` : ''}${seenOf('problem', e)}</div>
     ${can ? `<div class="row">${e.status === 'open' ? `<button class="btn sm" data-act="esc-resolve" data-id="${e.id}">Resolve</button>` : `<button class="btn sm quiet" data-act="esc-reopen" data-id="${e.id}">Reopen</button>`}</div>` : ''}
   </div></div>`;
 }
@@ -55,10 +55,27 @@ Object.assign(ACT, {
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Report</button></div></form>`); },
   'esc-resolve': (el) => modal(`<h2>Resolve this problem</h2><form data-form="esc-resolve"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>How was it resolved?</span><textarea class="textarea" name="resolution" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Mark resolved</button></div></form>`),
   'esc-reopen': async (el) => { try { await api.patch(`/api/escalations/${el.dataset.id}`, { status: 'open' }); toast('Problem reopened'); reload(); } catch (e) { errToast(e); } },
-  // C8: "+3 more" on a Seen by line (format.js seenLine) shows the other names; "Show fewer" hides them again. Nothing is sent.
-  'seen-more': (el) => { const rest = el.parentElement.querySelector('.seen-rest'); if (!rest) return; const open = el.getAttribute('aria-expanded') !== 'true';
-    rest.hidden = !open; el.setAttribute('aria-expanded', String(open)); el.textContent = open ? 'Show fewer' : `+${Number(el.dataset.n) || 0} more`; },
+  // C8: "+3 more" (or "Show times") on a Seen by line (format.js seenLine) shows everyone with their own time; "Show fewer" (or "Hide times")
+  // goes back. The open lines are remembered in S.seenOpen, so a redraw (the 15 s poll) keeps them open (fix round M3). Nothing is sent.
+  'seen-more': (el) => {
+    const box = el.closest('.seen-line'), sum = box && box.querySelector('.seen-sum'), list = box && box.querySelector('.seen-list'); if (!sum || !list) return;
+    const open = el.getAttribute('aria-expanded') !== 'true', label = el.dataset.label || '';
+    sum.hidden = open; list.hidden = !open; el.setAttribute('aria-expanded', String(open));
+    el.textContent = open ? (label.startsWith('+') ? 'Show fewer' : 'Hide times') : label;
+    if (box.dataset.seen) { if (open) S.seenOpen.add(box.dataset.seen); else S.seenOpen.delete(box.dataset.seen); }
+  },
 });
+// The Seen by line of one item (C8), drawn open when the person had opened it before this redraw (fix round M3).
+export const seenOf = (type, x) => { const k = `${type}:${Number(x.id)}`; return seenLine(x, k, S.seenOpen.has(k)); };
+// Fix round M3: the "+N more" that had the keyboard focus gets it back after a redraw. focusin remembers it; leaving it on purpose (focus
+// moves elsewhere while it is still on the page) forgets it; a redraw takes it off the page, so it is remembered.
+document.addEventListener('focusin', (ev) => { const b = ev.target.closest?.('.seen-more'); S.seenFocus = b ? b.closest('.seen-line')?.dataset.seen || null : null; });
+document.addEventListener('focusout', (ev) => { const b = ev.target.closest?.('.seen-more'); if (!b) return; const k = b.closest('.seen-line')?.dataset.seen;
+  setTimeout(() => { if (b.isConnected && document.activeElement !== b && S.seenFocus === k) S.seenFocus = null; }, 0); });
+HOOKS.seenRedrawn = (root) => {
+  const k = S.seenFocus, a = document.activeElement; if (!k || (a && a !== document.body && a.isConnected)) return;
+  [...root.querySelectorAll('.seen-line[data-seen]')].find((x) => x.dataset.seen === k)?.querySelector('.seen-more')?.focus({ preventScroll: true });
+};
 Object.assign(FORM, {
   'add-request': async (f, d) => { await api.post('/api/requests', d); after('Request sent'); },
   // the file is uploaded as kind "submission" with no project (17.11), then linked by the PATCH that marks the request done

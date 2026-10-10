@@ -11,11 +11,11 @@ import { startDemo } from '../helpers/demo-server.mjs';
 import { as, createProject, newUser } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
-const DESIGN = 1, SITE = 2;
+const DESIGN = 1, SITE = 2, INST = 3;
 const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const NAMES = { admin: 'Coordinator', ceo: 'Chief Executive', dlead: 'Taher (Design lead)', dmem: 'Nour (Designer)', slead: 'Karim (Site lead)', smem: 'Omar (Site engineer)', dmem2: 'Lina (Designer two)' };
-let demo, C = {}, ids = {}, designP, siteP, salesId;
+const NAMES = { admin: 'Coordinator', ceo: 'Chief Executive', dlead: 'Taher (Design lead)', dmem: 'Nour (Designer)', slead: 'Karim (Site lead)', smem: 'Omar (Site engineer)', dmem2: 'Lina (Designer two)', sales: 'Hana (Sales)', sales2: 'Sami (Sales two)' };
+let demo, C = {}, ids = {}, designP, siteP, salesP, salesId;
 
 const me = async (c) => (await c.req('GET', '/api/me')).json.user.id;
 const seen = (c, type, id) => c.req('POST', '/api/seen', { entity_type: type, entity_id: id });
@@ -36,15 +36,33 @@ const noSeen = (row, who) => assert.equal(Object.hasOwn(row, 'seen_by'), false, 
 
 before(async () => {
   demo = await startDemo();
-  for (const w of ['admin', 'ceo', 'dlead', 'dmem', 'slead', 'smem', 'sales']) C[w] = await as(demo, w);
+  for (const w of ['admin', 'ceo', 'dlead', 'dmem', 'slead', 'smem', 'sales', 'ilead']) C[w] = await as(demo, w);
   const two = await newUser(demo, C.admin, { role: 'member', department_id: DESIGN, name: NAMES.dmem2 });
   C.dmem2 = two.client;
+  salesId = (await C.admin.req('GET', '/api/me')).json.all_departments.find((d) => d.key === 'sales').id;
+  C.sales2 = (await newUser(demo, C.admin, { role: 'member', department_id: salesId, name: NAMES.sales2 })).client; // Sales has no lead
   for (const [k, c] of Object.entries(C)) ids[k] = await me(c);
   designP = (await createProject(C.admin, { name: 'Seen design project', department_id: DESIGN })).json.id;
   siteP = (await createProject(C.admin, { name: 'Seen site project', department_id: SITE })).json.id;
-  salesId = (await C.admin.req('GET', '/api/me')).json.all_departments.find((d) => d.key === 'sales').id;
-  assert.ok(designP && siteP && salesId);
+  salesP = (await createProject(C.admin, { name: 'Seen sales project', department_id: salesId })).json.id;
+  assert.ok(designP && siteP && salesP && salesId);
+  // the CEO sees the Overview too (fix round I2: its payload is checked like the coordinator's)
+  assert.equal((await C.admin.req('PATCH', '/api/settings', { ceo_overview: '1' })).status, 200);
 });
+// Fix round I2: the Installation lead is a lead, but of a department not involved in any item below. No way in, nothing recorded, and no
+// row in their own lists carries a seen_by unless Installation is involved in it.
+async function unrelatedLead(type, id, paths) {
+  for (const p of paths) assert.equal((await C.ilead.req('GET', p)).status, 403, `Installation lead: ${p}`);
+  if (type !== 'file') assert.equal((await seen(C.ilead, type, id)).status, 403, 'the Installation lead cannot record it');
+  const w = await ws('ilead', INST);
+  const own = { request: w.requests, problem: w.escalations, file: w.papers }[type] || [];
+  assert.equal(own.some((x) => x.id === id), false, 'not in their own lists');
+  for (const row of [...w.requests, ...w.escalations, ...w.papers, ...w.documents]) {
+    if (!Object.hasOwn(row, 'seen_by')) continue;
+    assert.ok([row.from_department_id, row.to_department_id, row.department_id, row.escalated_to_department_id].includes(INST) || row.created_by === ids.ilead || row.uploaded_by === ids.ilead,
+      'a seen_by only where Installation is involved: ' + JSON.stringify(row).slice(0, 200));
+  }
+}
 after(async () => { await demo.stop(); assert.deepEqual(demo.errors(), []); });
 
 test('item_views exists after start-up with the planned primary key', () => {
@@ -75,6 +93,9 @@ test('request: the sender, the leads of both departments, the coordinator and th
   hasSeen(byId(ov.json.requests, id), [NAMES.ceo, NAMES.dmem, NAMES.dlead], 'coordinator (overview)');
   hasSeen(byId((await ws('admin', DESIGN)).requests, id), [NAMES.ceo, NAMES.dmem, NAMES.dlead], 'coordinator (workspace)');
   hasSeen(byId((await ws('ceo', SITE)).requests, id), [NAMES.admin, NAMES.dmem, NAMES.dlead], 'CEO');
+  const ceoOv = await C.ceo.req('GET', '/api/overview'); assert.equal(ceoOv.status, 200, 'the CEO Overview is on');
+  hasSeen(byId(ceoOv.json.requests, id), [NAMES.admin, NAMES.dmem, NAMES.dlead], 'CEO (overview)');
+  await unrelatedLead('request', id, [`/api/departments/${DESIGN}/workspace`, `/api/departments/${SITE}/workspace`, `/api/projects/${siteP}`, '/api/overview']);
   assert.equal(views('request', id).length, 5, 'one row per person, the refused one not stored');
 });
 
@@ -86,6 +107,38 @@ test('request to a department with no lead: its members do not get the list; the
   hasSeen(byId((await ws('dmem', DESIGN)).requests, id), [NAMES.admin, 'Hana (Sales)'], 'sender');
   hasSeen(byId((await ws('dlead', DESIGN)).requests, id), [NAMES.admin, 'Hana (Sales)'], 'sending lead');
   hasSeen(byId((await ws('ceo', salesId)).requests, id), [NAMES.admin, 'Hana (Sales)'], 'CEO');
+  // fix round I2: a member of the sending department who is not the sender never gets the list
+  noSeen(byId((await ws('dmem2', DESIGN)).requests, id), 'member of the sending department (not the sender)');
+});
+
+// Fix round I2: a problem, a submission and a paper in Sales, which has no lead. Its other member never gets the list; the person who
+// reported, submitted or uploaded it, the coordinator and the CEO do.
+test('no-lead department (Sales): problem, submission and paper lists go to the author, the coordinator and the CEO only', async () => {
+  const p = await C.sales.req('POST', '/api/escalations', { project_id: salesP, title: 'Seen sales problem', urgency: 5 });
+  const s = await C.sales.req('POST', `/api/projects/${salesP}/submissions`, { name: 'Seen sales submission', signature: SIG });
+  const f = await C.sales.upload(`/api/upload?kind=paper&project=${salesP}&title=Seen%20sales%20paper`, 'seen-sales.pdf', Buffer.from('%PDF-1.4 sales'));
+  for (const r of [p, s, f]) assert.equal(r.status, 200, r.text);
+  await openAll('problem', p.json.id, ['sales2', 'admin']);
+  await openAll('submission', s.json.id, ['sales2', 'admin']);
+  for (const w of ['sales2', 'admin']) { assert.equal((await C[w].req('GET', `/api/files/${f.json.id}/view`)).status, 200); await wait(5); }
+  const expected = [NAMES.admin, NAMES.sales2];
+  // the other Sales member: rows, never lists
+  noSeen(byId((await ws('sales2', salesId)).escalations, p.json.id), 'Sales member, problem');
+  noSeen(byId((await proj('sales2', salesP)).submissions, s.json.id), 'Sales member, submission');
+  noSeen(byId((await ws('sales2', salesId)).papers, f.json.id), 'Sales member, paper');
+  // the author
+  hasSeen(byId((await ws('sales', salesId)).escalations, p.json.id), expected, 'reporter');
+  hasSeen(byId((await proj('sales', salesP)).submissions, s.json.id), expected, 'submitter');
+  hasSeen(byId((await ws('sales', salesId)).papers, f.json.id), expected, 'uploader');
+  // the coordinator and the CEO (workspace, drawer and Overview)
+  hasSeen(byId((await proj('ceo', salesP)).escalations, p.json.id), expected, 'CEO, problem');
+  hasSeen(byId((await proj('ceo', salesP)).submissions, s.json.id), expected, 'CEO, submission');
+  hasSeen(byId((await proj('ceo', salesP)).papers, f.json.id), expected, 'CEO, paper');
+  hasSeen(byId((await C.ceo.req('GET', '/api/overview')).json.escalations, p.json.id), expected, 'CEO, Overview');
+  hasSeen(byId((await proj('admin', salesP)).submissions, s.json.id), [NAMES.sales2], 'coordinator, submission');
+  // a lead of another department (Design) gets none of it
+  assert.equal((await C.dlead.req('GET', `/api/projects/${salesP}`)).status, 403);
+  assert.equal((await seen(C.dlead, 'problem', p.json.id)).status, 403);
 });
 
 test('problem: the reporter, the leads of its department and of the department it is escalated to, the coordinator and the CEO; members never', async () => {
@@ -102,6 +155,8 @@ test('problem: the reporter, the leads of its department and of the department i
   assert.equal((await ws('sales', salesId)).escalations.some((x) => x.id === id), false);
   hasSeen(byId((await C.admin.req('GET', '/api/overview')).json.escalations, id), [NAMES.dmem2, NAMES.smem, NAMES.slead], 'coordinator');
   hasSeen(byId((await ws('ceo', SITE)).escalations, id), [NAMES.admin, NAMES.dmem2, NAMES.smem, NAMES.slead], 'CEO');
+  hasSeen(byId((await C.ceo.req('GET', '/api/overview')).json.escalations, id), [NAMES.admin, NAMES.dmem2, NAMES.smem, NAMES.slead], 'CEO (overview)');
+  await unrelatedLead('problem', id, [`/api/departments/${DESIGN}/workspace`, `/api/departments/${SITE}/workspace`, `/api/projects/${designP}`]);
 });
 
 test('submission: the person who submitted it, the department lead, the coordinator and the CEO; other members and other departments never', async () => {
@@ -117,6 +172,7 @@ test('submission: the person who submitted it, the department lead, the coordina
   assert.equal((await C.smem.req('GET', `/api/projects/${designP}`)).status, 403, 'another department cannot open the project');
   assert.equal((await seen(C.smem, 'submission', id)).status, 403, 'nor record the submission');
   assert.equal(views('submission', id).length, 3);
+  await unrelatedLead('submission', id, [`/api/projects/${designP}`]);
 });
 
 test('paper: viewing or downloading records it; the uploader, the department lead, the coordinator and the CEO see who did; members never', async () => {
@@ -124,8 +180,9 @@ test('paper: viewing or downloading records it; the uploader, the department lea
   assert.equal(up.status, 200, up.text); const id = up.json.id; ids.paper = id;
   for (const [w, mode] of [['dlead', 'view'], ['dmem2', 'download'], ['admin', 'view']]) { const r = await C[w].req('GET', `/api/files/${id}/${mode}`); assert.equal(r.status, 200, `${w} ${mode}`); await wait(5); }
   assert.equal((await C.smem.req('GET', `/api/files/${id}/view`)).status, 403);
-  assert.equal((await seen(C.smem, 'file', id)).status, 403);
-  assert.equal(views('file', id).length, 3, 'the refused view is not stored');
+  await unrelatedLead('file', id, [`/api/files/${id}/view`, `/api/files/${id}/download`, `/api/departments/${DESIGN}/workspace`, `/api/projects/${designP}`]);
+  assert.equal((await seen(C.dlead, 'file', id)).status, 400, 'fix round M1: files are opened by View or Download only, never by POST /api/seen');
+  assert.equal(views('file', id).length, 3, 'the refused views are not stored');
   hasSeen(byId((await ws('dmem', DESIGN)).papers, id), [NAMES.admin, NAMES.dmem2, NAMES.dlead], 'uploader (Papers tab)');
   hasSeen(byId((await proj('dmem', designP)).papers, id), [NAMES.admin, NAMES.dmem2, NAMES.dlead], 'uploader (project drawer)');
   hasSeen(byId((await ws('dlead', DESIGN)).papers, id), [NAMES.admin, NAMES.dmem2], 'lead');
@@ -153,9 +210,9 @@ test('recording is idempotent: only the first open per person is kept', async ()
   const before = views('request', ids.req).find((v) => v.user_id === ids.dlead);
   assert.ok(before);
   await wait(10);
-  for (let i = 0; i < 3; i++) assert.equal((await seen(C.dlead, 'request', ids.req)).status, 200);
+  for (let i = 0; i < 3; i++) { const x = await seen(C.dlead, 'request', ids.req); assert.equal(x.status, 200); assert.equal(x.json.recorded, 0, 'nothing written again'); }
   const r = await C.dlead.req('POST', '/api/seen', { items: [{ entity_type: 'request', entity_id: ids.req }, { entity_type: 'request', entity_id: ids.req }] });
-  assert.equal(r.status, 200, r.text);
+  assert.equal(r.status, 200, r.text); assert.equal(r.json.recorded, 0);
   const after = views('request', ids.req).filter((v) => v.user_id === ids.dlead);
   assert.equal(after.length, 1); assert.equal(after[0].first_at, before.first_at, 'the first time stays');
   // a file viewed again and downloaded: still one row, the first time
@@ -170,11 +227,11 @@ test('one batch records every item this person may open, and none of the others'
   assert.equal(other.status, 200);
   const r = await C.dmem2.req('POST', '/api/seen', { items: [
     { entity_type: 'request', entity_id: ids.req }, { entity_type: 'problem', entity_id: ids.prob }, { entity_type: 'submission', entity_id: ids.sub },
-    { entity_type: 'file', entity_id: ids.paper }, { entity_type: 'request', entity_id: other.json.id }, { entity_type: 'request', entity_id: 999999 } ] });
+    { entity_type: 'request', entity_id: other.json.id }, { entity_type: 'request', entity_id: 999999 } ] });
   assert.equal(r.status, 200, r.text);
-  assert.equal(r.json.recorded, 4); assert.equal(r.json.refused, 2);
+  // recorded counts rows actually written (fix round I1): the request is new for this person; the problem and submission were opened before
+  assert.equal(r.json.recorded, 1); assert.equal(r.json.refused, 2);
   assert.ok(views('request', ids.req).some((v) => v.user_id === ids.dmem2));
-  assert.ok(views('file', ids.paper).some((v) => v.user_id === ids.dmem2), 'a file can be recorded through the endpoint too');
   assert.equal(views('request', other.json.id).length, 0, 'not this person\'s to open');
   assert.equal(views('request', 999999).length, 0);
   assert.equal((await seen(C.dmem2, 'request', 999999)).status, 403, 'a single unknown item: the same answer as no access');
@@ -192,7 +249,8 @@ test('bad bodies are refused with 400 and change nothing', async () => {
   for (const body of [{}, { entity_type: 'entry', entity_id: 1 }, { entity_type: 'project', entity_id: designP }, { entity_type: 'request', entity_id: 0 },
     { entity_type: 'request', entity_id: -4 }, { entity_type: 'request', entity_id: 'x' }, { entity_type: 'request', entity_id: true }, { entity_type: 'request', entity_id: 1.5 },
     { items: 'request:1' }, { items: [] }, { items: [null] }, { items: [{ entity_type: 'request', entity_id: ids.req }, { entity_type: 'nope', entity_id: 1 }] },
-    { items: Array.from({ length: 501 }, () => ({ entity_type: 'request', entity_id: ids.req })) }]) {
+    { items: Array.from({ length: 501 }, () => ({ entity_type: 'request', entity_id: ids.req })) },
+    { entity_type: 'file', entity_id: ids.paper }, { items: [{ entity_type: 'request', entity_id: ids.req }, { entity_type: 'file', entity_id: ids.paper }] }]) {
     const r = await C.dlead.req('POST', '/api/seen', body);
     assert.equal(r.status, 400, JSON.stringify(body).slice(0, 80) + ' ' + r.text);
   }
@@ -200,14 +258,37 @@ test('bad bodies are refused with 400 and change nothing', async () => {
   assert.equal((await new (C.dlead.constructor)(demo.base).req('POST', '/api/seen', { entity_type: 'request', entity_id: ids.req })).status, 401, 'signed out');
 });
 
-test('a submission removed and a new one given the same id does not inherit the old opens', async () => {
+test('a submission removed and a new one given the same id: the old opens do not carry over, and a new open is recorded (fix round I1)', async () => {
   const a = await C.dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'Seen reused', signature: SIG });
-  await seen(C.dlead, 'submission', a.json.id);
+  assert.equal((await seen(C.dlead, 'submission', a.json.id)).json.recorded, 1);
   assert.equal((await C.dmem.req('DELETE', `/api/submissions/${a.json.id}`)).status, 200);
   await wait(10);
   const b = await C.dmem.req('POST', `/api/projects/${designP}/submissions`, { name: 'Seen reused again', signature: SIG });
   assert.equal(b.status, 200, b.text);
-  const row = byId((await proj('dmem', designP)).submissions, b.json.id);
   assert.equal(b.json.id, a.json.id, "SQLite gave the new submission the removed one's id (the case this guards)");
-  hasSeen(row, [], 'submitter, new submission');
+  hasSeen(byId((await proj('dmem', designP)).submissions, b.json.id), [], 'submitter, new submission, before anyone opened it');
+  await wait(10);
+  const again = await seen(C.dlead, 'submission', b.json.id);
+  assert.equal(again.status, 200); assert.equal(again.json.recorded, 1, 'the stale row is refreshed: one row written');
+  hasSeen(byId((await proj('dmem', designP)).submissions, b.json.id), [NAMES.dlead], 'the lead opened the new submission');
+  assert.equal(views('submission', b.json.id).filter((v) => v.user_id === ids.dlead).length, 1, 'still one row per person');
+  assert.equal((await seen(C.dlead, 'submission', b.json.id)).json.recorded, 0, 'and the first open of the new item is now kept');
+});
+
+test('a paper removed and a new one given the same id: the old views do not carry over, and a new view is recorded (fix round I1)', async () => {
+  const up = (name) => C.dmem.upload(`/api/upload?kind=paper&project=${designP}&title=${encodeURIComponent(name)}`, name + '.pdf', Buffer.from('%PDF-1.4 ' + name));
+  const a = await up('Seen reused paper');
+  assert.equal(a.status, 200, a.text);
+  assert.equal((await C.dlead.req('GET', `/api/files/${a.json.id}/view`)).status, 200);
+  assert.equal((await C.dmem.req('DELETE', `/api/files/${a.json.id}`)).status, 200);
+  await wait(10);
+  const b = await up('Seen reused paper two');
+  assert.equal(b.json.id, a.json.id, "SQLite gave the new paper the removed one's id (the case this guards)");
+  hasSeen(byId((await ws('dmem', DESIGN)).papers, b.json.id), [], 'uploader, new paper, before anyone viewed it');
+  await wait(10);
+  assert.equal((await C.dlead.req('GET', `/api/files/${b.json.id}/download`)).status, 200);
+  hasSeen(byId((await ws('dmem', DESIGN)).papers, b.json.id), [NAMES.dlead], 'the lead downloaded the new paper');
+  const first = views('file', b.json.id).find((v) => v.user_id === ids.dlead).first_at;
+  await wait(10); await C.dlead.req('GET', `/api/files/${b.json.id}/view`);
+  assert.equal(views('file', b.json.id).find((v) => v.user_id === ids.dlead).first_at, first, 'the first view of the new paper is kept');
 });

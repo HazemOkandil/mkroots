@@ -31,12 +31,18 @@ export const pickLang = (msg, ar) => { const s = String(msg ?? ''); for (let i =
 export const ago = (iso) => { const s = (Date.now() - new Date(iso)) / 1000; if (s < 60) return 'just now'; if (s < 3600) return Math.floor(s / 60) + ' min ago'; if (s < 86400) return Math.floor(s / 3600) + ' h ago'; if (s < 7 * 86400) return Math.floor(s / 86400) + ' d ago'; return fmtDate(iso); };
 // C8 "Seen by" (Task A5): the one line under a request, problem, submission or paper/document, reused by Task A8's Papers. The server sends
 // item.seen_by ([{ name, at }], newest first, without the viewer) only to the people allowed to see it; anyone else, or nobody yet, gets ''.
-// "Seen by Nour, Karim · 2 h ago" (the newest open); more than `shown` names: "+3 more" (data-act="seen-more", requests.js) shows the rest.
-// Each name is in its own <bdi> (Arabic and Latin names mix in one line), with its own date and time on hover (Western digits).
-export const seenLine = (item, shown = 2) => {
+// "Seen by Nour, Karim · 2 h ago" (the newest open). With two or more names a disclosure button (data-act="seen-more", requests.js) shows
+// everyone with their own time, "Nour · 2 h ago" (fix round M4: no time is reachable only by hovering): "+3 more" when names are left out,
+// "Show times" when all are already named. key ('type:id') names the line, so an open list stays open when the page is redrawn (fix round
+// M3); open: draw it open. Each name is in its own <bdi> (Arabic and Latin names mix in one line); its date and time are also its title.
+export const seenLine = (item, key = '', open = false, shown = 2) => {
   const l = item && Array.isArray(item.seen_by) ? item.seen_by : []; if (!l.length) return '';
-  const name = (v) => `<bdi title="${esc(fmtDayTime(v.at))}">${esc(v.name)}</bdi>`, rest = l.slice(shown);
-  return `<div class="small muted mt-4 seen-line">Seen by ${l.slice(0, shown).map(name).join(', ')}${rest.length ? `<span class="seen-rest" hidden>, ${rest.map(name).join(', ')}</span> <button type="button" class="seen-more" data-act="seen-more" data-n="${rest.length}" aria-expanded="false">+${rest.length} more</button>` : ''} · ${ago(l[0].at)}</div>`;
+  const name = (v) => `<bdi title="${esc(fmtDayTime(v.at))}">${esc(v.name)}</bdi>`, rest = l.length - shown;
+  const sum = `${l.slice(0, shown).map(name).join(', ')} · ${ago(l[0].at)}`, attr = key ? ` data-seen="${esc(key)}"` : '';
+  if (l.length < 2) return `<div class="small muted mt-4 seen-line"${attr}>Seen by ${sum}</div>`;
+  const label = rest > 0 ? `+${rest} more` : 'Show times';
+  return `<div class="small muted mt-4 seen-line"${attr}>Seen by <span class="seen-sum"${open ? ' hidden' : ''}>${sum}</span> <button type="button" class="seen-more" data-act="seen-more" data-label="${label}" aria-expanded="${open}">${open ? (rest > 0 ? 'Show fewer' : 'Hide times') : label}</button>`
+    + `<ul class="seen-list"${open ? '' : ' hidden'}>${l.map((v) => `<li>${name(v)} · ${ago(v.at)}</li>`).join('')}</ul></div>`;
 };
 export const fmtSize = (n) => (n < 1024 ? n + ' B' : n < 1048576 ? (n / 1024).toFixed(0) + ' KB' : (n / 1048576).toFixed(1) + ' MB');
 export const ext = (name) => ((name || '').split('.').pop() || 'file').slice(0, 4).toUpperCase();

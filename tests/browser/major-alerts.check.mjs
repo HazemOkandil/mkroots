@@ -93,10 +93,13 @@ test('the banner stays until the item is opened; several make one banner with a 
     await page.waitFor(`!document.querySelector('#notif-panel').classList.contains('hide') && document.querySelectorAll('#notif-panel .notif.major').length >= 2`, 5000);
     await page.click('[data-act=notif-close]');
 
-    // Open goes to the newest one's page; the requests there are on screen, so both are opened: the banner and the count go
+    // Open goes to the newest one's page and opens it at once (an explicit Open); the older one is opened once its row has been on screen
+    // for 1 s (ruling R5): then the banner and the count go
     assert.equal(unreadMajor(ids.dlead), 2);
     await page.click('#major-alert [data-act=major-open]');
-    await page.waitFor(`location.hash === '#/dept/${DESIGN}/requests'`, 5000);
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/requests' && !!document.querySelector('#app [data-entity="request:${r1}"]')`, 5000);
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes(${JSON.stringify(first)})`, 3000); // the newest went at once
+    await page.eval(`(() => { document.querySelector('#app [data-entity="request:${r1}"]').scrollIntoView({ block: 'center' }); return true; })()`);
     await page.waitFor(`!document.querySelector('#major-alert') && !document.body.classList.contains('has-major-alert')`, 5000);
     assert.equal(await menuCount(page), null);
     assert.equal(unreadMajor(ids.dlead), 0);
@@ -323,7 +326,39 @@ test('A2 M3: a problem escalated to a department without the Problems tool opens
     assert.ok(groups.sent.includes(title) && !groups.sent.includes(own), 'only the problem sent to Reception is under "Problems sent to"');
     assert.ok(groups.own.includes(own) && groups.heads.includes('Problems in Admin & Reception'), JSON.stringify(groups.heads));
     assert.equal(groups.count, '2', 'the Requests tab counts the open problems it shows');
-    await page.waitFor(`!document.querySelector('#major-alert')`, 8000); // both alerts: Open cleared one, the page showing the other cleared it
+    // both alerts: Open cleared one at once; the other goes once its row has been on screen for 1 s (ruling R5)
+    await page.eval(`(() => { document.querySelector('#app [data-entity="problem:${o.json.id}"]').scrollIntoView({ block: 'center' }); return true; })()`);
+    await page.waitFor(`!document.querySelector('#major-alert')`, 8000);
+    assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e)), []);
+  } finally { await page.close(); }
+});
+
+// ---------------------------------------------------------------- Task A5 fix round 1, ruling R5 (closes A2 M1)
+test('R5: the banner stays while the item\'s row is drawn but off screen, and goes once the row has been on screen for 1 s', { timeout: 120000 }, async () => {
+  // many other requests to Design (urgent for the lead only), and one for the designer that sorts last (urgency 1)
+  for (let i = 0; i < 20; i++) await ask(`R5 filler ${i}`, { urgency: 5 });
+  const title = 'R5 urgent at the bottom';
+  const rid = await ask(title, { tagged_user_id: ids.dmem, urgency: 1 });
+  // fixture: the designer's urgent alerts from the earlier checks are read, so this one is the only banner
+  withDb(demo.dataDir, (db) => db.prepare(`UPDATE notifications SET read=1, read_at=? WHERE user_id=? AND major=1 AND read=0 AND NOT (entity_type='request' AND entity_id=?)`).run(new Date().toISOString(), ids.dmem, rid));
+  const page = await open('dmem', { width: 1440, height: 700 });
+  try {
+    await page.eval(SPY);
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes(${JSON.stringify(title)})`, 8000);
+    // the Requests page draws the row, below the fold: nothing is opened
+    await page.eval(`location.hash = '#/dept/${DESIGN}/requests'`);
+    const row = `document.querySelector('#app [data-entity="request:${rid}"]')`;
+    await page.waitFor(`!!${row}`, 8000);
+    await page.settle(); await sleep(2000);
+    assert.equal(await page.eval(`(() => { const b = ${row}.getBoundingClientRect(); return b.top >= innerHeight; })()`), true, 'the row is below the fold');
+    assert.ok((await banner(page))?.text.includes(title), 'drawn is not opened: the banner stays');
+    assert.equal((await page.eval('window.__reads')).length, 0, 'nothing marked read');
+    assert.equal(unreadMajor(ids.dmem), 1);
+    // scrolled into view: 1 s later it is opened, with one write, and the banner goes
+    await page.eval(`(() => { ${row}.scrollIntoView({ block: 'center' }); return true; })()`);
+    await page.waitFor(`!document.querySelector('#major-alert')`, 4000);
+    assert.deepEqual(await page.eval('window.__reads'), [{ entity_type: 'request', entity_id: rid }]);
+    assert.equal(unreadMajor(ids.dmem), 0);
     assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e)), []);
   } finally { await page.close(); }
 });

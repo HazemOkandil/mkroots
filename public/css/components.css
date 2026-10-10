@@ -26,6 +26,7 @@ a:not([class]):hover { text-decoration-color: var(--text); }
 .seen-line { overflow-wrap: anywhere; }
 .seen-more { background: none; border: 0; padding: 0; color: var(--text); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
 .seen-more:hover { text-decoration-color: var(--text); }
+.seen-list { list-style: none; margin: var(--sp-4) 0 0; padding: 0; } /* the open list: one person per line, "Nour · 2 h ago" */
 button, input, select, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }

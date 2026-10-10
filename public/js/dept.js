@@ -1,7 +1,7 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Documents, Team, and Calls & visits. */
 import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, TAB_ORDER, MODULE_INFO } from './core.js';
-import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink, seenLine } from './format.js';
-import { reqRow, escRow, projectOptions } from './requests.js';
+import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink } from './format.js';
+import { reqRow, escRow, projectOptions, seenOf } from './requests.js';
 import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
 import { dropzone, withFile } from './upload.js';
@@ -43,7 +43,7 @@ export function projFilter() { const inp = $('#app [data-filter=projects]'); if 
 export function fileRow(f, o = {}) {
   const canDelete = isOversight() || f.uploaded_by === S.me.id;
   return `<div class="item file-row"><div class="icon">${ext(f.original_name)}</div><div class="grow"><div class="ellipsis" dir="auto">${esc(f.title || f.original_name)}</div>
-    <div class="muted small ellipsis"><bdi>${esc(f.original_name)}</bdi> · ${fmtSize(f.size)} · <bdi>${esc(f.uploaded_by_name)}</bdi>, ${ago(f.created_at)}${o.project && f.project_name ? ` · ${projectLink(f.project_name, f.project_id, 'papers', f.project_visible)}` : ''}${o.scope ? ` · ${f.department_id ? `<bdi>${esc(f.department_name)}</bdi>` : 'All departments'}` : ''}</div>${seenLine(f)}</div>
+    <div class="muted small ellipsis"><bdi>${esc(f.original_name)}</bdi> · ${fmtSize(f.size)} · <bdi>${esc(f.uploaded_by_name)}</bdi>, ${ago(f.created_at)}${o.project && f.project_name ? ` · ${projectLink(f.project_name, f.project_id, 'papers', f.project_visible)}` : ''}${o.scope ? ` · ${f.department_id ? `<bdi>${esc(f.department_name)}</bdi>` : 'All departments'}` : ''}</div>${seenOf('file', f)}</div>
     <div class="row"><a class="btn sm" href="/api/files/${f.id}/view" target="_blank" rel="noopener">View</a><a class="btn sm" href="/api/files/${f.id}/download">Download</a>${canDelete ? `<button class="btn sm quiet danger" data-act="file-del" data-id="${f.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div>`;
 }
 const LOG_KIND = { call_in: 'Incoming call', call_out: 'Outgoing call', visit: 'Visit', paper: 'Paper received', other: 'Other' };

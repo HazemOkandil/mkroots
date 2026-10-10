@@ -1271,7 +1271,7 @@ function serveFile(ctx, mode) {
   if (!fileAccess(ctx.user, f)) forbid();
   const full = path.join(UPLOAD_DIR, f.stored_name);
   if (!fs.existsSync(full)) notFound('The file is missing from disk.');
-  recordView('file', f.id, ctx.user.id); // C8 "Seen by": viewing or downloading is opening a file (only the first time is kept)
+  recordView('file', f.id, ctx.user.id, f.created_at); // C8 "Seen by": viewing or downloading is opening a file (only the first time is kept)
   const akey = `${ctx.user.id}:${f.id}:${mode}`, last = recentAccess.get(akey) || 0;
   if (Date.now() - last > 60000) {
     recentAccess.set(akey, Date.now());
@@ -1481,32 +1481,38 @@ route('POST', '/api/notifications/read', (ctx) => {
 });
 
 // ---------------------------------------------------------------- C8 "Seen by" (acceptance round 1, Task A5)
-// Opening an item records (item, person, first time) in item_views, once per person. "Opening" has one meaning, shared with the urgent
-// alerts (C7): a request, problem or submission is opened when its row is drawn in its own list or in the project drawer (the [data-opens]
-// lists), and the app then sends POST /api/seen; a file (paper or document) is opened when it is viewed or downloaded, which serveFile records
-// itself. Only items the person may open are recorded, by the same rules as the pages that list them (never the app's word).
-const SEEN_TYPES = ['request', 'problem', 'submission', 'file'];
-const SEEN_MAX = 500; // items in one POST /api/seen (the longest list on one page is 200 papers)
+// Opening an item records (item, person, first time) in item_views, once per person. "Opened" means the person really looked at it (ruling
+// R5), the same moment that clears its urgent alerts (C7): at least half of a request, problem or submission row on screen for 1 s in a visible
+// tab, or an explicit Open (the banner, a notification in the bell). The app then sends POST /api/seen. A file (paper or document) is opened
+// only when it is viewed or downloaded, which serveFile records itself (fix round M1: POST /api/seen does not take files). Only items the
+// person may open are recorded, by the same rules as the pages that list them (never the app's word).
+const SEEN_TYPES = ['request', 'problem', 'submission'];
+const SEEN_MAX = 500; // items in one POST /api/seen (the app sends at most 200)
 const idsJson = (ids) => JSON.stringify([...new Set(ids)]);
-// Which of these ids (all of one type) may this person open? One query per call, whatever the number of ids.
+// Which of these ids (all of one type) may this person open? A Map id -> since (the item's own start: a submission's submitted_at; '' for
+// requests and problems, which are never removed, so their ids are never reused). One query per call, whatever the number of ids.
 // request: the coordinator and CEO; its two departments (their Requests pages); the department of its project (the project drawer).
 // problem: the coordinator and CEO; its department and the one it was escalated to; the department of its project.
-// submission: whoever may open its project (canAccessDept). file: fileAccess, the rule of serveFile.
+// submission: whoever may open its project (canAccessDept).
 function openableIds(u, type, ids) {
-  const ok = new Set(); if (!ids.length) return ok;
+  const ok = new Map(); if (!ids.length) return ok;
   const list = `(SELECT value FROM json_each(?))`;
-  if (type === 'file') { for (const f of q.all(`SELECT * FROM files WHERE id IN ${list}`, idsJson(ids))) if (fileAccess(u, f)) ok.add(f.id); return ok; }
   if (type === 'submission') {
-    for (const s of q.all(`SELECT s.id, p.department_id FROM submissions s JOIN projects p ON p.id=s.project_id WHERE s.id IN ${list}`, idsJson(ids))) if (canAccessDept(u, s.department_id)) ok.add(s.id);
+    for (const s of q.all(`SELECT s.id, s.submitted_at, p.department_id FROM submissions s JOIN projects p ON p.id=s.project_id WHERE s.id IN ${list}`, idsJson(ids)))
+      if (canAccessDept(u, s.department_id)) ok.set(s.id, s.submitted_at || '');
     return ok;
   }
   const [tbl, a, b] = type === 'request' ? ['requests', 'from_department_id', 'to_department_id'] : ['escalations', 'department_id', 'escalated_to_department_id'];
   for (const r of q.all(`SELECT x.id, x.${a} AS a, x.${b} AS b, p.department_id AS pd FROM ${tbl} x LEFT JOIN projects p ON p.id=x.project_id WHERE x.id IN ${list}`, idsJson(ids)))
-    if (isOversight(u) || (u.department_id != null && [r.a, r.b, r.pd].includes(u.department_id))) ok.add(r.id);
+    if (isOversight(u) || (u.department_id != null && [r.a, r.b, r.pd].includes(u.department_id))) ok.set(r.id, '');
   return ok;
 }
-const seenStmt = () => db.prepare(`INSERT OR IGNORE INTO item_views (entity_type,entity_id,user_id,first_at) VALUES (?,?,?,?)`);
-const recordView = (type, id, uid) => seenStmt().run(type, id, uid, now()); // access already checked by the caller
+// The first open is kept (a second open changes nothing), except over a row older than the item itself: that row belongs to an older item
+// whose id SQLite gave to this one (a removed submission or file) and is never shown, so it is refreshed to now (fix round I1). Nothing is
+// deleted. .changes is 1 when a row was written (new or refreshed), 0 when the first open was already there.
+const seenUpsert = db.prepare(`INSERT INTO item_views (entity_type,entity_id,user_id,first_at) VALUES (?,?,?,?)
+  ON CONFLICT(entity_type,entity_id,user_id) DO UPDATE SET first_at=excluded.first_at WHERE item_views.first_at < ?`);
+const recordView = (type, id, uid, since = '', at = now()) => Number(seenUpsert.run(type, id, uid, at, since || '').changes); // access already checked by the caller
 // Who receives an item's seen_by list (C8): the sender or uploader, the lead(s) of the departments involved, the coordinator and the CEO.
 // A department with no lead adds nobody (its members never get the list; the coordinator and CEO always do).
 const seenAudience = (u, m) => isOversight(u) || u.id === m.author || (u.role === 'lead' && u.department_id != null && m.depts.includes(u.department_id));
@@ -1540,16 +1546,16 @@ route('POST', '/api/seen', (ctx) => {
   const byType = new Map();
   for (const it of items) {
     const t = it && typeof it === 'object' ? it.entity_type : undefined, id = it && typeof it === 'object' ? posId(it.entity_id) : null;
-    if (!SEEN_TYPES.includes(t) || !id) bad('Name the request, problem, submission or file that was opened.');
+    if (!SEEN_TYPES.includes(t) || !id) bad('Name the request, problem or submission that was opened.');
     if (!byType.has(t)) byType.set(t, new Set()); byType.get(t).add(id);
   }
-  let recorded = 0, refused = 0;
+  let recorded = 0, refused = 0; // recorded: rows actually written (a first open, or a refreshed stale one)
   tx(() => {
-    const st = seenStmt(), at = now();
+    const at = now();
     for (const [t, set] of byType) {
       const ok = openableIds(ctx.user, t, [...set]);
-      for (const id of ok) st.run(t, id, ctx.user.id, at);
-      recorded += ok.size; refused += set.size - ok.size;
+      for (const [id, since] of ok) recorded += recordView(t, id, ctx.user.id, since, at);
+      refused += set.size - ok.size;
     }
   });
   if (one && refused) forbid();
