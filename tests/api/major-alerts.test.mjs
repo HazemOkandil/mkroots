@@ -249,7 +249,8 @@ test('email: urgent alerts are emailed only when email is set up and the person 
     assert.ok(decodeBody(msg).includes('Urgent mail check'));
     await wait(600);
     assert.equal(to('quiet.lead@mk-roots.com').length, 0, 'email off: no email');
-    assert.equal(withDb(live.dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications n JOIN users u ON u.id=n.user_id WHERE u.email='outside.lead@partner.test' AND n.major=1 AND n.title LIKE '%Urgent mail check'`).get().n), 1, 'the outside lead did get the urgent alert in the app');
+    assert.equal(withDb(live.dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications n JOIN users u ON u.id=n.user_id WHERE u.email='outside.lead@partner.test' AND n.title LIKE '%Urgent mail check'`).get().n), 0,
+      'ruling F25: the outside lead cannot sign in, so they are not counted as a lead and get nothing in the app');
     assert.equal(smtp.messages.filter((m) => /partner\.test/.test(m)).length, 0, 'an address outside the company domains gets no urgent email');
     assert.equal(smtp.messages.length, 1, 'one email in all (demo @dentflow.local people and the coordinator get none)');
 
@@ -266,4 +267,61 @@ test('email: urgent alerts are emailed only when email is set up and the person 
     assert.doesNotMatch(Buffer.from(/^Subject: =\?UTF-8\?B\?([^?]+)\?=/m.exec(plain)[1], 'base64').toString('utf8'), /^Roots · Urgent:/);
     assert.deepEqual(live.errors(), []);
   } finally { await smtp.close(); await live.stop(); }
+});
+
+// Ruling F21 (final review): only 1.2 reads urgent alerts when their item is dealt with (R1). Work handled while 1.2 was not running (a day on
+// 1.1 after a rollback) left them unread, so they came back as red banners. Every start now reads the urgent alerts whose item no longer
+// waits, and touches nothing else; a second start changes nothing.
+test('F21: every start reads the urgent alerts of items dealt with while 1.2 was not running (idempotent)', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs'); const { tmpdir } = await import('node:os'); const { join } = await import('node:path');
+  const dataDir = mkdtempSync(join(tmpdir(), 'dentflow-f21-'));
+  let d;
+  try {
+    d = await startDemo({ dataDir });
+    const [a, sl, dl, dm] = [await as(d, 'admin'), await as(d, 'slead'), await as(d, 'dlead'), await as(d, 'dmem')];
+    const p = (await createProject(a, { name: 'F21 project', department_id: DESIGN })).json.id;
+    const ok = (r) => { assert.equal(r.status, 200, r.text); return r.json.id; };
+    const it = {
+      reqDone: ok(await sl.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'F21 accepted on 1.1', urgency: 4 })),
+      reqOpen: ok(await sl.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'F21 still open', urgency: 4 })),
+      probDone: ok(await dm.req('POST', '/api/escalations', { project_id: p, title: 'F21 problem resolved on 1.1', urgency: 4 })),
+      probOpen: ok(await dm.req('POST', '/api/escalations', { project_id: p, title: 'F21 problem still open', urgency: 4 })),
+      subDone: ok(await dm.req('POST', `/api/projects/${p}/submissions`, { name: 'F21 verified on 1.1', signature: SIG, signature_name: dm.name })),
+      subWaiting: ok(await dm.req('POST', `/api/projects/${p}/submissions`, { name: 'F21 still waiting', signature: SIG, signature_name: dm.name })),
+      subReturned: ok(await dm.req('POST', `/api/projects/${p}/submissions`, { name: 'F21 still returned', signature: SIG, signature_name: dm.name })),
+      subRemoved: ok(await dm.req('POST', `/api/projects/${p}/submissions`, { name: 'F21 returned, then removed on 1.1', signature: SIG, signature_name: dm.name })),
+    };
+    for (const s of [it.subReturned, it.subRemoved]) assert.equal((await dl.req('POST', `/api/submissions/${s}/return`, { note: 'F21 redo' })).status, 200);
+    // two journal entries waiting to be posted (the demo's own drafts), each with the urgent alert entryWaiting() writes
+    const drafts = withDb(dataDir, (db) => db.prepare(`SELECT id FROM acc_entries WHERE status='draft' AND return_note='' ORDER BY id LIMIT 2`).all().map((r) => r.id));
+    assert.equal(drafts.length, 2);
+    const adminId = await me(a);
+    withDb(dataDir, (db) => { for (const e of drafts) db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,created_at,major,entity_type,entity_id) VALUES (?,?,?,?,?,0,?,1,'entry',?)`).run(adminId, 'entry', `Journal entry #${e} awaiting verification`, '', '#/finance/journal', new Date().toISOString(), e); });
+    await d.stop(); d = null;
+
+    // a day on 1.1: it changes the items and never the notifications
+    withDb(dataDir, (db) => {
+      db.prepare(`UPDATE requests SET status='accepted', accepted_by=resolved_by WHERE id=?`).run(it.reqDone);
+      db.prepare(`UPDATE escalations SET status='resolved' WHERE id=?`).run(it.probDone);
+      db.prepare(`UPDATE submissions SET status='verified' WHERE id=?`).run(it.subDone);
+      db.prepare(`DELETE FROM submissions WHERE id=?`).run(it.subRemoved);
+      db.prepare(`UPDATE acc_entries SET status='posted' WHERE id=?`).run(drafts[0]);
+    });
+    const unread = (t, id) => withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications WHERE read=0 AND major=1 AND entity_type=? AND entity_id=?`).get(t, id).n);
+    const total = () => withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n, SUM(read) r FROM notifications`).get());
+    for (const [t, id] of [['request', it.reqDone], ['problem', it.probDone], ['submission', it.subDone], ['submission', it.subRemoved], ['entry', drafts[0]]]) assert.ok(unread(t, id) > 0, `fixture: ${t} ${id} still alerts`);
+
+    d = await startDemo({ dataDir });
+    for (const [t, id] of [['request', it.reqDone], ['problem', it.probDone], ['submission', it.subDone], ['submission', it.subRemoved], ['entry', drafts[0]]]) assert.equal(unread(t, id), 0, `${t} ${id} was dealt with: no urgent alert left`);
+    for (const [t, id] of [['request', it.reqOpen], ['problem', it.probOpen], ['submission', it.subWaiting], ['submission', it.subReturned], ['entry', drafts[1]]]) assert.ok(unread(t, id) > 0, `${t} ${id} still waits: its urgent alert stays`);
+    assert.equal(withDb(dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications WHERE major=1 AND read=1 AND read_at IS NULL`).get().n), 0, 'every row read here has its read_at');
+    const n1 = total();
+    await d.stop(); d = await startDemo({ dataDir });
+    assert.deepEqual(total(), n1, 'a second start changes nothing');
+    const lead = await as(d, 'dlead');
+    const major = (await lead.req('GET', '/api/notifications')).json.major;
+    assert.ok(!major.some((n) => (n.entity_type === 'request' && n.entity_id === it.reqDone) || (n.entity_type === 'problem' && n.entity_id === it.probDone) || (n.entity_type === 'submission' && n.entity_id === it.subDone)), 'the lead\'s banner no longer lists handled work');
+    assert.ok(major.some((n) => n.entity_type === 'request' && n.entity_id === it.reqOpen), 'and still lists what waits');
+    assert.deepEqual(d.errors(), []);
+  } finally { if (d) await d.stop(); rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });

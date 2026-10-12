@@ -19,8 +19,16 @@ const PEOPLE = ['admin', 'ceo', 'dlead', 'dmem', 'slead', 'smem', 'ilead', 'sale
 let demo; const c = {}; const id = {};
 const ALL = [...PEOPLE]; // everyone signed in now (people added by a test join it; a person switched off leaves it)
 
-// Everyone's notifications are marked read first, so ?unread=1 then holds only what the step under test sent.
-const quiet = async (...who) => { for (const w of (who.length ? who : ALL)) assert.equal((await c[w].req('POST', '/api/notifications/read', { all: true })).status, 200, w); };
+// Everyone's notifications are marked read first, so ?unread=1 then holds only what the step under test sent. Ruling F2 (final review):
+// "all" leaves urgent alerts unread, so those are read the way the app reads them, by opening their item.
+const quiet = async (...who) => {
+  for (const w of (who.length ? who : ALL)) {
+    assert.equal((await c[w].req('POST', '/api/notifications/read', { all: true })).status, 200, w);
+    for (let d = (await c[w].req('GET', '/api/notifications')).json; d.major.length; d = (await c[w].req('GET', '/api/notifications')).json) {
+      for (const n of d.major) assert.equal((await c[w].req('POST', '/api/notifications/read', n.entity_type ? { entity_type: n.entity_type, entity_id: n.entity_id } : { ids: [n.id] })).status, 200, w);
+    }
+  }
+};
 const unread = async (w) => (await c[w].req('GET', '/api/notifications?unread=1')).json.notifications;
 const got = async (w, re) => (await unread(w)).filter((n) => re.test(n.title));
 const one = async (w, re) => { const l = await got(w, re); assert.equal(l.length, 1, `${w}: exactly one ${re} in ${JSON.stringify((await unread(w)).map((n) => n.title))}`); return l[0]; };

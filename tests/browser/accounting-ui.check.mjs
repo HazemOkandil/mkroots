@@ -466,3 +466,39 @@ test('phone (390): the Finance menu items carry visible words, in Arabic and Eng
     assert.deepEqual(realErrors(page), []);
   } finally { await page.close(); }
 });
+
+// F6 (final review): the urgent banner lives outside the page, so it was English on the Arabic Finance and accounting screens (ruling R4 makes
+// "journal entry waiting to be posted" urgent for accounting leads). There it is now Arabic and right to left, with no Latin words; when
+// Finance is switched to English, it is English again.
+test('F6: the urgent banner is Arabic on an Arabic accounting screen, with no Latin words; English when Finance is English', { timeout: 120000 }, async () => {
+  const admin = await as(demo, 'admin'), acc = await as(demo, 'acc');
+  const accId = (await acc.req('GET', '/api/me')).json.user.id;
+  const acct = (n) => A.accounts.find((a) => a.number === n).id, today = new Date().toISOString().slice(0, 10);
+  assert.equal((await admin.req('PATCH', `/api/users/${accId}`, { role: 'lead' })).status, 200); // an accounting lead: entries waiting to be posted are urgent (R4)
+  try {
+    withDb(demo.dataDir, (db) => db.prepare(`UPDATE notifications SET read=1, read_at=? WHERE user_id=? AND read=0`).run(new Date().toISOString(), accId));
+    for (const memo of ['F6 first entry', 'F6 second entry']) {
+      const r = await ceo.req('POST', '/api/acc/entries', { date: today, memo, lines: [{ account_id: acct('1232'), debit: 10 }, { account_id: acct('3111'), credit: 10 }] });
+      assert.equal(r.status, 200, r.text);
+    }
+    const page = await openApp('acc');
+    try {
+      await openFinance(page, 'ar', 'overview');
+      await page.waitFor(`document.querySelector('#major-alert [data-act=major-open]')?.textContent.trim() === 'فتح'`, 10000);
+      const b = await page.eval(`(() => { const m = document.querySelector('#major-alert'); return { dir: m.getAttribute('dir'), lang: m.getAttribute('lang'), open: m.querySelector('[data-act=major-open]').textContent.trim(),
+        all: m.querySelector('[data-act=major-all]')?.textContent.trim(), text: m.textContent.replace(/\\s+/g, ' ').trim() }; })()`);
+      assert.deepEqual([b.dir, b.lang, b.open, b.all], ['rtl', 'ar', 'فتح', 'عرض الكل'], J(b));
+      assert.deepEqual(await page.eval(LATIN_AUDIT(['#major-alert'])), [], 'no Latin words in the banner: ' + b.text);
+      assert.match(b.text, /[؀-ۿ]/, 'Arabic text');
+      // the journal in Arabic: the same
+      await openFinance(page, 'ar', 'journal');
+      assert.deepEqual(await page.eval(LATIN_AUDIT(['#major-alert'])), []);
+      // Finance in English: the banner is English again
+      await openFinance(page, 'en', 'overview');
+      await page.waitFor(`document.querySelector('#major-alert [data-act=major-open]')?.textContent.trim() === 'Open'`, 5000);
+      assert.notEqual(await page.eval(`document.querySelector('#major-alert').getAttribute('dir')`), 'rtl');
+      assert.equal(await page.eval(`document.querySelector('#major-alert [data-act=major-all]').textContent.trim()`), 'Show all');
+      assert.deepEqual(realErrors(page), []);
+    } finally { await page.close(); }
+  } finally { assert.equal((await admin.req('PATCH', `/api/users/${accId}`, { role: 'member' })).status, 200); }
+});

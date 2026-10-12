@@ -70,7 +70,8 @@ if (firstUnread) { await req('dmem', 'POST', '/api/notifications/read', { ids: [
 const other = (await req('smem', 'GET', '/api/notifications')).json; const ou = other.unread; const oid = other.notifications.find((x) => !x.read);
 if (oid) { await req('dmem', 'POST', '/api/notifications/read', { ids: [oid.id] }); check('cannot mark another user\'s notification', (await req('smem', 'GET', '/api/notifications')).json.unread === ou); }
 await req('dmem', 'POST', '/api/notifications/read', { all: true }); n = (await req('dmem', 'GET', '/api/notifications')).json; const me = (await req('dmem', 'GET', '/api/me')).json;
-check('mark all read -> 0 and /api/me agrees', n.unread === 0 && me.unread === 0, `${n.unread}/${me.unread}`);
+// ruling F2 (final review): "all" leaves urgent alerts unread (they go when their item is opened), so only those are left
+check('mark all read -> only urgent alerts left and /api/me agrees', n.unread === (n.major_unread ?? 0) && me.unread === n.unread, `${n.unread}/${n.major_unread}/${me.unread}`);
 
 // --- archived projects
 expectStatus('CEO archives QA sales project', await req('ceo', 'PATCH', `/api/projects/${P.sales}`, { archived: true }), 200);

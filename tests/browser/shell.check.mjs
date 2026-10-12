@@ -582,6 +582,15 @@ test('Team section: landing never puts anyone on a hidden Team tab', { timeout: 
   try {
     await openHash(page, `#/dept/${dep}/team`, `!!document.querySelector('#app .topbar')`);
     assert.match(await page.eval(`document.querySelector('#app').innerText`), /Nothing to show in Team Only Lab/);
+    assert.match(await page.eval(`document.querySelector('#app').innerText`), /Add people in Setup, under People\./);
+    assert.deepEqual(clean(page), []);
+  } finally { await page.close(); }
+  // F19 (final review): the CEO has no People tab in Setup (only the coordinator manages people), so the CEO is told who does it
+  page = await open('ceo');
+  try {
+    await openHash(page, `#/dept/${dep}`, `!!document.querySelector('#app .topbar') && /Nothing to show in Team Only Lab/.test(document.querySelector('#app').innerText)`);
+    const t = await page.eval(`document.querySelector('#app').innerText`);
+    assert.match(t, /The coordinator adds people\./); assert.ok(!/Add people in Setup/.test(t), t);
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
   // a second person joins: Team is the department's first tool, and the lead lands on it
@@ -606,4 +615,11 @@ test('a department whose tools all live inside projects shows "Nothing to show",
     assert.equal((await tabHrefs(page)).length, 0);
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
+  // F19 (final review): Departments & tools is the coordinator's tab too, so the CEO is told who switches tools on
+  const ceoPage = await open('ceo');
+  try {
+    await openHash(ceoPage, `#/dept/${dep}`, `!!document.querySelector('#app .topbar') && /Project Tools Only/.test(document.querySelector('#app').innerText)`);
+    const t = await ceoPage.eval(`document.querySelector('#app').innerText`);
+    assert.match(t, /The coordinator switches tools on\./); assert.ok(!/Switch tools on in Setup/.test(t), t);
+  } finally { await ceoPage.close(); }
 });

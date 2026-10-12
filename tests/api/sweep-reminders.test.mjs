@@ -168,6 +168,33 @@ test('the 300-per-person cap removes the oldest READ notifications first, then t
   assert.deepEqual(counts(), { ...before, notifications: before.notifications - 10 }, 'only those 10 notifications went; every other table is unchanged');
 });
 
+// Ruling F20 (final review): the cap never deletes an unread urgent (major) notification. Its item is still waiting (R1 reads it once the item
+// is dealt with), so the red banner, the sound and the menu count stay; the oldest everyday notifications go instead.
+test('F20: the cap never removes an unread urgent alert, however old; the oldest everyday ones go in its place', async () => {
+  const sales = await newUser(demo, admin, { role: 'member', department_id: salesId });
+  const { fx, before } = fixture((d) => {
+    const o = { fill: [] };
+    o.urgent = Number(d.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,created_at,major,entity_type,entity_id) VALUES (?,?,?,?,?,0,?,1,'request',?)`)
+      .run(sales.id, 'request', 'F20 old urgent', '', `#/dept/${salesId}/requests`, iso(20 * DAY), 990001).lastInsertRowid);
+    o.readUrgent = Number(d.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,read_at,created_at,major,entity_type,entity_id) VALUES (?,?,?,?,?,1,?,?,1,'request',?)`)
+      .run(sales.id, 'request', 'F20 read urgent', '', `#/dept/${salesId}/requests`, iso(H), iso(19 * DAY), 990002).lastInsertRowid);
+    const have = d.prepare(`SELECT COUNT(*) n FROM notifications WHERE user_id=?`).get(sales.id).n;
+    for (let i = 0; i < 302 - have; i++) o.fill.push(addNotif(d, sales.id, { read: 0, created_at: iso(DAY - i * 1000), title: 'F20 fill ' + i }));
+    o.total = d.prepare(`SELECT COUNT(*) n FROM notifications WHERE user_id=?`).get(sales.id).n;
+    return o;
+  });
+  assert.equal(fx.total, 302);
+  const rowsOf = (uid) => db((d) => d.prepare(`SELECT id FROM notifications WHERE user_id=?`).all(uid));
+  await until(() => rowsOf(sales.id).length === 300, 'the person is trimmed to 300');
+  await quiet();
+  const left = new Set(rowsOf(sales.id).map((r) => r.id));
+  assert.equal(left.size, 300);
+  assert.ok(left.has(fx.urgent), 'the unread urgent alert stays, though it is the oldest row');
+  assert.ok(!left.has(fx.readUrgent), 'a READ urgent row is an ordinary read row: it goes first');
+  assert.ok(!left.has(fx.fill[0]), 'then the oldest everyday unread one');
+  assert.deepEqual(counts(), { ...before, notifications: before.notifications - 2 });
+});
+
 test('an open request gets no reminder before 12 h, one urgent reminder at 12 h (lead, tagged person, coordinator), and never a second', async () => {
   const r = await slead.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'A3 unanswered', tagged_user_id: ids.dmem });
   assert.equal(r.status, 200, r.text);

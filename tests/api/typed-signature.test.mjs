@@ -12,6 +12,9 @@ import { NAME_CASES } from '../helpers/name-cases.mjs';
 
 const MISMATCH = (name) => `Type your name exactly as it is on your account: ${name}.`;
 const EMPTY = 'Type your full name to sign.';
+// Ruling F2 (final review): a request with no signature_name at all comes from a page still running the old (1.1) code, which has no box to
+// type a name in; it is told to reload instead of being asked to type.
+const OLD_PAGE = 'Roots was updated. Press F5 to reload this page, then sign again.';
 const NOUR = 'Nour (Designer)';
 // a real 1200x400 PNG like the one the page renders (a transparent canvas with a few strokes of ink)
 function realPng() {
@@ -36,7 +39,11 @@ test('sign on: the typed name is checked against the account name, and stored wi
   const p = await newProject('Typed sign on');
   const before = count('project_members');
   let r = await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG });
-  assert.equal(r.status, 400, 'no typed name: refused'); assert.equal(r.json.error, EMPTY);
+  assert.equal(r.status, 400, 'no typed name: refused'); assert.equal(r.json.error, OLD_PAGE, 'F2: no signature_name at all: an old page, told to reload');
+  r = await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: null });
+  assert.equal(r.status, 400); assert.equal(r.json.error, OLD_PAGE);
+  r = await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: '' });
+  assert.equal(r.status, 400); assert.equal(r.json.error, EMPTY, 'an empty box on the new page: type your name');
   r = await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: '   ' });
   assert.equal(r.status, 400); assert.equal(r.json.error, EMPTY);
   r = await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: 'Taher (Design lead)' });
@@ -64,6 +71,8 @@ test('submission: the typed name is checked and stored; a mismatch writes nothin
   let r = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Typed work', signature: PNG, signature_name: 'Nour' });
   assert.equal(r.status, 400); assert.equal(r.json.error, MISMATCH(NOUR));
   r = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Typed work', signature: PNG });
+  assert.equal(r.status, 400); assert.equal(r.json.error, OLD_PAGE, 'F2: an old page submitting a drawn signature is told to reload');
+  r = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Typed work', signature: PNG, signature_name: '' });
   assert.equal(r.status, 400); assert.equal(r.json.error, EMPTY);
   assert.equal(count('submissions'), before);
   r = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Typed work', signature: PNG, signature_name: 'NOUR (DESIGNER)' });

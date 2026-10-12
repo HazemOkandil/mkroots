@@ -482,10 +482,25 @@ test('Company email only (C5): Email tab saves normalised domains and says how m
     await page.eval(`(() => { const i = document.querySelector('form[data-form=settings-email2] [name=email_domains]'); i.value = ''; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await page.type('form[data-form=settings-email2] [name=email_domains]', ' @MK-Roots.com , dentflow.local ');
     assert.equal(await page.eval(`import('/js/core.js').then((m) => m.S.dirty)`), true, 'typing in the field marks the page as having unsaved changes (the Task 29 guard)');
-    const from = page.requests.length;
+    // F22 (final review): the narrower list would shut someone out, so the page asks first, naming how many; Cancel saves nothing and keeps
+    // what was typed; "Save anyway" saves
+    const ASK = "1 account will be signed out and can't sign in until its email is changed or this list is corrected.";
+    let from = page.requests.length;
     await page.click('form[data-form=settings-email2] [type=submit]');
+    await page.waitFor(`!!document.querySelector('#modal-root #confirm-ok')`, 6000);
+    assert.equal(await text(page, '#modal-root .lead'), ASK);
+    assert.equal(await text(page, '#modal-root #confirm-ok'), 'Save anyway');
+    await page.click('#modal-root [data-act=modal-close]');
+    await page.waitFor(`!document.querySelector('#modal-root .modal')`, 3000);
+    assert.equal((await admin.req('GET', '/api/settings')).json.email_domains, DEMO_DOMAINS + ',partner.test', 'Cancel: nothing saved');
+    assert.equal(await page.eval(`document.querySelector('form[data-form=settings-email2] [name=email_domains]').value`), ' @MK-Roots.com , dentflow.local ', 'and the typed list stays');
+    assert.equal(writes(page, from, /\/api\/settings$/).length, 1, 'only the dry run was sent');
+    from = page.requests.length;
+    await page.click('form[data-form=settings-email2] [type=submit]');
+    await page.waitFor(`!!document.querySelector('#modal-root #confirm-ok')`, 6000);
+    await page.click('#modal-root #confirm-ok');
     await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.trim() === "Saved. 1 account can't sign in until the email is changed (see People).")`, 6000);
-    assert.equal(writes(page, from, /\/api\/settings$/).length, 1, 'one PATCH');
+    assert.equal(writes(page, from, /\/api\/settings$/).length, 2, 'the dry run, then one PATCH that saves');
     assert.equal((await admin.req('GET', '/api/settings')).json.email_domains, DEMO_DOMAINS);
     // an empty list is refused by the server, nothing changes (the browser's own "required" is lifted to reach the server)
     await goHash(page, '#/setup/email', `!!document.querySelector('form[data-form=settings-email2] [name=email_domains]')`);

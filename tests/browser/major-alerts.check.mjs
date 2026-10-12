@@ -6,7 +6,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as } from '../helpers/client.mjs';
+import { as, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn, signOut, noHorizontalScroll } from './ui.mjs';
@@ -360,5 +360,253 @@ test('R5: the banner stays while the item\'s row is drawn but off screen, and go
     assert.deepEqual(await page.eval('window.__reads'), [{ entity_type: 'request', entity_id: rid }]);
     assert.equal(unreadMajor(ids.dmem), 0);
     assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e)), []);
+  } finally { await page.close(); }
+});
+
+// ---------------------------------------------------------------- final review (F1, F3, F4, F5, F7, F8)
+const SITE = 2;
+const quietAll = (uid) => withDb(demo.dataDir, (db) => db.prepare(`UPDATE notifications SET read=1, read_at=? WHERE user_id=? AND read=0`).run(new Date().toISOString(), uid));
+const uidOf = async (who) => (await (await as(demo, who)).req('GET', '/api/me')).json.user.id;
+let adminC = null;
+const projectName = async (pid) => { adminC ||= await as(demo, 'admin'); return (await adminC.req('GET', `/api/projects/${pid}`)).json.project.name; };
+const toastSays = (re) => `[...document.querySelectorAll('#toast-root .toast')].some((t) => ${re}.test(t.textContent))`;
+// a Design Requests page long enough to scroll (the checks below need rows below the fold), whatever ran before
+const longDesignList = async () => {
+  const open = withDb(demo.dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM requests WHERE to_department_id=? AND status='open' AND urgency>1`).get(DESIGN).n);
+  for (let i = open; i < 20; i++) await ask(`Long list filler ${i}`, { urgency: 5 });
+  quietAll(ids.dlead);
+};
+
+// F1: the banner sits above dialogs, and its Open used to move the project drawer behind an open Edit dialog, which then saved into the other
+// project. Now Open waits: the dialog and the drawer stay as they are, and the item opens once the dialog closes.
+test('F1: Open on the banner while a dialog is open waits for the dialog to close; the dialog saves into its own project', { timeout: 120000 }, async () => {
+  const lead = await as(demo, 'dlead'), mem = await as(demo, 'dmem');
+  const pA = (await createProject(lead, { name: 'F1 Full Arch #077', department_id: DESIGN })).json.id;
+  const pB = (await createProject(lead, { name: 'F1 Implant Bridge #118', department_id: DESIGN })).json.id;
+  assert.ok(pA && pB);
+  quietAll(ids.dlead);
+  const page = await open('dlead');
+  try {
+    await page.eval(`location.hash = '#/project/${pA}'`);
+    await page.waitFor(`document.querySelector('#drawer-title')?.textContent === 'F1 Full Arch #077'`, 8000);
+    await page.click('[data-act=edit-project]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=edit-project]') && document.activeElement?.closest?.('#modal-root form') !== null`, 5000);
+    await page.type('#modal-root form[data-form=edit-project] [name=name]', 'F1 Full Arch #077 (edited)');
+    const prob = await mem.req('POST', '/api/escalations', { project_id: pB, title: 'F1 crack on the bridge', urgency: 4 });
+    assert.equal(prob.status, 200, prob.text);
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('F1 crack on the bridge')`, 8000);
+    await page.click('#major-alert [data-act=major-open]');
+    await page.waitFor(toastSays(/opens when you close this window/i), 3000);
+    await sleep(1500);
+    const st = await page.eval(`({ title: document.querySelector('#drawer-title')?.textContent, hash: location.hash, dialog: !!document.querySelector('#modal-root form[data-form=edit-project]'),
+      typed: document.querySelector('#modal-root [name=name]')?.value, banner: (document.querySelector('#major-alert')?.textContent || '') })`);
+    assert.deepEqual([st.title, st.hash, st.dialog, st.typed], ['F1 Full Arch #077', `#/project/${pA}`, true, 'F1 Full Arch #077 (edited)'], 'nothing moved under the dialog: ' + JSON.stringify(st));
+    assert.ok(st.banner.includes('F1 crack on the bridge'), 'the alert is still there until it really opens');
+    await page.click('#modal-root form[data-form=edit-project] [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root .modal')`, 5000);
+    // the dialog closed: now the item opens
+    await page.waitFor(`location.hash.startsWith('#/project/${pB}') && document.querySelector('#drawer-title')?.textContent === 'F1 Implant Bridge #118'`, 8000);
+    await page.waitFor(`!(document.querySelector('#major-alert')?.textContent || '').includes('F1 crack on the bridge')`, 5000);
+    await page.settle(); await sleep(500);
+    assert.equal(await page.eval(`document.querySelector('#drawer-title')?.textContent`), 'F1 Implant Bridge #118', 'and it stays on that project');
+    assert.equal(await projectName(pA), 'F1 Full Arch #077 (edited)', 'the edit went to the project the dialog was opened for');
+    assert.equal(await projectName(pB), 'F1 Implant Bridge #118', 'the other project is untouched');
+    assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e)), []);
+  } finally { await page.close(); }
+});
+
+// F1, second guard: anything else that moves the drawer under an open project dialog (Back/Forward, a typed address) can never make it save
+// into the other project. The dialog keeps the project it was opened for; Save refuses, keeps the typed text and writes nothing.
+test('F1: a project dialog keeps its own project; with another project opened behind it, Save writes nothing and says why', { timeout: 120000 }, async () => {
+  const lead = await as(demo, 'dlead');
+  const pA = (await createProject(lead, { name: 'F1 guard A', department_id: DESIGN })).json.id;
+  const pB = (await createProject(lead, { name: 'F1 guard B', department_id: DESIGN })).json.id;
+  const page = await open('dlead');
+  try {
+    await page.eval(`location.hash = '#/project/${pA}'`);
+    await page.waitFor(`document.querySelector('#drawer-title')?.textContent === 'F1 guard A'`, 8000);
+    await page.click('[data-act=edit-project]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=edit-project]') && document.activeElement?.closest?.('#modal-root form') !== null`, 5000);
+    await page.type('#modal-root form[data-form=edit-project] [name=name]', 'F1 guard A (edited)');
+    await page.eval(`location.hash = '#/project/${pB}'`); // as the browser's Back or Forward would
+    await page.waitFor(`document.querySelector('#drawer-title')?.textContent === 'F1 guard B'`, 8000);
+    await page.click('#modal-root form[data-form=edit-project] [type=submit]');
+    await page.waitFor(`(document.querySelector('#modal-root .form-error')?.textContent || '') !== ''`, 5000);
+    assert.equal(await page.eval(`document.querySelector('#modal-root .form-error').textContent`), 'Nothing was saved: another project opened behind this window. Press Back to return to F1 guard A, then save again.');
+    assert.equal(await page.eval(`document.querySelector('#modal-root [name=name]').value`), 'F1 guard A (edited)', 'the typed text stays');
+    assert.equal(await projectName(pA), 'F1 guard A'); assert.equal(await projectName(pB), 'F1 guard B', 'nothing written');
+    // back on its own project, the same Save works
+    await page.eval(`location.hash = '#/project/${pA}'`);
+    await page.waitFor(`document.querySelector('#drawer-title')?.textContent === 'F1 guard A'`, 8000);
+    await page.click('#modal-root form[data-form=edit-project] [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root .modal')`, 5000);
+    assert.equal(await projectName(pA), 'F1 guard A (edited)'); assert.equal(await projectName(pB), 'F1 guard B');
+  } finally { await page.close(); }
+});
+
+// F3: Show all opened the bell panel inside the top bar, under the project drawer and the phone menu, and did nothing on Finance (no bell
+// there). Now it closes the drawer and the phone menu first, and from Finance goes to a page that has the list.
+test('F3: Show all shows the list on top: over a project drawer, from the phone menu and from Finance', { timeout: 150000 }, async () => {
+  const ceoId = await uidOf('ceo'); quietAll(ceoId);
+  // two urgent alerts for the CEO (fixture: rows as notify() writes them, about two real open requests)
+  const reqIds = [await ask('F3 first request'), await ask('F3 second request')]; quietAll(ids.dlead);
+  withDb(demo.dataDir, (db) => { const st = db.prepare(`INSERT INTO notifications (user_id,type,title,body,link,read,created_at,major,entity_type,entity_id) VALUES (?,?,?,?,?,0,?,1,'request',?)`);
+    reqIds.forEach((rid, i) => st.run(ceoId, 'request', `F3 urgent ${i}`, '', `#/dept/${DESIGN}/requests`, new Date(Date.now() + i).toISOString(), rid)); });
+  const pid = withDb(demo.dataDir, (db) => db.prepare(`SELECT id FROM projects WHERE department_id=? AND archived=0 ORDER BY id LIMIT 1`).get(DESIGN).id);
+  const onTop = `(() => { const p = document.querySelector('#notif-panel'); if (!p || p.classList.contains('hide')) return false; const r = p.getBoundingClientRect();
+    const t = document.elementFromPoint(r.left + r.width / 2, r.top + Math.min(r.height / 2, 60)); return !!t && p.contains(t) && p.contains(document.activeElement); })()`;
+  const page = await open('ceo');
+  try {
+    await page.waitFor(`!!document.querySelector('#major-alert [data-act=major-all]')`, 8000);
+    // over a project drawer
+    await page.eval(`location.hash = '#/project/${pid}'`);
+    await page.waitFor(`!!document.querySelector('#drawer-root .drawer')`, 8000);
+    await page.click('#major-alert [data-act=major-all]');
+    await page.waitFor(onTop, 6000);
+    assert.equal(await page.eval(`!!document.querySelector('#drawer-root').firstChild`), false, 'the drawer was closed first');
+    await page.click('[data-act=notif-close]');
+    // on Finance (no bell there): a page that has the list
+    await page.eval(`location.hash = '#/finance/overview'`);
+    await page.waitFor(`!!document.querySelector('.fin') && !!document.querySelector('#major-alert [data-act=major-all]')`, 10000);
+    await page.click('#major-alert [data-act=major-all]');
+    await page.waitFor(`!document.querySelector('.fin') && ${onTop}`, 8000);
+    await page.click('[data-act=notif-close]');
+    // from the open phone menu
+    await page.setViewport(390, 844, true); await sleep(300);
+    await page.click('.menu-btn');
+    await page.waitFor(`(() => { const b = document.querySelector('.rail-back'); return !!b && !b.classList.contains('hide') && b.getClientRects().length > 0; })()`, 3000);
+    await page.click('#major-alert [data-act=major-all]');
+    await page.waitFor(`(() => { const b = document.querySelector('.rail-back'); return !b || b.classList.contains('hide') || b.getClientRects().length === 0; })() && ${onTop}`, 6000);
+    assert.deepEqual(page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e)), []);
+  } finally { quietAll(ceoId); await page.close(); }
+});
+
+// F4: the banner adds room at the top of the page. It used to be taken away the moment the last alert went (1 s after its row came into
+// view, just as the person reached for Accept), so the whole page jumped up under the pointer. Now nothing the person is looking at moves.
+test('F4: at the top of a page, the row under the pointer does not move when the last urgent alert goes; the room is given back on the next page', { timeout: 120000 }, async () => {
+  const lead = await as(demo, 'dlead'), slt = await uidOf('slead'); quietAll(slt);
+  const r2 = await lead.req('POST', '/api/requests', { to_department_id: SITE, title: 'F4 top row', urgency: 4 });
+  assert.equal(r2.status, 200, r2.text);
+  const sp = await open('slead', { width: 1440, height: 2000 });
+  try {
+    await sp.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('F4 top row')`, 8000);
+    await sp.eval(`location.hash = '#/dept/${SITE}/requests'`);
+    const row = `document.querySelector('#app [data-entity="request:${r2.json.id}"]')`;
+    await sp.waitFor(`!!${row}`, 8000);
+    assert.equal(await sp.eval('scrollY'), 0);
+    const before = await sp.eval(`Math.round(${row}.getBoundingClientRect().top)`);
+    await sp.waitFor(`!document.querySelector('#major-alert')`, 5000);
+    await sleep(300);
+    assert.equal(await sp.eval(`Math.round(${row}.getBoundingClientRect().top)`), before, 'the row did not move up when the banner went');
+    const pad = () => sp.eval(`parseFloat(getComputedStyle(document.body).paddingTop)`);
+    const held = await pad();
+    await sp.eval(`location.hash = '#/dept/${SITE}'`);
+    await sp.waitFor(`!location.hash.endsWith('/requests') && !!document.querySelector('#app .topbar')`, 8000); await sp.settle();
+    assert.ok(await pad() < held, `the room is given back on the next page (${held} -> ${await pad()})`);
+  } finally { await sp.close(); }
+});
+
+test('F4: scrolled down a page, the row being read does not move when the banner goes or comes', { timeout: 150000 }, async () => {
+  await longDesignList();
+  // (a) scrolled down the Design requests: the last urgent row scrolled into view clears the banner; the row stays where it is
+  const rid = await ask('F4 bottom row', { urgency: 1 });
+  const page = await open('dlead', { width: 1440, height: 700 });
+  try {
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('F4 bottom row')`, 8000);
+    await page.eval(`location.hash = '#/dept/${DESIGN}/requests'`);
+    const row = `document.querySelector('#app [data-entity="request:${rid}"]')`;
+    await page.waitFor(`!!${row}`, 8000); await page.settle();
+    const top = () => page.eval(`Math.round(${row}.getBoundingClientRect().top)`);
+    await page.eval(`(() => { ${row}.scrollIntoView({ block: 'center' }); return true; })()`);
+    assert.ok(await page.eval('scrollY') > 0, 'the page is scrolled');
+    const before = await top();
+    await page.waitFor(`!document.querySelector('#major-alert')`, 5000);
+    await sleep(300);
+    assert.equal(await top(), before, 'the row did not jump when the banner went');
+    // (b) after moving to another page and back (the room is given back), a new urgent alert arrives while scrolled: the row stays put
+    await page.eval(`location.hash = '#/dept/${DESIGN}/team'`);
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/team'`, 8000); await page.settle();
+    await page.eval(`location.hash = '#/dept/${DESIGN}/requests'`);
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/requests' && !!${row}`, 8000); await page.settle();
+    await page.eval(`(() => { ${row}.scrollIntoView({ block: 'center' }); return true; })()`);
+    await sleep(300);
+    assert.ok(await page.eval('scrollY') > 0);
+    const before2 = await top();
+    const prob = await (await as(demo, 'dmem')).req('POST', '/api/escalations', { title: 'F4 arriving problem', department_id: DESIGN, urgency: 4 });
+    assert.equal(prob.status, 200, prob.text);
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('F4 arriving problem')`, 8000);
+    await page.settle(); await sleep(300);
+    assert.equal(await top(), before2, 'the row did not jump when the banner came');
+  } finally { await page.close(); }
+});
+
+// F5: Open replaced itself with the next alert's Open in the same place, so the second click of a double-click opened (and cleared, and
+// marked "Seen") the next alert too, before anyone had looked at it.
+test('F5: a double-click on Open opens one alert, never the next one as well', { timeout: 90000 }, async () => {
+  quietAll(ids.dlead);
+  for (const t of ['F5 first', 'F5 second', 'F5 third']) await ask(t);
+  const page = await open('dlead');
+  try {
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('3 urgent')`, 8000);
+    await page.eval(SPY);
+    const { x, y } = await page.eval(`(() => { const r = document.querySelector('#major-alert [data-act=major-open]').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()`);
+    const m = (type, clickCount) => page.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mousePressed' ? 1 : 0, clickCount });
+    await m('mouseMoved', 0); await m('mousePressed', 1); await m('mouseReleased', 1);
+    await sleep(120);
+    await m('mousePressed', 2); await m('mouseReleased', 2);
+    await sleep(600); // well before any row could count (1 s on screen)
+    const reads = (await page.eval('window.__reads')).filter((b) => b.entity_type);
+    assert.equal(reads.length, 1, 'one alert opened: ' + JSON.stringify(reads));
+  } finally { await page.close(); }
+});
+
+// F7: the automatic refresh (a new notification while nobody is touching the page) draws the new row on screen; it used to count as looked
+// at 1 s later, so the banner flashed for a second and "Seen by" named someone who was away. Now such a row waits for the person: a key,
+// a click, a touch, the wheel or the mouse moving.
+test('F7: a row drawn by the automatic refresh counts only after the person is back', { timeout: 120000 }, async () => {
+  quietAll(ids.dlead);
+  const page = await open('dlead');
+  try {
+    await page.eval(`location.hash = '#/dept/${DESIGN}/requests'`);
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/requests' && !!document.querySelector('#app [data-opens]')`, 8000);
+    await page.settle(); await sleep(1500);
+    await page.eval(SPY);
+    const rid = await ask('F7 while away', { urgency: 5 });
+    const row = `document.querySelector('#app [data-entity="request:${rid}"]')`;
+    await page.waitFor(`!!${row} && (document.querySelector('#major-alert')?.textContent || '').includes('F7 while away')`, 8000);
+    assert.equal(await page.eval(`(() => { const b = ${row}.getBoundingClientRect(); return b.top >= 0 && b.bottom <= innerHeight; })()`), true, 'the new row is on screen');
+    await sleep(2500);
+    assert.ok((await banner(page))?.text.includes('F7 while away'), 'nobody touched the page: the banner stays');
+    assert.equal((await page.eval('window.__reads')).filter((b) => b.entity_id === rid).length, 0, 'not read');
+    assert.equal(withDb(demo.dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM item_views WHERE entity_type='request' AND entity_id=?`).get(rid).n), 0, 'not "seen"');
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 700, y: 600, button: 'none' }); // the person is back: the mouse moves
+    await page.waitFor(`!(document.querySelector('#major-alert')?.textContent || '').includes('F7 while away')`, 4000);
+    assert.equal((await page.eval('window.__reads')).filter((b) => b.entity_id === rid).length, 1);
+  } finally { await page.close(); }
+});
+
+// F8: the sticky top bar, the TEST strip and the banner cover the top of the page; a row hidden under them used to count as on screen.
+test('F8: a row hidden under the sticky top bar and the banner does not count; out from under it, it does', { timeout: 120000 }, async () => {
+  await longDesignList();
+  for (let i = 0; i < 6; i++) await ask(`F8 room below ${i}`, { urgency: 1 }); // older rows of the same urgency come after it: room to scroll it up
+  quietAll(ids.dlead);
+  const rid = await ask('F8 under the header', { urgency: 1 });
+  const page = await open('dlead', { width: 1440, height: 700 });
+  try {
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('F8 under the header')`, 8000);
+    await page.eval(`location.hash = '#/dept/${DESIGN}/requests'`);
+    const row = `document.querySelector('#app [data-entity="request:${rid}"]')`;
+    await page.waitFor(`!!${row}`, 8000); await page.settle();
+    await page.eval(SPY);
+    // put the row right under the top bar (which sticks below the strip and the banner)
+    await page.eval(`(() => { const r = ${row}.getBoundingClientRect(), t = document.querySelector('#app .topbar').getBoundingClientRect(); window.scrollBy(0, r.top - t.top); return true; })()`);
+    await sleep(100);
+    const g = await page.eval(`(() => { const r = ${row}.getBoundingClientRect(), t = document.querySelector('#app .topbar').getBoundingClientRect(); return { r: [r.top, r.bottom], t: [t.top, t.bottom] }; })()`);
+    assert.ok(g.r[0] >= g.t[0] - 1 && g.r[1] <= g.t[1] + 1, 'the row is under the top bar: ' + JSON.stringify(g));
+    await sleep(1600);
+    assert.equal((await page.eval('window.__reads')).filter((b) => b.entity_id === rid).length, 0, 'hidden under the header: not opened');
+    assert.ok((await banner(page))?.text.includes('F8 under the header'));
+    await page.eval(`(() => { ${row}.scrollIntoView({ block: 'center' }); return true; })()`);
+    await page.waitFor(`!(document.querySelector('#major-alert')?.textContent || '').includes('F8 under the header')`, 4000);
   } finally { await page.close(); }
 });

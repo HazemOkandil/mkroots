@@ -5,6 +5,9 @@
 // Run: node --test tests/api/email-domain.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { startDemo } from '../helpers/demo-server.mjs';
 import { as, newUser, Client, ADMIN, DEMO, DEMO_PW } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
@@ -254,9 +257,95 @@ test('M5/M6: the Overview count and the "cannot sign in" answer', async () => {
     const fix = await admin.req('PATCH', `/api/users/${x.json.id}`, { email: 'stuck.one@mk-roots.com' });
     assert.equal(fix.status, 200, fix.text); assert.equal(fix.json.cannot_sign_in, false);
     assert.equal((await admin.req('GET', '/api/overview')).json.blocked_accounts, base - 1);
-    // other people never get the field
-    const ceo = await as(d, 'ceo');
-    const o = await ceo.req('GET', '/api/overview');
-    if (o.status === 200) assert.equal(o.json.blocked_accounts, undefined);
+    // other people never get the field. F12 (final review): the CEO's Overview is switched on first, so the CEO really opens it and the
+    // check always runs (it used to be skipped: the CEO got 403).
+    assert.equal((await admin.req('PATCH', '/api/settings', { ceo_overview: '1' })).status, 200);
+    try {
+      const ceo = await as(d, 'ceo');
+      const o = await ceo.req('GET', '/api/overview');
+      assert.equal(o.status, 200, o.text);
+      assert.equal(o.json.blocked_accounts, undefined, 'the CEO, who sees the Overview, never gets the count');
+    } finally { assert.equal((await admin.req('PATCH', '/api/settings', { ceo_overview: '0' })).status, 200); }
   } finally { await setDomains(DEMO_DOMAINS); }
+});
+
+// ---------------------------------------------------------------- final review (F10, F22, F25)
+
+// F10: go-live as it really runs. The 1.1 database has no email_domains row and the live server starts without --demo, so the fallback in
+// emailDomains() alone decides: @mk-roots.com only. A blank or garbage row is ignored the same way. Admins still sign in.
+test('F10: without --demo and without a usable email_domains row, only @mk-roots.com can sign in (the coordinator still can)', { timeout: 120000 }, async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), 'dentflow-golive-domains-'));
+  try {
+    const first = await startDemo({ dataDir });
+    try { await as(first, 'admin'); } finally { await first.stop(); } // the coordinator's first password change, so a later start can sign in
+    for (const row of [null, '', '  ,; ', 'not a domain!', '@@@,..']) {
+      withDb(dataDir, (db) => { db.prepare(`DELETE FROM settings WHERE key='email_domains'`).run(); if (row !== null) db.prepare(`INSERT INTO settings (key, value) VALUES ('email_domains', ?)`).run(row); });
+      const live = await startDemo({ dataDir, args: [] });
+      try {
+        const adm = await as(live, 'admin');
+        assert.equal((await adm.req('GET', '/api/settings')).json.email_domains, 'mk-roots.com', `row ${JSON.stringify(row)}`);
+        for (const who of ['ceo', 'dlead', 'dmem']) {
+          const r = await new Client(live.base).login(DEMO[who], DEMO_PW);
+          assert.equal(r.status, 403, `${who} with row ${JSON.stringify(row)}: ${r.text}`); assert.equal(r.json.error, MSG('mk-roots.com'));
+        }
+        const users = (await adm.req('GET', '/api/users')).json.users;
+        assert.ok(users.filter((u) => u.active && u.role !== 'admin').every((u) => u.email_allowed === false), 'every @dentflow.local account is marked');
+        assert.equal((await new Client(live.base).login(ADMIN.email, ADMIN.pw)).status, 200, 'the coordinator (admin@dentflow.local) still signs in');
+        assert.deepEqual(live.errors(), []);
+      } finally { await live.stop(); }
+    }
+  } finally { rmSync(dataDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+});
+
+// F22: one slip in the domain list signs everyone out at their next click. The page asks first; it learns how many with a dry run that saves
+// nothing (dry_run: true answers would_sign_out: the active non-coordinator accounts allowed now that the new list would shut out).
+test('F22: a dry run of a narrower list says how many accounts it would sign out, and saves and signs out nothing', async () => {
+  assert.equal((await setDomains('mk-roots.com,dentflow.local,partner.test')).status, 200);
+  const a = await newUser(d, admin, { role: 'member', department_id: design, email: 'dry.run.a@partner.test' });
+  try {
+    const partner = (await admin.req('GET', '/api/users')).json.users.filter((u) => u.active && u.role !== 'admin' && /@partner\.test$/.test(u.email)).length;
+    assert.ok(partner >= 1);
+    const settingsBefore = (await admin.req('GET', '/api/settings')).json;
+    let r = await admin.req('PATCH', '/api/settings', { email_domains: 'mk-roots.com,dentflow.local', public_url: 'https://dry.example', dry_run: true });
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.would_sign_out, partner, 'every active partner.test account (not the coordinator) would be shut out');
+    const settingsAfter = (await admin.req('GET', '/api/settings')).json;
+    assert.equal(settingsAfter.email_domains, settingsBefore.email_domains, 'nothing saved');
+    assert.equal(settingsAfter.public_url, settingsBefore.public_url, 'not even the other fields');
+    assert.equal((await a.client.req('GET', '/api/me')).status, 200, 'nobody is signed out by a dry run');
+    r = await admin.req('PATCH', '/api/settings', { email_domains: 'mk-roots.com, dentflow.local, partner.test, other.test', dry_run: true });
+    assert.equal(r.json.would_sign_out, 0, 'a wider list shuts nobody out');
+    r = await admin.req('PATCH', '/api/settings', { email_domains: 'mk-roots.co', dry_run: true });
+    assert.ok(r.json.would_sign_out > partner, 'a typo shuts out every @dentflow.local account as well');
+    r = await admin.req('PATCH', '/api/settings', { email_domains: 'not a domain', dry_run: true });
+    assert.equal(r.status, 400, 'a bad list is refused exactly as a real save is');
+    assert.equal((await (await as(d, 'ceo')).req('PATCH', '/api/settings', { email_domains: 'mk-roots.com', dry_run: true })).status, 403, 'coordinator only');
+  } finally { await setDomains(DEMO_DOMAINS); }
+});
+
+// F25: an active account that cannot sign in (outside the company domains, not a coordinator) is not counted as anyone's lead or person.
+// Reception has one member (Rania); a lead with an outside address is added there. The urgent alert and the right to answer go to Rania
+// (rulings R2/R3), never to the account that cannot sign in.
+test('F25: a lead who cannot sign in does not stand in the way: urgent alerts and answering go to the people who can', async () => {
+  const rec = (await admin.req('GET', '/api/me')).json.all_departments.find((x) => x.key === 'reception').id;
+  assert.equal((await setDomains('mk-roots.com,dentflow.local,partner.test')).status, 200);
+  const made = await admin.req('POST', '/api/users', { name: 'Old Lead', email: 'old.lead@partner.test', role: 'lead', department_id: rec, password: 'TempUser!2026a' });
+  assert.equal(made.status, 200, made.text);
+  try {
+    assert.equal((await setDomains('mk-roots.com,dentflow.local')).status, 200);
+    assert.equal((await new Client(d.base).login('old.lead@partner.test', 'TempUser!2026a')).status, 403, 'the lead cannot sign in');
+    const rania = await as(d, 'rec'), dlead = await as(d, 'dlead');
+    const raniaId = (await rania.req('GET', '/api/me')).json.user.id;
+    const r = await dlead.req('POST', '/api/requests', { to_department_id: rec, title: 'F25 urgent to Reception', urgency: 4 });
+    assert.equal(r.status, 200, r.text);
+    const rows = withDb(d.dataDir, (db) => db.prepare(`SELECT user_id, major FROM notifications WHERE entity_type='request' AND entity_id=?`).all(r.json.id));
+    assert.ok(rows.some((x) => x.user_id === raniaId && x.major === 1), 'Rania gets the urgent alert: ' + JSON.stringify(rows));
+    assert.ok(!rows.some((x) => x.user_id === made.json.id), 'the lead who cannot sign in gets nothing');
+    const ws = (await rania.req('GET', `/api/departments/${rec}/workspace`)).json;
+    assert.equal(ws.requests.find((x) => x.id === r.json.id).can_handle, true, 'Rania may answer it');
+    assert.equal((await rania.req('PATCH', `/api/requests/${r.json.id}`, { status: 'accepted' })).status, 200);
+  } finally {
+    await admin.req('PATCH', `/api/users/${made.json.id}`, { active: 0 });
+    await setDomains(DEMO_DOMAINS);
+  }
 });

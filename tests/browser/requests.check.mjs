@@ -344,8 +344,14 @@ test('R5: a row below the fold is opened only after 1 s on screen; a short glanc
   const d = await startDemo({ testCopy: false });
   try {
     const dmem = await as(d, 'dmem');
-    for (let i = 0; i < 24; i++) assert.equal((await dmem.req('POST', '/api/requests', { to_department_id: SITE, title: `Filler request ${i}`, urgency: 5 })).status, 200);
-    const TITLE = 'Below the fold request';
+    // HIDDEN (for the hidden-tab check, F9) sits in the middle of the fillers: far below the top and far above TITLE, so it is never on screen
+    // while TITLE is
+    const TITLE = 'Below the fold request', HIDDEN = 'Below the fold, tab hidden';
+    let id2 = 0;
+    for (let i = 0; i < 24; i++) {
+      assert.equal((await dmem.req('POST', '/api/requests', { to_department_id: SITE, title: `Filler request ${i}`, urgency: 5 })).status, 200);
+      if (i === 11) { const r2 = await dmem.req('POST', '/api/requests', { to_department_id: SITE, title: HIDDEN, urgency: 5 }); assert.equal(r2.status, 200); id2 = r2.json.id; }
+    }
     const r = await dmem.req('POST', '/api/requests', { to_department_id: SITE, title: TITLE, urgency: 1 }); assert.equal(r.status, 200); const id = r.json.id;
     const page = await newPage({ height: 700 });
     await page.goto(d.base + '/');
@@ -360,27 +366,37 @@ test('R5: a row below the fold is opened only after 1 s on screen; a short glanc
     await sleep(1500);
     assert.equal(await onScreen(), false, 'the request starts below the fold');
     assert.equal(await postedFor(page, id), 0, 'drawn but never on screen: not opened');
+    assert.equal(await postedFor(page, id2), 0, 'the hidden-tab row is below the fold too');
     // a glance shorter than 1 s does not count (0.2 s: far from the 1 s, so a slow machine cannot blur the two)
     await toRow(card(TITLE)); assert.equal(await onScreen(), true);
     await sleep(200); await toTop(); await sleep(1500);
     assert.equal(await postedFor(page, id), 0, 'on screen for 0.2 s: not opened');
+    // F11 (final review): a longer glance, 0.7 s, timed inside the page (so the test's own round trips cannot stretch it), does not count either
+    await page.eval(`new Promise((done) => { ${card(TITLE)}.scrollIntoView({ block: 'center' }); setTimeout(() => { document.querySelector('#app .tabs').scrollIntoView({ block: 'start' }); done(true); }, 700); })`);
+    await sleep(1500);
+    assert.equal(await postedFor(page, id), 0, 'on screen for 0.7 s: not opened');
     // A10: the open bell panel covers the page, so a row on screen under it counts nothing
     await page.click('.bell');
     await page.waitFor(`!document.querySelector('#notif-panel').classList.contains('hide')`, 3000);
     await toRow(card(TITLE)); assert.equal(await onScreen(), true); await sleep(1600);
     assert.equal(await postedFor(page, id), 0, 'bell panel open: not opened');
-    // a hidden tab counts nothing, even with the row on screen (the panel is closed first, while the tab is hidden)
-    assert.equal(await page.eval(HIDE), true);
-    await page.eval(`(() => { document.querySelector('.bell').click(); return true; })()`);
+    // F9 (final review): closing the panel (the tab visible, nothing scrolled) uncovers the row, which then counts after 1 s, in one POST, and
+    // the sender's line names the lead. This is the panel-close path alone (no visibilitychange is involved).
+    await page.eval(`(() => { document.querySelector('#notif-panel [data-act=notif-close]').click(); return true; })()`); // a click that scrolls nothing
     await page.waitFor(`document.querySelector('#notif-panel').classList.contains('hide')`, 3000);
-    await toRow(card(TITLE)); await sleep(1600);
-    assert.equal(await postedFor(page, id), 0, 'hidden tab: not opened');
-    // back in view: 1 s later it is opened, in one POST, and the sender's line names the lead
-    assert.equal(await page.eval(SHOW), 'visible');
+    assert.equal(await onScreen(), true, 'still on screen, not scrolled');
     await page.waitFor(`window.__seen.some((b) => b.items.some((x) => x.entity_type === 'request' && x.entity_id === ${id}))`, 4000);
     assert.equal(await postedFor(page, id), 1);
     const row = (await dmem.req('GET', `/api/departments/${DESIGN}/workspace`)).json.requests.find((x) => x.id === id);
     assert.deepEqual(row.seen_by.map((v) => v.name), ['Karim (Site lead)']);
+    // a hidden tab counts nothing, even with the row on screen; back in view, 1 s later it is opened (the visibilitychange path)
+    await toTop(); await sleep(300);
+    assert.equal(await page.eval(HIDE), true);
+    await toRow(card(HIDDEN)); await sleep(1600);
+    assert.equal(await postedFor(page, id2), 0, 'hidden tab: not opened');
+    assert.equal(await page.eval(SHOW), 'visible');
+    await page.waitFor(`window.__seen.some((b) => b.items.some((x) => x.entity_type === 'request' && x.entity_id === ${id2}))`, 4000);
+    assert.equal(await postedFor(page, id2), 1);
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }

@@ -136,6 +136,28 @@ test('mark one, mark all', async () => {
   assert.equal((await lead.req('GET', '/api/notifications')).json.unread, leadUnread, "marking all of mine does not touch the lead's");
 });
 
+// Ruling F2 (final review): "mark all" never marks an urgent (major) notification read. It goes only when its item is opened or dealt with.
+// (A page left open from 1.1 marks everything read just by opening its bell; that must not silently drop the new urgent alerts.)
+test('F2: mark all ({ all: true }) leaves urgent alerts unread and says how many are left', async () => {
+  const lead = await as(demo, 'dlead'), slead = await as(demo, 'slead'), leadId = (await lead.req('GET', '/api/me')).json.user.id;
+  const r = await slead.req('POST', '/api/requests', { to_department_id: DESIGN, title: 'F2 urgent stays', urgency: 4 });
+  assert.equal(r.status, 200, r.text);
+  withDb(demo.dataDir, (db) => insertN(db, leadId, 2, { title: 'F2 EVERYDAY' }));
+  const before = (await lead.req('GET', '/api/notifications')).json;
+  assert.ok(before.major.some((n) => n.entity_type === 'request' && n.entity_id === r.json.id), 'the request is urgent for the Design lead');
+  const all = await lead.req('POST', '/api/notifications/read', { all: true });
+  assert.equal(all.status, 200, all.text);
+  const left = (await lead.req('GET', '/api/notifications')).json;
+  assert.equal(left.major_unread, before.major_unread, 'every urgent alert is still unread');
+  assert.equal(left.unread, left.major_unread, 'only the urgent ones are left');
+  assert.equal(all.json.unread, left.unread, 'the answer says how many are left unread');
+  assert.ok(!(await lead.req('GET', '/api/notifications?unread=1')).json.notifications.some((n) => n.title === 'F2 EVERYDAY'), 'the everyday ones are read');
+  // opening the item reads its urgent alert, as before
+  const o = await lead.req('POST', '/api/notifications/read', { entity_type: 'request', entity_id: r.json.id });
+  assert.equal(o.status, 200); assert.ok(o.json.marked >= 1);
+  assert.ok(!(await lead.req('GET', '/api/notifications')).json.major.some((n) => n.entity_type === 'request' && n.entity_id === r.json.id));
+});
+
 test('one-time clean-up: needs the note, runs once, keeps unread', async () => {
   const dataDir = mkdtempSync(join(tmpdir(), 'dentflow-cleanup-'));
   const count = (sql, ...a) => withDb(dataDir, (db) => db.prepare(sql).get(...a).n);

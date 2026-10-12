@@ -3,7 +3,8 @@
 //      accepted; a submission is confirmed with the stored signature; a lab job is created; a phone is saved.
 //   2. Stop. DentFlow 1.1 (`git archive 6c70258`, in its own temp folder) starts on D: sign in, open 3 projects,
 //      /api/fin/overview, accept a request, submit with a drawn signature. Stop.
-//   3. 1.2 starts on D again: the request accepted by 1.1 now has accepted_by (the every-start backfill).
+//   3. 1.2 starts on D again: the request accepted by 1.1 now has accepted_by (the every-start backfill), and its urgent alert is read
+//      (final review F21: every start reads the urgent alerts of work already dealt with).
 //   `dbcheck report D` must say RESULT: OK after each phase. Prints COMPAT OK only when every check passed; exits 1 otherwise.
 //
 // SAFETY (pre-flight F1, F40): D and the 1.1 copy are temp folders under os.tmpdir(); every server is started through
@@ -132,6 +133,9 @@ async function main() {
     assert.deepEqual(server.errors(), []);
     await server.stop(); server = null;
     assert.deepEqual(readDb(D, (db) => ({ ...db.prepare(`SELECT status, accepted_by FROM requests WHERE id=?`).get(forV11) })), { status: 'accepted', accepted_by: null }, '1.1 does not write accepted_by');
+    // final review F21: 1.1 knows nothing of urgent alerts, so the one about the request it accepted is still unread
+    const urgentFor = (id) => readDb(D, (db) => db.prepare(`SELECT COUNT(*) n FROM notifications WHERE read=0 AND major=1 AND entity_type='request' AND entity_id=?`).get(id).n);
+    assert.ok(urgentFor(forV11) > 0, '1.1 left the urgent alert of the request it accepted unread');
     const resigned = readDb(D, (db) => ({ ...db.prepare(`SELECT signature, signed_at, signature_name, signature_name_at FROM project_members WHERE project_id=? AND user_id=?`).get(implant.id, dleadId) }));
     assert.equal(resigned.signature, SIG11, '1.1 replaced the signature');
     assert.equal(resigned.signature_name, dlead.name, '1.1 left the old typed name behind');
@@ -150,6 +154,9 @@ async function main() {
     assert.ok(row.accepted_at, 'and accepted_at');
     const seen = ok(await back.dlead.req('GET', `/api/departments/${DESIGN}/workspace`), 'workspace').requests.find((r) => r.id === forV11);
     assert.equal(seen.accepted_by_name, 'Taher (Design lead)', 'the request shows who accepted it');
+    // final review F21: the start read the urgent alert of the request 1.1 accepted, so the lead's banner does not bring it back
+    assert.equal(urgentFor(forV11), 0, 'the urgent alert of work 1.1 dealt with is read (every-start backfill)');
+    assert.ok(!ok(await back.dlead.req('GET', '/api/notifications'), 'notifications').major.some((n) => n.entity_type === 'request' && n.entity_id === forV11), 'and it is not in the lead\'s banner');
     const subs = ok(await back.dmem.req('GET', `/api/projects/${smile.id}`), 'project').submissions;
     assert.equal(subs.find((s) => s.id === stored).signature_source, 'stored');
     assert.ok(subs.some((s) => s.id === drawn && !s.signature_source), 'the 1.1 submission is there, with a drawn signature');
@@ -164,7 +171,7 @@ async function main() {
     assert.deepEqual(readDb(D, (db) => ({ ...db.prepare(`SELECT signature, signature_name, signature_source FROM submissions WHERE id=?`).get(confirmed) })), { signature: SIG11, signature_name: null, signature_source: 'stored' });
     assert.deepEqual(server.errors(), []);
     await server.stop(); server = null;
-    say(`Phase 3 - DentFlow 1.2.0 again: ${Object.keys(back).length} people signed in; the request accepted in 1.1 has accepted_by (backfill); 1.1's submission, the lab job and the phone are kept; the 1.1 re-sign carries no stale typed name.`);
+    say(`Phase 3 - DentFlow 1.2.0 again: ${Object.keys(back).length} people signed in; the request accepted in 1.1 has accepted_by (backfill) and its urgent alert is read (F21); 1.1's submission, the lab job and the phone are kept; the 1.1 re-sign carries no stale typed name.`);
     say(`dbcheck after phase 3: ${dbcheck(D)}`);
   } catch (e) { failed = e; throw e; } finally {
     // a failing clean-up fails the run, unless it has already failed (then the first reason is the one reported)
