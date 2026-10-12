@@ -307,6 +307,29 @@ test('compare: SAME/ALL SAME, and DIFFERENT with --ignore', () => {
   } finally { for (const d of [dir, dir2, dir3, dir4]) rmrf(d); }
 });
 
+// The backup before 1.2 is taken on 1.1, which has no item_views (A5 "Seen by" adds it at the first 1.2 start). Right after the
+// update the table is there but empty, and check-after-update must still say ALL SAME (spec 13.2 step 8, rehearsal R1 step 4).
+test('compare: a table only B has, still empty, is the same; with rows, or only in A, it is a difference', () => {
+  const dir = tmp();
+  try {
+    makeData(dir);
+    const a = path.join(dir, 'a.txt'); reportOf(dir, a);
+    const text = read(a);
+    assert.doesNotMatch(text, /^TABLE item_views /m);
+    const withTable = (name, rows, max) => { const f = path.join(dir, name); fs.writeFileSync(f, text.replace(/^(TABLE projects .*\n)/m, `$1TABLE item_views rows=${rows} maxrowid=${max}\n`)); return f; };
+    const empty = withTable('empty.txt', 0, 0), used = withTable('used.txt', 2, 2), unknown = withTable('q.txt', '?', '?'), noRowid = withTable('wr.txt', 0, '?');
+    const r1 = run('compare', a, empty);
+    assert.equal(r1.code, 0, r1.stdout); assert.match(r1.stdout, /^SAME item_views \(new, empty\)$/m); assert.match(r1.stdout, /ALL SAME\n$/);
+    assert.equal(run('compare', a, noRowid).code, 0, 'a new empty WITHOUT ROWID table too');
+    const r2 = run('compare', a, used);
+    assert.equal(r2.code, 1); assert.match(r2.stdout, /^DIFFERENT item_views rows absent -> 2$/m); assert.match(r2.stdout, /DIFFERENCES: item_views\n$/);
+    const r3 = run('compare', a, unknown);
+    assert.equal(r3.code, 1, 'rows=? is never the same'); assert.match(r3.stdout, /DIFFERENCES: item_views\n$/);
+    const r4 = run('compare', empty, a);
+    assert.equal(r4.code, 1, 'a table that disappeared is a difference, even an empty one'); assert.match(r4.stdout, /^DIFFERENT item_views rows 0 -> absent$/m);
+  } finally { rmrf(dir); }
+});
+
 test('neutralise blanks settings and refuses unsafe targets', () => {
   const src = tmp(); const work = tmp();
   try {

@@ -204,6 +204,9 @@ function compare(reportPathA, reportPathB, opts = {}) {
     // WITHOUT ROWID table, which has no rowid; such a table is judged by its row count alone.)
     const rowsEqual = x && y && x.rows !== '?' && x.rows === y.rows;
     if (rowsEqual && x.maxrowid === y.maxrowid) { lines.push(`SAME ${t}`); continue; }
+    // A table that only the newer report has and that is still empty holds no data, so nothing differs: the backup before 1.2
+    // is taken on 1.1, and 1.2 adds item_views ("Seen by") at its first start. With rows, or the other way round, it differs.
+    if (!x && y && y.rows === '0') { lines.push(`SAME ${t} (new, empty)`); continue; }
     different.push(t);
     const detail = rowsEqual ? ` (maxrowid ${x.maxrowid} -> ${y.maxrowid})` : '';
     lines.push(`DIFFERENT ${t} rows ${x ? x.rows : 'absent'} -> ${y ? y.rows : 'absent'}${detail}`);
