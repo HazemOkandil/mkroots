@@ -164,6 +164,9 @@ test('marketing on a phone: a long project name wraps to two lines, stays in 120
   } finally { await page.close(); }
 });
 // ------------------------------------------------------------------------------------------------ C9 (Task A7): the podcast episode link
+// A10: a dialog puts the cursor in its first field 30 ms after it opens (core.js modal()). Typing into another field before that lands in the first
+// field instead, so the checks wait until the cursor is inside the dialog before they type.
+const modalReady = (page) => page.waitFor(`(() => { const m = document.querySelector('#modal-root .modal'); return !!m && m.contains(document.activeElement); })()`, 3000);
 test('podcast: the Listen link opens in a new tab with rel noopener noreferrer, is set and cleared in the form, and never renders javascript: or data: addresses', { timeout: 240000 }, async () => {
   const mkt = await as(d, 'mkt');
   const mk = async (body) => { const r = await mkt.req('POST', '/api/mkt/episodes', body); assert.equal(r.status, 200, r.text); return r.json.id; };
@@ -198,7 +201,7 @@ test('podcast: the Listen link opens in a new tab with rel noopener noreferrer, 
 
     // set it in the form: the field is there with the same look as the others, a bad address shows a plain message and saves nothing
     await page.eval(`(() => { const r = ${row('Plain episode')}; r.querySelector('[data-act=ep-edit]').click(); })()`);
-    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=ep] [name=link]')`, 5000);
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=ep] [name=link]')`, 5000); await modalReady(page);
     const f = await page.eval(`(() => { const i = document.querySelector('#modal-root [name=link]'); const t = document.querySelector('#modal-root [name=title]'); return { cls: i.className, titleCls: t.className, maxlength: i.maxLength, value: i.value, label: i.closest('label').querySelector('span').textContent.trim(), placeholder: i.placeholder }; })()`);
     assert.equal(f.cls, f.titleCls, 'same input style as the other fields'); assert.equal(f.maxlength, 500); assert.equal(f.value, ''); assert.match(f.label, /^Link/); assert.match(f.placeholder, /^https:\/\//);
     await page.type('#modal-root [name=link]', 'javascript:alert(1)');
@@ -225,7 +228,7 @@ test('podcast: the Listen link opens in a new tab with rel noopener noreferrer, 
 
     // clear it: an empty box removes the link and the Listen link disappears
     await page.eval(`${row('Plain episode')}.querySelector('[data-act=ep-edit]').click()`);
-    await page.waitFor(`!!document.querySelector('#modal-root [name=link]')`, 5000);
+    await page.waitFor(`!!document.querySelector('#modal-root [name=link]')`, 5000); await modalReady(page);
     assert.equal(await page.eval(`document.querySelector('#modal-root [name=link]').value`), 'https://open.example.org/shows/mk-roots/2', 'the form shows the saved link');
     await page.type('#modal-root [name=link]', '');
     await page.click('#modal-root form[data-form=ep] [type=submit]');
@@ -235,7 +238,7 @@ test('podcast: the Listen link opens in a new tab with rel noopener noreferrer, 
 
     // a new episode can be made with a link straight away
     await page.click('[data-act=ep-add]');
-    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=ep] [name=link]')`, 5000);
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=ep] [name=link]')`, 5000); await modalReady(page);
     await page.type('#modal-root [name=title]', 'Brand new episode'); await page.type('#modal-root [name=link]', 'http://example.net/new');
     await page.click('#modal-root form[data-form=ep] [type=submit]');
     await page.waitFor(`!!(${row('Brand new episode')})`, 5000);
@@ -272,7 +275,7 @@ test('podcast on a 360 px phone: the Listen link fits, and an Arabic address rea
     assert.ok(await noHorizontalScroll(page), 'no sideways scroll with the Listen link and a long title');
     // the form shows the readable address, and saving it unchanged keeps the same stored address
     await page.eval(`[...document.querySelectorAll('#app .panel.list .item')].find((r) => r.querySelector('.ttl').textContent.trim() === 'Arabic link').querySelector('[data-act=ep-edit]').click()`);
-    await page.waitFor(`!!document.querySelector('#modal-root [name=link]')`, 5000);
+    await page.waitFor(`!!document.querySelector('#modal-root [name=link]')`, 5000); await modalReady(page);
     assert.equal(await page.eval(`document.querySelector('#modal-root [name=link]').value`), AR);
     await page.click('#modal-root form[data-form=ep] [type=submit]');
     await page.waitFor(`!document.querySelector('#modal-root form')`, 5000);
