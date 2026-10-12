@@ -24,6 +24,9 @@ export const nameKey = (s) => String(s ?? '').replace(/[\u2018-\u201f\u2032\u203
   .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e8\u06ea-\u06ed\u0640]/g, '')
   .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/[\u0649\u06cc]/g, '\u064a').replace(/\u06a9/g, '\u0643').replace(/\u0629/g, '\u0647')
   .replace(/\s+/g, ' ').trim();
+// cleanName(s) -> the typed name as it is stored and drawn (A10, A6 review N1): invisible direction and zero-width marks removed, compatibility
+// letters unfolded (NFKC: fullwidth, presentation forms), spaces collapsed and trimmed. Case, accents and Arabic diacritics stay as typed.
+export const cleanName = (s) => String(s ?? '').replace(/[​-‏‪-‮⁠-⁤⁦-⁩﻿]/g, '').normalize('NFKC').replace(/\s+/g, ' ').trim();
 // NAME-KEY-END
 // signedBy(typed, account) -> 'Signed by <bdi>name</bdi>' printed under every signature image (C1 fix round 1, I1): the name the server stored
 // with the signature (the typed one), or the account name for a drawn 1.1 or demo signature. Text from the server, never read from the image.

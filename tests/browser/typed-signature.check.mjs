@@ -71,8 +71,9 @@ test('sign on: one labelled box with the hint, a live handwriting preview with t
     assert.equal(await count(page, '#modal-root .btn.primary'), 1); assert.equal(await text(page, '#modal-root .btn.primary'), 'Sign');
     assert.equal(await page.eval(`document.activeElement === document.querySelector('#modal-root input[name=signature_name]')`), true, 'the cursor is in the box');
 
-    // the live preview: the typed name in Dancing Script, the stamp line under it
-    await page.type('#modal-root input[name=signature_name]', 'nour (designer)');
+    // the live preview: the typed name in Dancing Script, the stamp line under it. A10 (A6 review N1): an invisible zero-width space and a
+    // direction mark typed with it are dropped from the preview, the PNG and the stored name
+    await page.type('#modal-root input[name=signature_name]', 'nour​ (designer)‏');
     await page.waitFor(`document.querySelector('#modal-root .sig-name').textContent === 'nour (designer)'`);
     assert.match(await page.eval(`getComputedStyle(document.querySelector('#modal-root .sig-name')).fontFamily`), /^"Dancing Script"/);
     await page.waitFor(`document.fonts.check('28px "Dancing Script"', 'nour')`, 5000);

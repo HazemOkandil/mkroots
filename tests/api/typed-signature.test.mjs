@@ -71,6 +71,23 @@ test('submission: the typed name is checked and stored; a mismatch writes nothin
   assert.deepEqual(subRow(r.json.id), { signature: PNG, signature_name: 'NOUR (DESIGNER)', signature_source: null });
 });
 
+// A10 (A6 review N1): invisible direction and zero-width marks are dropped and compatibility letters unfolded (NFKC) before the typed name is
+// stored, so "Signed by" shows the person's own name plainly. The name rule still decides with the same answer.
+test('the stored typed name has no invisible marks and plain letters (sign on, submission, Signed by)', async () => {
+  const p = await newProject('Typed clean name');
+  let r = await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: '‮Nour​ (Designer)‬﻿' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(memberRow(p, 'designer@dentflow.local').signature_name, NOUR, 'override, zero-width and BOM marks are not stored');
+  assert.equal((await admin.req('GET', `/api/projects/${p}`)).json.members.find((m) => m.name === NOUR).signature_name, NOUR, 'the Signed by name is the clean one');
+  r = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Clean name work', signature: PNG, signature_name: 'Ｎｏｕｒ　(Designer)⁦⁩' });
+  assert.equal(r.status, 200, r.text);
+  assert.equal(subRow(r.json.id).signature_name, NOUR, 'fullwidth letters and the ideographic space are stored as plain text');
+  r = await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: '​‍⁦' });
+  assert.equal(r.status, 400, 'only invisible marks: no name'); assert.equal(r.json.error, EMPTY);
+  r = await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: 'Taher​ (Design lead)' });
+  assert.equal(r.status, 400); assert.equal(r.json.error, MISMATCH(NOUR));
+});
+
 test('sign once still works: confirming with the stored signature copies the PNG and the typed name, no new name needed', async () => {
   const p = await newProject('Typed sign once');
   assert.equal((await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: NOUR })).status, 200);

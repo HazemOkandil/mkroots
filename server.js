@@ -234,6 +234,9 @@ const nameKey = (s) => String(s ?? '').replace(/[\u2018-\u201f\u2032\u2033\u02bc
   .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e8\u06ea-\u06ed\u0640]/g, '')
   .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/[\u0649\u06cc]/g, '\u064a').replace(/\u06a9/g, '\u0643').replace(/\u0629/g, '\u0647')
   .replace(/\s+/g, ' ').trim();
+// cleanName(s) -> the typed name as it is stored and drawn (A10, A6 review N1): invisible direction and zero-width marks removed, compatibility
+// letters unfolded (NFKC: fullwidth, presentation forms), spaces collapsed and trimmed. Case, accents and Arabic diacritics stay as typed.
+const cleanName = (s) => String(s ?? '').replace(/[​-‏‪-‮⁠-⁤⁦-⁩﻿]/g, '').normalize('NFKC').replace(/\s+/g, ' ').trim();
 // NAME-KEY-END
 // C1 fix round 1 (I1): a new signature is the page's typed-name canvas, so it must be a PNG of the size the page draws: 600x200 at 2x
 // (1200x400), or at 1x (600x200) when 2x would pass validSig's limit. Read from the PNG header (IHDR); no image library needed.
@@ -243,10 +246,10 @@ const typedSigOk = (s) => {
   const h = Buffer.from(s.slice(22, 22 + 32), 'base64'); // the first 24 bytes: the PNG signature, the IHDR length and type, width, height
   return h.length >= 24 && h.toString('hex', 0, 8) === '89504e470d0a1a0a' && h.toString('latin1', 12, 16) === 'IHDR' && SIG_SIZES.has(`${h.readUInt32BE(16)}x${h.readUInt32BE(20)}`);
 };
-// The typed signature name, checked: returned as typed (trimmed, inner spaces collapsed; room for an account name of 120 characters
-// written with every Arabic diacritic), or a 400.
+// The typed signature name, checked: returned as typed but cleaned (cleanName: no invisible marks, NFKC, inner spaces collapsed; room for an
+// account name of 120 characters written with every Arabic diacritic), or a 400.
 const typedName = (v, user) => {
-  const t = (typeof v === 'string' ? v : '').replace(/\s+/g, ' ').trim().slice(0, 400);
+  const t = cleanName(typeof v === 'string' ? v : '').slice(0, 400);
   if (!nameKey(t)) bad('Type your full name to sign.');
   if (nameKey(t) !== nameKey(user.name)) bad(`Type your name exactly as it is on your account: ${user.name}.`);
   return t;

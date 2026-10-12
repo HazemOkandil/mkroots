@@ -1,6 +1,6 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the typed signature. */
 import { S, UI, HOOKS, ACT, FORM, modalAria, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
-import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon, nameKey, hasArabic, signedBy } from './format.js';
+import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon, nameKey, cleanName, hasArabic, signedBy } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow, seenOf } from './requests.js';
 import { loadFinance, finTabLoading } from './accounting.js';
@@ -72,7 +72,7 @@ export async function openProject(id, tab, silent) {
   if (silent) root.querySelector('.drawer-body').scrollTop = prevScroll;
   else if (wasOpen) $('.drawer .tab.active', root)?.focus(); else $('.drawer', root).focus();
   UI.tabArrows?.(root);
-  HOOKS.majorAlerts?.(root); // C7: the submissions, problems and requests now on screen are opened
+  HOOKS.majorAlerts?.(root); // C7/C8 (R5): the submissions, problems and requests now drawn are watched; each counts as opened after 1 s in view
   if (S.projTab === 'finance') loadFinance(p.id);
   if (S.projTab === 'shots') loadShots(p.id);
 }
@@ -142,8 +142,9 @@ function checkRow(name, s, templateId, o) {
 }
 
 // ---------------------------------------------------------------- typed signature (C1, Task A6)
-// The typed text with its spaces tidied, as it is previewed, checked and sent.
-const tidy = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+// The typed text as it is previewed, checked, drawn and sent: cleanName (format.js, the same code the server stores with) drops invisible
+// direction and zero-width marks, unfolds compatibility letters and tidies the spaces (A10, A6 review N1).
+const tidy = cleanName;
 // The messages about the signature itself: typing again clears them (an unrelated server error stays, U11).
 const SIG_MSG = /^Type your (full name|name exactly)|^The signature could not be|^Sign onto this project first/;
 // right to left when the first letter is Arabic (the same rule as dir="auto" for these names)
