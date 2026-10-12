@@ -200,3 +200,13 @@ test('node server-setup/check-assets.js exits 0', () => {
   const r = spawnSync(process.execPath, [path.join(ROOT, 'server-setup', 'check-assets.js')], { cwd: ROOT, encoding: 'utf8' });
   assert.equal(r.status, 0, (r.stdout || '') + (r.stderr || ''));
 });
+
+// A10 (A8 review N1): a comment never starts on the same line as the code it follows a closing brace or bracket of ("}// The …"): it reads
+// as part of that block. Comments go on their own line or after a space.
+test('no comment is glued to a closing brace, bracket or semicolon in public/js and server.js', () => {
+  const glued = [];
+  for (const [name, src] of [...jsFiles().map((f) => [`public/js/${f}`, read(f)]), ['server.js', fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8')]]) {
+    src.split(/\r?\n/).forEach((line, i) => { if (/[}\]);]\/\/(?!\/)/.test(line) && !/['"`].*[}\]);]\/\/.*['"`]/.test(line)) glued.push(`${name}:${i + 1}: ${line.trim().slice(0, 80)}`); });
+  }
+  assert.deepEqual(glued, []);
+});

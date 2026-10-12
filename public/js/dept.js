@@ -158,7 +158,8 @@ function papersPage(base, d, offered, dep) {
   const action = isOversight() && (!dep || show !== 'projects') ? `<button class="btn ${show === 'projects' ? '' : 'primary'}" data-act="share-document" data-dept="${scope}">Share a document</button>`
     : dep && show === 'projects' && (dep.modules || []).includes('papers') ? `<button class="btn primary" data-act="upload-paper" data-dept="${dep.id}">Upload paper</button>` : '';
   return { show, action, html: `${strip}<div class="panel list">${list}</div>${hint}` };
-}// The company-wide Papers page: the coordinator's and CEO's menu link (anyone else is sent to their own department's Papers tab, core.js).
+}
+// The company-wide Papers page: the coordinator's and CEO's menu link (anyone else is sent to their own department's Papers tab, core.js).
 async function viewPapers() {
   const d = await api.get('/api/papers');
   const page = papersPage('#/papers', d, isOversight() ? PAPER_FILTERS.map(([k]) => k) : ['department', 'company'], null);
