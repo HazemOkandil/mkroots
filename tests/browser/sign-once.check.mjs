@@ -51,7 +51,8 @@ test('a signed member sees the stored signature, a primary Confirm button and a 
     await openChecklist(page, smile);
     await openSubmit(page, 'Mood Board');
 
-    await new Promise((r) => setTimeout(r, 400)); // the dialog's 200 ms pop-in scales it a little while it opens
+    // the dialog's pop-in scales it a little while it opens: wait until it stands at full size (a fixed 400 ms wait flaked once on a busy machine)
+    await page.waitFor(`(() => { const t = getComputedStyle(document.querySelector('#modal-root .modal')).transform; return t === 'none' || t === 'matrix(1, 0, 0, 1, 0, 0)'; })()`, 3000);
     // the stored signature: a readable box (at least 240x80) with a real image in it (the demo's is an SVG)
     const box = await page.eval(`(() => { const e = document.querySelector('#modal-root .sig-preview'); if (!e) return null; const r = e.getBoundingClientRect(), i = e.querySelector('img');
       return { w: r.width, h: r.height, tag: e.tagName, loaded: i.complete && i.naturalWidth > 0, src: i.getAttribute('src').slice(0, 24) }; })()`);
@@ -60,6 +61,7 @@ test('a signed member sees the stored signature, a primary Confirm button and a 
     assert.equal(box.tag, 'DIV', 'not a button: a click must not replace the open form');
     assert.equal(box.loaded, true, 'the stored signature image loads');
     assert.match(box.src, /^data:image\/svg\+xml/);
+    assert.equal(await text(page, '#modal-root .sig-stored .sig-by'), 'Signed by Nour (Designer)', 'fix round 1 (I1): who signed, from the server (the demo SVG has no typed name: the account name)');
     assert.equal(await count(page, '#modal-root input[name=signature_name]'), 0, 'no name box until asked for');
     assert.equal(await count(page, '#modal-root .sigpad, #modal-root canvas'), 0, 'no drawing pad anywhere (C1)');
 

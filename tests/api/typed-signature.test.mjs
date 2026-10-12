@@ -101,6 +101,63 @@ test('the name rule, one account per name (Arabic: diacritics, tatweel, alef for
 });
 
 test('the new columns are nullable and added on start (1.1 inserts without them)', () => {
-  const cols = (t) => withDb(d.dataDir, (db) => db.prepare(`PRAGMA table_info(${t})`).all().find((c) => c.name === 'signature_name'));
-  for (const t of ['project_members', 'submissions']) { const c = cols(t); assert.ok(c, `${t}.signature_name`); assert.equal(c.notnull, 0); assert.equal(c.dflt_value, null); assert.equal(c.type, 'TEXT'); }
+  const cols = (t, name) => withDb(d.dataDir, (db) => db.prepare(`PRAGMA table_info(${t})`).all().find((c) => c.name === name));
+  for (const [t, name] of [['project_members', 'signature_name'], ['submissions', 'signature_name'], ['project_members', 'signature_name_at']]) {
+    const c = cols(t, name); assert.ok(c, `${t}.${name}`); assert.equal(c.notnull, 0); assert.equal(c.dflt_value, null); assert.equal(c.type, 'TEXT');
+  }
+});
+
+// ------------------------------------------------------------------------------------------------ fix round 1
+const BAD_IMAGE = 'The signature could not be read. Type your name again.';
+const pngOf = (width, height) => 'data:image/png;base64,' + encodePng({ width, height, data: new Uint8Array(width * height * 4) }).toString('base64');
+
+test('I1: a new signature must be a PNG of the size the page draws (1200x400, or 600x200 at 1x), read from its IHDR', async () => {
+  const p = await newProject('Typed shape check');
+  const sign = (signature) => dmem.req('POST', `/api/projects/${p}/sign`, { signature, signature_name: NOUR });
+  const submit = (signature) => dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Shape', signature, signature_name: NOUR });
+  const JPEG = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==';
+  const notPng = 'data:image/png;base64,' + Buffer.from('GIF89a this is not a PNG at all, but long enough').toString('base64');
+  for (const [what, signature] of [['1x1', pngOf(1, 1)], ['360x120 (the 1.1 pad)', pngOf(360, 120)], ['400x1200', pngOf(400, 1200)], ['a JPEG', JPEG], ['not a PNG inside', notPng]]) {
+    for (const r of [await sign(signature), await submit(signature)]) { assert.equal(r.status, 400, what); assert.equal(r.json.error, BAD_IMAGE, what); }
+  }
+  for (const [w, h] of [[1200, 400], [600, 200]]) {
+    assert.equal((await sign(pngOf(w, h))).status, 200, `${w}x${h} sign-on`);
+    assert.equal((await submit(pngOf(w, h))).status, 200, `${w}x${h} submission`);
+  }
+});
+
+test('I1: every signature payload says who signed: the typed name, or the account name for old signatures', async () => {
+  const p = await newProject('Typed signed by');
+  assert.equal((await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: 'nour (designer)' })).status, 200);
+  const card = (await admin.req('GET', '/api/overview')).json.projects.find((x) => x.id === p);
+  assert.equal(card.first_signature, PNG); assert.equal(card.first_signer, NOUR); assert.equal(card.first_signature_name, 'nour (designer)');
+  const detail = (await admin.req('GET', `/api/projects/${p}`)).json;
+  const m = detail.members.find((x) => x.name === NOUR);
+  assert.equal(m.signature_name, 'nour (designer)'); assert.equal(m.signature, PNG);
+  assert.equal('signature_name_at' in m, false, 'the bookkeeping column stays on the server');
+  const s = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Signed by check', use_project_signature: true });
+  assert.equal((await admin.req('GET', `/api/projects/${p}`)).json.submissions.find((x) => x.id === s.json.id).signature_name, 'nour (designer)');
+  // the demo signatures (SVG) have no typed name: the payload carries the account name to fall back on
+  const smile = (await admin.req('GET', '/api/overview')).json.projects.find((x) => x.name === 'Smile Clinic #204');
+  assert.match(smile.first_signature, /^data:image\/svg\+xml/); assert.equal(smile.first_signature_name, null); assert.ok(smile.first_signer);
+});
+
+test('M2: a typed name counts only for the signature it was typed with (a 1.1 re-sign after a rollback leaves it behind)', async () => {
+  const p = await newProject('Typed rollback');
+  assert.equal((await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: NOUR })).status, 200);
+  const stamp = withDb(d.dataDir, (db) => db.prepare(`SELECT signed_at, signature_name_at FROM project_members WHERE project_id=? AND user_id=(SELECT id FROM users WHERE email='designer@dentflow.local')`).get(p));
+  assert.equal(stamp.signature_name_at, stamp.signed_at, 'stored together');
+  // what 1.1 does on POST /sign: a new drawn PNG and signed_at, nothing else
+  const OLD = pngOf(1, 1);
+  withDb(d.dataDir, (db) => db.prepare(`UPDATE project_members SET signature=?, signed_at=? WHERE project_id=? AND user_id=(SELECT id FROM users WHERE email='designer@dentflow.local')`).run(OLD, new Date(Date.now() + 1000).toISOString(), p));
+  const m = (await admin.req('GET', `/api/projects/${p}`)).json.members.find((x) => x.name === NOUR);
+  assert.equal(m.signature, OLD); assert.equal(m.signature_name, null, 'the stale name is not offered');
+  const card = (await admin.req('GET', '/api/overview')).json.projects.find((x) => x.id === p);
+  assert.equal(card.first_signature_name, null); assert.equal(card.first_signer, NOUR);
+  const s = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'After a 1.1 re-sign', use_project_signature: true });
+  assert.equal(s.status, 200, s.text);
+  assert.deepEqual(subRow(s.json.id), { signature: OLD, signature_name: null, signature_source: 'stored' });
+  // signing again in 1.2 makes the typed name count again
+  assert.equal((await dmem.req('POST', `/api/projects/${p}/sign`, { signature: PNG, signature_name: NOUR })).status, 200);
+  assert.equal((await admin.req('GET', `/api/projects/${p}`)).json.members.find((x) => x.name === NOUR).signature_name, NOUR);
 });

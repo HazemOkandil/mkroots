@@ -113,7 +113,7 @@ test('@font-face: the handwriting fonts for typed signatures (Dancing Script for
   assert.doesNotMatch(latin[0], /U\+06/, 'the Latin handwriting never claims Arabic letters');
   assert.match(arabic[0], /src:\s*url\("\/fonts\/aref-ruqaa-400-v1\.ttf"\)\s*format\("truetype"\);/);
   assert.match(arabic[0], /font-weight:\s*400;/);
-  assert.match(arabic[0], /unicode-range:\s*U\+0600-06FF, U\+0750-077F, U\+08A0-08FF, U\+FB50-FDFF, U\+FE70-FEFF;/, 'Aref Ruqaa only for Arabic letters');
+  assert.match(arabic[0], /unicode-range:\s*U\+0020, U\+0028-0029, U\+0600-06FF, U\+0750-077F, U\+08A0-08FF, U\+FB50-FDFF, U\+FE70-FEFF;/, 'Aref Ruqaa for Arabic letters, plus the space and brackets an Arabic name uses (M4)');
   for (const f of [latin[0], arabic[0]]) assert.match(f, /font-display:\s*swap;/);
   for (const [font, licence] of [['dancing-script-var-v1.ttf', 'dancing-script-ofl.txt'], ['aref-ruqaa-400-v1.ttf', 'aref-ruqaa-ofl.txt']]) {
     assert.equal(fs.readFileSync(path.join(PUB, 'fonts', font)).toString('hex', 0, 4), '00010000', `${font} is a TrueType font`);

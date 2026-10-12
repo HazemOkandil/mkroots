@@ -218,9 +218,14 @@ td.muted { color: var(--muted); }
 .sig-preview-live { display: grid; gap: var(--sp-4); justify-items: center; text-align: center; min-height: 96px; padding: var(--sp-12) var(--sp-16); background: var(--page); border: 1px dashed var(--line-strong); border-radius: var(--radius); }
 .sig-name { font-family: var(--hand-latin); font-size: var(--fs-28); font-weight: var(--fw-regular); line-height: 1.3; color: var(--text); min-height: 1.3em; max-width: 100%; overflow-wrap: anywhere; }
 .sig-name.ar { font-family: var(--hand-arabic); }
+.sig-name:empty { font-family: var(--sans); } /* nothing typed yet: no handwriting file is fetched just to measure an empty line (M4) */
 .sig-name:empty::before { content: "Your signature appears here"; font-family: var(--sans); font-size: var(--fs-14); color: var(--muted); }
 .sig-stamp { font-size: var(--fs-12); color: var(--muted); max-width: 100%; overflow-wrap: anywhere; }
 .sig-type input[aria-invalid="true"] { border-color: var(--st-problem-fg); }
+.sig-hint { overflow-wrap: anywhere; }
+/* a signature image with "Signed by <name>" under it (fix round 1, I1): the name comes from the server, never from the image */
+.sig-block { flex: none; display: grid; gap: var(--sp-4); max-width: 100%; }
+.sig-by { max-width: 240px; overflow-wrap: anywhere; }
 .sig-preview { display: grid; place-items: center; flex: none; width: 240px; height: 80px; padding: var(--sp-4); background: var(--page); border: 1px solid var(--hairline); border-radius: var(--radius); cursor: zoom-in; transition: border-color var(--dur-fast); }
 .sig-preview:hover { border-color: var(--line-strong); }
 .sig-preview.static { cursor: default; } /* the stored signature inside the submit form: shown, not clickable */

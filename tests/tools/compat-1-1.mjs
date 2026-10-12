@@ -22,7 +22,9 @@ import { as, createProject, DEMO } from '../helpers/client.mjs';
 const V11_COMMIT = '6c70258';
 const TMP = path.resolve(os.tmpdir());
 const FORBIDDEN_PORTS = new Set([8080, 8091]);
-const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+// 1.2 takes a new signature only as the page's typed-name PNG (600x200 or 1200x400); 1.1 drew a pad, here a 1x1 PNG
+const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAlgAAADICAYAAAA0n5+2AAAB6ElEQVR4nO3BMQEAAADCoPVPbQhfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHgMVDEAAW1GqkEAAAAASUVORK5CYII=';
+const SIG11 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 const DEMO_REQUEST = 'Need updated chair layout for floor 2';
 const SMILE = 'Smile Clinic #204', IMPLANT = 'Implant Bridge #118';
 const DESIGN = 1;
@@ -123,11 +125,18 @@ async function main() {
     const fin = ok(await v11.admin.req('GET', '/api/fin/overview'), '1.1 /api/fin/overview');
     assert.ok(fin && typeof fin === 'object');
     ok(await v11.dlead.req('PATCH', `/api/requests/${forV11}`, { status: 'accepted' }), '1.1 accepts a request');
-    const drawn = ok(await v11.dmem.req('POST', `/api/projects/${smile.id}/submissions`, { name: 'Compat: drawn in 1.1', signature: SIG }), '1.1 drawn-signature submission').id;
+    const drawn = ok(await v11.dmem.req('POST', `/api/projects/${smile.id}/submissions`, { name: 'Compat: drawn in 1.1', signature: SIG11 }), '1.1 drawn-signature submission').id;
+    // fix round 1 (M3): 1.1 still signs onto a project on the upgraded database. It replaces the typed PNG with its drawn one and knows
+    // nothing of signature_name; phase 3 checks that 1.2 then treats the old typed name as no longer belonging to the signature (M2).
+    ok(await v11.dlead.req('POST', `/api/projects/${implant.id}/sign`, { signature: SIG11 }), '1.1 re-signs onto a project');
     assert.deepEqual(server.errors(), []);
     await server.stop(); server = null;
     assert.deepEqual(readDb(D, (db) => ({ ...db.prepare(`SELECT status, accepted_by FROM requests WHERE id=?`).get(forV11) })), { status: 'accepted', accepted_by: null }, '1.1 does not write accepted_by');
-    say('Phase 2 - DentFlow 1.1 (6c70258) on the same folder: 4 people signed in; 3 projects opened (typed signatures read as PNGs); /api/fin/overview answered; request accepted; submission with a drawn signature saved.');
+    const resigned = readDb(D, (db) => ({ ...db.prepare(`SELECT signature, signed_at, signature_name, signature_name_at FROM project_members WHERE project_id=? AND user_id=?`).get(implant.id, dleadId) }));
+    assert.equal(resigned.signature, SIG11, '1.1 replaced the signature');
+    assert.equal(resigned.signature_name, dlead.name, '1.1 left the old typed name behind');
+    assert.notEqual(resigned.signature_name_at, resigned.signed_at, 'but signed_at moved on, so the name no longer belongs to the signature');
+    say('Phase 2 - DentFlow 1.1 (6c70258) on the same folder: 4 people signed in; 3 projects opened (typed signatures read as PNGs); /api/fin/overview answered; request accepted; submission with a drawn signature saved; a project re-signed.');
     say(`dbcheck after phase 2: ${dbcheck(D)}`);
 
     // ---------------------------------------------------------------- phase 3: 1.2 again
@@ -146,9 +155,16 @@ async function main() {
     assert.ok(subs.some((s) => s.id === drawn && !s.signature_source), 'the 1.1 submission is there, with a drawn signature');
     assert.equal(ok(await back.dlead.req('GET', `/api/projects/${lab}`), 'lab job').project.job_type, 'lab', 'the lab job is still a lab job');
     assert.equal(ok(await back.dmem.req('GET', '/api/me'), 'me').user.phone, '+20 100 555 0101', 'the phone is kept');
+    // M3: the 1.1 re-sign shows in 1.2 with the account name only (the stale typed name is not sent), and confirming with it copies no typed name
+    const mine = ok(await back.dlead.req('GET', `/api/projects/${implant.id}`), 'the re-signed project').members.find((m) => m.user_id === dleadId);
+    assert.equal(mine.signature, SIG11, 'the drawer shows the 1.1 signature');
+    assert.equal(mine.signature_name, null, 'the stale typed name is not sent');
+    assert.equal(mine.name, 'Taher (Design lead)', '"Signed by" falls back to the account name');
+    const confirmed = ok(await back.dlead.req('POST', `/api/projects/${implant.id}/submissions`, { name: 'Compat: confirmed after a 1.1 re-sign', use_project_signature: true }), 'stored-signature submission after a 1.1 re-sign').id;
+    assert.deepEqual(readDb(D, (db) => ({ ...db.prepare(`SELECT signature, signature_name, signature_source FROM submissions WHERE id=?`).get(confirmed) })), { signature: SIG11, signature_name: null, signature_source: 'stored' });
     assert.deepEqual(server.errors(), []);
     await server.stop(); server = null;
-    say(`Phase 3 - DentFlow 1.2.0 again: ${Object.keys(back).length} people signed in; the request accepted in 1.1 has accepted_by (backfill); 1.1's submission, the lab job and the phone are kept.`);
+    say(`Phase 3 - DentFlow 1.2.0 again: ${Object.keys(back).length} people signed in; the request accepted in 1.1 has accepted_by (backfill); 1.1's submission, the lab job and the phone are kept; the 1.1 re-sign carries no stale typed name.`);
     say(`dbcheck after phase 3: ${dbcheck(D)}`);
   } catch (e) { failed = e; throw e; } finally {
     // a failing clean-up fails the run, unless it has already failed (then the first reason is the one reported)

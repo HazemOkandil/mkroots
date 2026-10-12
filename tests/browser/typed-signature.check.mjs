@@ -94,6 +94,17 @@ test('sign on: one labelled box with the hint, a live handwriting preview with t
     assert.deepEqual(member(d, made.json.id, 'designer@dentflow.local'), { signature: body.signature, signature_name: 'nour (designer)' });
     // and the drawer shows it like any other signature
     await page.waitFor(`[...document.querySelectorAll('.drawer .member')].some((m) => m.textContent.includes(${JSON.stringify(NOUR)}) && m.querySelector('.sig-preview img')?.naturalWidth > 0)`, 8000);
+    // I1: under the image, "Signed by" the name the server stored (never read from the image); the larger view says it too
+    assert.equal(await page.eval(`[...document.querySelectorAll('.drawer .member')].find((m) => m.textContent.includes(${JSON.stringify(NOUR)})).querySelector('.sig-by').textContent`), 'Signed by nour (designer)');
+    await page.click('.drawer .member .sig-preview');
+    await page.waitFor(`!!document.querySelector('#modal-root .sig-large')`);
+    assert.equal(await text(page, '#modal-root .sig-by'), 'Signed by nour (designer)');
+    await page.click('#modal-root [data-act=modal-close]');
+    // and the project card, with the image's alt text
+    await page.eval(`location.hash = '#/dept/1/projects'`);
+    await page.waitFor(`[...document.querySelectorAll('.card')].some((c) => c.textContent.includes('Typed sign browser') && c.querySelector('.sigs img'))`, 8000);
+    const card = await page.eval(`(() => { const c = [...document.querySelectorAll('.card')].find((x) => x.textContent.includes('Typed sign browser')); return { line: c.querySelector('.sigs span').textContent.trim(), alt: c.querySelector('.sigs img').alt }; })()`);
+    assert.deepEqual(card, { line: 'Signed by nour (designer) · 1 signed on', alt: 'Signature of nour (designer)' });
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }
@@ -154,6 +165,8 @@ test('an Arabic name: the preview runs right to left in Aref Ruqaa; diacritics a
     const row = member(d, made.json.id, person.email);
     assert.equal(row.signature_name, typed);
     checkPng(row.signature);
+    // M4: the space is Aref Ruqaa's too, so an Arabic name never pulls in the Latin handwriting file
+    assert.equal(page.requests.filter((r) => r.url.includes('/fonts/dancing-script')).length, 0, 'no Dancing Script download for an Arabic name');
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }
@@ -199,10 +212,15 @@ test('old signatures still show: the demo SVGs and a 1.1 drawn PNG', async () =>
     assert.ok(imgs.some((i) => i.kind === 'data:image/svg+xml' && i.w > 0), JSON.stringify(imgs));
     assert.ok(imgs.some((i) => i.kind === 'data:image/png' && i.w === 360 && i.h === 120), 'the 1.1 PNG at its own size: ' + JSON.stringify(imgs));
     assert.ok(imgs.every((i) => i.w > 0), 'every signature loads: ' + JSON.stringify(imgs));
-    // the checklist's demo submissions (SVG) still show too
+    // I1: no typed name stored with these, so "Signed by" falls back to the account name
+    const by = await page.eval(`[...document.querySelectorAll('.drawer .member')].map((m) => [m.querySelector('.grow div').textContent.trim(), m.querySelector('.sig-by').textContent])`);
+    for (const [name, line] of by) assert.equal(line, `Signed by ${name}`, JSON.stringify(by));
+    assert.ok(by.some(([n]) => n === 'Taher (Design lead)'), JSON.stringify(by));
+    // the checklist's demo submissions (SVG) still show too, signed by their senders
     await page.eval(`location.hash = '#/project/${smile}/tasks'`);
     await page.waitFor(`!!document.querySelector('.cl-item .sig-preview img')`, 8000);
     assert.equal(await page.eval(`[...document.querySelectorAll('.cl-item .sig-preview img')].every((i) => i.complete && i.naturalWidth > 0)`), true);
+    assert.equal(await page.eval(`[...document.querySelectorAll('.cl-item .sig-block')].every((b) => /^Signed by \\S/.test(b.querySelector('.sig-by').textContent) && b.closest('.cl-item').textContent.includes(b.querySelector('.sig-by bdi').textContent))`), true, 'each says who sent it');
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }
@@ -212,20 +230,29 @@ test('390 px phone: the form fits, the preview wraps a long name, and signing wo
   const d = await startDemo({ testCopy: false });
   try {
     const admin = await as(d, 'admin');
+    // M5: a long name (70 characters, one word of 34 letters) on a phone
+    const LONG = 'Abdelrahmanmohamedabdelazizelsayed Mostafa Ibrahim Khalil Hassan Omar';
+    assert.ok(LONG.length >= 60);
+    const person = await newUser(d, admin, { role: 'member', department_id: 1, name: LONG });
     const made = await createProject(admin, { name: 'Typed phone', doctor: 'Dr. P', department_id: 1 });
     const page = await edge.newPage({ width: 390, height: 844, mobile: true });
     await page.goto(d.base + '/');
-    await signIn(page, d, 'dmem');
+    await signInAs(page, d, person.email);
     await openSign(page, made.json.id);
-    await page.type('#modal-root input[name=signature_name]', NOUR);
-    await page.waitFor(`document.querySelector('#modal-root .sig-name').textContent === ${JSON.stringify(NOUR)}`);
-    const box = await page.eval(`(() => { const m = document.querySelector('#modal-root .modal').getBoundingClientRect(), p = document.querySelector('#modal-root .sig-preview-live').getBoundingClientRect(), s = document.querySelector('#modal-root .sig-stamp');
-      return { inside: p.left >= m.left - 1 && p.right <= m.right + 1, wide: s.scrollWidth <= s.clientWidth + 1, right: m.right }; })()`);
-    assert.equal(box.inside, true, 'the preview stays inside the dialog'); assert.equal(box.wide, true, 'the stamp line wraps instead of spilling');
+    await page.type('#modal-root input[name=signature_name]', LONG);
+    await page.waitFor(`document.querySelector('#modal-root .sig-name').textContent === ${JSON.stringify(LONG)}`);
+    await page.eval('document.fonts.ready.then(() => true)');
+    const box = await page.eval(`(() => { const m = document.querySelector('#modal-root .modal').getBoundingClientRect(), fits = (sel) => { const e = document.querySelector(sel), r = e.getBoundingClientRect(); return e.scrollWidth <= e.clientWidth + 1 && r.left >= m.left - 1 && r.right <= m.right + 1; };
+      return { preview: fits('#modal-root .sig-preview-live'), name: fits('#modal-root .sig-name'), stamp: fits('#modal-root .sig-stamp'), hint: fits('#modal-root .sig-hint') }; })()`);
+    assert.deepEqual(box, { preview: true, name: true, stamp: true, hint: true }, 'the preview, the name, the stamp line and the hint wrap inside the dialog');
     assert.equal(await noHorizontalScroll(page), true, 'no sideways scroll at 390 px');
     await page.click('#modal-root form [type=submit]');
     await page.waitFor(`document.querySelectorAll('#modal-root form').length === 0`, 8000);
-    checkPng(member(d, made.json.id, 'designer@dentflow.local').signature);
+    checkPng(member(d, made.json.id, person.email).signature);
+    // the drawer row with the long "Signed by" line still fits
+    await page.waitFor(`!!document.querySelector('.drawer .member .sig-by')`, 8000);
+    assert.equal(await noHorizontalScroll(page), true, 'no sideways scroll with the long name in the drawer');
+    assert.equal(await page.eval(`(() => { const e = document.querySelector('.drawer .member .sig-by'); return e.scrollWidth <= e.clientWidth + 1; })()`), true);
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }

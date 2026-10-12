@@ -52,7 +52,7 @@ const tooLongUrl = await upload('sales', `/api/upload?kind=paper&project=${P.sal
 // --- wrong types
 r = await req('admin', 'POST', '/api/projects', { name: { a: 1 }, department_id: '5' }); check('object as project name rejected', r.status === 400, `got ${r.status} ${r.text}`); if (r.status === 200) { const g = (await req('admin', 'GET', `/api/projects/${r.json.id}`)).json.project; console.log('   stored name:', g.name); ids.obj = r.json.id; }
 r = await req('admin', 'POST', '/api/projects', { name: ['QA-API arr'], department_id: [5] }); console.log('   array name+dept:', r.status, r.text);
-r = await req('sales', 'POST', `/api/projects/${P.sales}/submissions`, { name: 'QA-API wt', signature: { x: 1 } }); expectStatus('signature as object -> 400', r, 400);
+r = await req('sales', 'POST', `/api/projects/${P.sales}/submissions`, { name: 'QA-API wt', signature: { x: 1 }, signature_name: NAMES.sales }); expectStatus('signature as object -> 400', r, 400); check('signature as object -> the image message', r.json?.error === 'The signature could not be read. Type your name again.', r.json?.error);
 r = await req('smem', 'PATCH', `/api/levels/${W.lv}`, { progress: true }); console.log('   progress:true ->', r.status);
 r = await req('acc', 'POST', '/api/acc/entries', { date: '2026-10-01', lines: 'abc' }); expectStatus('lines as string -> 400', r, 400);
 r = await req('acc', 'POST', '/api/acc/entries', { date: 20261001, lines: [] }); expectStatus('date as number -> 400', r, 400);

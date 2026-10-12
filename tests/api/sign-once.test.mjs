@@ -7,9 +7,10 @@ import { startDemo } from '../helpers/demo-server.mjs';
 import { as, createProject } from '../helpers/client.mjs';
 import { withDb } from '../helpers/db.mjs';
 
-const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
-const SIG2 = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAAP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==';
+const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAlgAAADICAYAAAA0n5+2AAAB6ElEQVR4nO3BMQEAAADCoPVPbQhfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHgMVDEAAW1GqkEAAAAASUVORK5CYII=';
+const SIG2 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAlgAAADICAYAAAA0n5+2AAAB+UlEQVR4nO3VsQkAMAgAQfefMbWVO5gZxECaO/gZPgIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAeqjwtSdK03/8CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWLoNS76cyQzKFwAAAABJRU5ErkJggg=='; // another 600x200 PNG (a line of ink)
 const NO_SIG = 'Sign onto this project first, or type your name to sign.'; // C1: no more drawing
+const BAD_IMAGE = 'The signature could not be read. Type your name again.';
 let d, admin, dmem;
 before(async () => { d = await startDemo(); admin = await as(d, 'admin'); dmem = await as(d, 'dmem'); });
 after(async () => { await d.stop(); assert.deepEqual(d.errors(), []); });
@@ -33,9 +34,10 @@ test('the stored signature is copied without a validSig re-check (the demo has S
   const r = await dmem.req('POST', `/api/projects/${smile.id}/submissions`, { name: 'Confirmed with demo SVG', use_project_signature: true });
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(row(r.json.id), { signature: stored.signature, signature_source: 'stored' });
-  // a drawn SVG is still refused
-  const bad = await dmem.req('POST', `/api/projects/${smile.id}/submissions`, { name: 'Drawn SVG', signature: stored.signature });
+  // an SVG as a new signature is still refused by the image check (the typed name is right, so the image is what is refused)
+  const bad = await dmem.req('POST', `/api/projects/${smile.id}/submissions`, { name: 'Drawn SVG', signature: stored.signature, signature_name: dmem.name });
   assert.equal(bad.status, 400, bad.text);
+  assert.equal(bad.json.error, BAD_IMAGE);
 });
 
 test('no stored signature: 400 with the exact message, and nothing is written', async () => {
@@ -71,8 +73,9 @@ test('a new (typed) signature leaves signature_source NULL and never replaces th
   assert.equal(r.status, 200, r.text);
   assert.deepEqual(row(r.json.id), { signature: SIG2, signature_source: null });
   assert.equal(member(p).signature, SIG, 'project_members.signature is unchanged');
-  // a drawn signature is still validated
-  assert.equal((await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Junk', signature: 'hello' })).status, 400);
+  // a new signature's image is still validated (with the right typed name, so the image check is what refuses it)
+  const junk = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Junk', signature: 'hello', signature_name: dmem.name });
+  assert.equal(junk.status, 400); assert.equal(junk.json.error, BAD_IMAGE);
   // and "use_project_signature" must be literally true
   const loose = await dmem.req('POST', `/api/projects/${p}/submissions`, { name: 'Loose flag', use_project_signature: 'yes' });
   assert.equal(loose.status, 400, loose.text);

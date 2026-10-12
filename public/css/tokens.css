@@ -85,7 +85,7 @@
   unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
 }
 /* C1 typed signatures: two handwriting fonts (SIL OFL 1.1, from github.com/google/fonts), TrueType as published. Only the signature form's
-   name uses them, so no other screen downloads them. Aref Ruqaa claims only Arabic letters; Dancing Script never claims them. */
+   name uses them, so no other screen downloads them. Aref Ruqaa claims Arabic letters (and the space and brackets, so an Arabic name needs no second file); Dancing Script never claims Arabic. */
 @font-face {
   font-family: "Dancing Script";
   font-style: normal;
@@ -100,7 +100,7 @@
   font-weight: 400;
   font-display: swap;
   src: url("/fonts/aref-ruqaa-400-v1.ttf") format("truetype");
-  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF;
+  unicode-range: U+0020, U+0028-0029, U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF; /* with the space and brackets, an Arabic name needs this file only (M4) */
 }
 
 body {

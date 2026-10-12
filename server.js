@@ -229,10 +229,20 @@ const validSig = (s) => s.length <= 200000 && /^data:image\/(png|jpeg);base64,[A
 // the typed text, which must be the account's own name read the forgiving way below. The same code as nameKey in public/js/format.js
 // (tests/unit/typed-signature.test.mjs compares the two blocks); the page checks first, the server never trusts it.
 // NAME-KEY-START
-const nameKey = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFC')
+const nameKey = (s) => String(s ?? '').replace(/[\u2018-\u201f\u2032\u2033\u02bc`\u00b4"]/g, "'").replace(/[\u2010-\u2015\u2212\ufe58\ufe63\uff0d]/g, '-')
+  .normalize('NFKC').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').normalize('NFKC')
   .replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(/[\u0610-\u061a\u064b-\u065f\u0670\u06d6-\u06dc\u06df-\u06e8\u06ea-\u06ed\u0640]/g, '')
-  .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/\u0649/g, '\u064a').replace(/\u0629/g, '\u0647').replace(/\s+/g, ' ').trim();
+  .replace(/[\u0622\u0623\u0625\u0671]/g, '\u0627').replace(/[\u0649\u06cc]/g, '\u064a').replace(/\u06a9/g, '\u0643').replace(/\u0629/g, '\u0647')
+  .replace(/\s+/g, ' ').trim();
 // NAME-KEY-END
+// C1 fix round 1 (I1): a new signature is the page's typed-name canvas, so it must be a PNG of the size the page draws: 600x200 at 2x
+// (1200x400), or at 1x (600x200) when 2x would pass validSig's limit. Read from the PNG header (IHDR); no image library needed.
+const SIG_SIZES = new Set(['1200x400', '600x200']);
+const typedSigOk = (s) => {
+  if (!validSig(s) || !s.startsWith('data:image/png;base64,')) return false;
+  const h = Buffer.from(s.slice(22, 22 + 32), 'base64'); // the first 24 bytes: the PNG signature, the IHDR length and type, width, height
+  return h.length >= 24 && h.toString('hex', 0, 8) === '89504e470d0a1a0a' && h.toString('latin1', 12, 16) === 'IHDR' && SIG_SIZES.has(`${h.readUInt32BE(16)}x${h.readUInt32BE(20)}`);
+};
 // The typed signature name, checked: returned as typed (trimmed, inner spaces collapsed; room for an account name of 120 characters
 // written with every Arabic diacritic), or a 400.
 const typedName = (v, user) => {
@@ -435,6 +445,9 @@ addCol('notifications', 'major', 'INTEGER'); addCol('notifications', 'entity_typ
 addCol('users', 'sound_alerts', 'INTEGER');
 // Acceptance round 1, C1: signature_name = the name typed to sign (NULL for drawn 1.1 and demo signatures). The PNG stays in `signature`.
 addCol('project_members', 'signature_name', 'TEXT'); addCol('submissions', 'signature_name', 'TEXT');
+// signature_name_at = the signed_at the typed name was given with. 1.1 (after a rollback) re-signs without knowing these columns: it changes
+// signed_at and leaves the old name, so the name counts only while signature_name_at = signed_at (fix round 1, M2).
+addCol('project_members', 'signature_name_at', 'TEXT');
 // Acceptance round 1, C4: notifications.read_at = when the row was marked read (the hourly sweep deletes rows read more than 24 h ago);
 // requests.reminded_at = when the 12 h urgent reminder went out in the request's current open period; requests.reopened_at = when the
 // coordinator or CEO last reopened it (a new 12 h clock). All NULL by default; 1.1 never reads or writes them.
@@ -874,7 +887,11 @@ function projectRows(where, ...params) {
       (SELECT COUNT(*) FROM escalations e WHERE e.project_id=p.id AND e.status='open') AS open_issues,
       (SELECT COUNT(*) FROM project_members m WHERE m.project_id=p.id) AS members,
       (SELECT ROUND(AVG(progress)) FROM levels l WHERE l.project_id=p.id) AS progress,
-      (SELECT signature FROM project_members m WHERE m.project_id=p.id ORDER BY m.signed_at LIMIT 1) AS first_signature
+      (SELECT signature FROM project_members m WHERE m.project_id=p.id ORDER BY m.signed_at, m.id LIMIT 1) AS first_signature,
+      -- C1 fix round 1 (I1): who that first signature belongs to, printed under it: the account name, and the typed name when it still belongs
+      -- to this signature (signature_name_at = signed_at; a 1.1 re-sign changes signed_at and leaves the old typed name behind)
+      (SELECT u.name FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=p.id ORDER BY m.signed_at, m.id LIMIT 1) AS first_signer,
+      (SELECT CASE WHEN m.signature_name_at=m.signed_at THEN m.signature_name END FROM project_members m WHERE m.project_id=p.id ORDER BY m.signed_at, m.id LIMIT 1) AS first_signature_name
     FROM projects p JOIN departments d ON d.id=p.department_id WHERE p.archived=0 AND d.active=1 AND (${where}) ORDER BY p.created_at DESC`, ...params);
 }
 // Can this person open the project a request or problem row names? The app shows the name as plain text when not (spec 7.1, no dead ends).
@@ -997,7 +1014,9 @@ route('GET', '/api/projects/:id', (ctx) => {
   return {
     modules: deptMods(p.department_id),
     project: { ...p, department_name: deptName(p.department_id), department_color: dept(p.department_id).color, created_by_name: (q.get(`SELECT name FROM users WHERE id=?`, p.created_by) || {}).name },
-    members: q.all(`SELECT m.*, u.name, u.role FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.signed_at`, p.id),
+    // signature_name: the typed name, only while it still belongs to this signature (C1 fix round 1, M2); the page prints "Signed by" it or u.name
+    members: q.all(`SELECT m.id, m.project_id, m.user_id, m.signature, m.signed_at, CASE WHEN m.signature_name_at=m.signed_at THEN m.signature_name END AS signature_name, u.name, u.role
+      FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? ORDER BY m.signed_at, m.id`, p.id),
     templates: q.all(`SELECT * FROM task_templates WHERE department_id=? ORDER BY sort, id`, p.department_id),
     submissions: withSeen(ctx.user, 'submission', q.all(`SELECT s.*, u.name AS submitted_by_name, v.name AS verified_by_name, f.original_name AS file_name, f.size AS file_size
       FROM submissions s JOIN users u ON u.id=s.submitted_by LEFT JOIN users v ON v.id=s.verified_by LEFT JOIN files f ON f.id=s.file_id
@@ -1081,8 +1100,9 @@ route('POST', '/api/projects/:id/sign', (ctx) => {
   const p = project(int(ctx.params.id)); assertDept(ctx.user, p.department_id); assertLive(p);
   const typed = typedName(ctx.body.signature_name, ctx.user); // C1: the typed name first (the message the person can act on)
   const sig = typeof ctx.body.signature === 'string' ? ctx.body.signature : '';
-  if (!validSig(sig)) bad('The signature could not be read. Type your name again.');
-  q.run(`INSERT INTO project_members (project_id,user_id,signature,signed_at,signature_name) VALUES (?,?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET signature=excluded.signature, signed_at=excluded.signed_at, signature_name=excluded.signature_name`, p.id, ctx.user.id, sig, now(), typed);
+  if (!typedSigOk(sig)) bad('The signature could not be read. Type your name again.');
+  const at = now(); // signature_name_at = signed_at: the typed name belongs to this signature (M2)
+  q.run(`INSERT INTO project_members (project_id,user_id,signature,signed_at,signature_name,signature_name_at) VALUES (?,?,?,?,?,?) ON CONFLICT(project_id,user_id) DO UPDATE SET signature=excluded.signature, signed_at=excluded.signed_at, signature_name=excluded.signature_name, signature_name_at=excluded.signature_name_at`, p.id, ctx.user.id, sig, at, typed, at);
   log(ctx.user, 'project_signed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: p.name });
   notify([...oversightIds(), ...deptHeads(p.department_id)], 'signed', `${ctx.user.name} signed onto ${p.name}`, deptName(p.department_id), `#/project/${p.id}`, ctx.user.id);
   return { ok: true };
@@ -1104,16 +1124,17 @@ route('POST', '/api/projects/:id/submissions', (ctx) => {
   if (tid) { const t = q.get(`SELECT * FROM task_templates WHERE id=? AND department_id=?`, tid, p.department_id) || bad('Unknown task.'); name = t.name; }
   if (!name) bad('Give the submission a name.');
   // Sign once per project (decision 12): the signature stored when the person signed onto this project is copied as it is, without validSig
-  // (older and demo signatures may be SVG), with its typed name (NULL for those). A new signature is typed (C1): the name is checked against the
-  // account, the PNG as before; it leaves signature_source NULL and never replaces the stored one.
+  // (older and demo signatures may be SVG), with its typed name only while that name belongs to it (NULL for those, and after a 1.1 re-sign: M2).
+  // A new signature is typed (C1): the name is checked against the account and the image is the page's PNG; it leaves signature_source NULL
+  // and never replaces the stored one.
   let sig, sigSource = null, sigName = null;
   if (b.use_project_signature === true) {
-    const m = q.get(`SELECT signature, signature_name FROM project_members WHERE project_id=? AND user_id=?`, p.id, ctx.user.id);
+    const m = q.get(`SELECT signature, CASE WHEN signature_name_at=signed_at THEN signature_name END AS signature_name FROM project_members WHERE project_id=? AND user_id=?`, p.id, ctx.user.id);
     if (!m || !m.signature) bad('Sign onto this project first, or type your name to sign.');
     sig = m.signature; sigSource = 'stored'; sigName = m.signature_name;
   } else {
     sigName = typedName(b.signature_name, ctx.user);
-    sig = typeof b.signature === 'string' ? b.signature : ''; if (!validSig(sig)) bad('The signature could not be read. Type your name again.');
+    sig = typeof b.signature === 'string' ? b.signature : ''; if (!typedSigOk(sig)) bad('The signature could not be read. Type your name again.');
   }
   // A7: only the person's own submission file that is not attached anywhere yet, or already attached to this same project (a resubmission)
   const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND (project_id IS NULL OR project_id=?) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL)`, fid, ctx.user.id, p.id)) bad('Attached file not found.'); // a request's done file counts as attached (17.11)

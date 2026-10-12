@@ -1,6 +1,6 @@
 /* DentFlow projects: the project drawer (stepper, checklist, levels, papers, problems, requests), signing on, submissions and the typed signature. */
 import { S, UI, HOOKS, ACT, FORM, modalAria, api, $, $$, modal, confirmModal, closeModal, toast, errToast, reload, after, go, basePath, render, empty, isOversight, modsOf, canMktUI, projectDefaultTab } from './core.js';
-import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon, nameKey, hasArabic } from './format.js';
+import { esc, sigSrc, fmtDate, fmtTime, ago, fmtSize, PHASES, phaseLabel, progressLine, progressBar, STATUS, ROLE, icon, nameKey, hasArabic, signedBy } from './format.js';
 import { fileRow } from './dept.js';
 import { reqRow, escRow, seenOf } from './requests.js';
 import { loadFinance, finTabLoading } from './accounting.js';
@@ -22,10 +22,11 @@ const sigType = () => { const id = `sig-${++sigSeq}`;
   return `<div class="sig-type"><label class="field"><span>Type your full name to sign</span><input class="input" name="signature_name" type="text" dir="auto" autocomplete="off" autocapitalize="words" spellcheck="false" maxlength="200" aria-describedby="${id}-hint"></label>
     <div class="hint under sig-hint" id="${id}-hint">Your name on DentFlow: <bdi>${esc(S.me.name)}</bdi></div>
     <div class="sig-preview-live" aria-hidden="true"><div class="sig-name" dir="auto"></div><div class="sig-stamp" dir="auto">${esc(sigStamp())}</div></div></div>`; };
-// a signature preview: at least 240x80, and a click shows it larger (spec §5)
-const sigPreview = (sig, name) => `<button type="button" class="sig-preview" data-act="sig-view" data-name="${esc(name || '')}" aria-label="${name ? 'Show the signature of ' + esc(name) + ' larger' : 'Show the signature larger'}"><img src="${sigSrc(sig)}" alt="${name ? 'Signature of ' + esc(name) : 'Signature'}"></button>`;
+// a signature preview: at least 240x80, and a click shows it larger (spec §5). Under it, "Signed by <name>" from the server (C1 fix round 1, I1):
+// typed = the stored typed name (signature_name), account = the account name it falls back to for a drawn 1.1 or demo signature.
+const sigPreview = (sig, name, typed) => `<div class="sig-block"><button type="button" class="sig-preview" data-act="sig-view" data-name="${esc(name || '')}" data-by="${esc(typed || name || '')}" aria-label="${name ? 'Show the signature of ' + esc(name) + ' larger' : 'Show the signature larger'}"><img src="${sigSrc(sig)}" alt="${name ? 'Signature of ' + esc(name) : 'Signature'}"></button><div class="sig-by muted tiny">${signedBy(typed, name)}</div></div>`;
 // the stored signature inside the submit form: the same box as sigPreview, but not clickable (a click would replace the open form with the large view)
-const sigStored = (sig) => `<div class="sig-preview static"><img src="${sigSrc(sig)}" alt="Your signature for this project"></div>`;
+const sigStored = (sig, typed, name) => `<div class="sig-block"><div class="sig-preview static"><img src="${sigSrc(sig)}" alt="Your signature for this project"></div><div class="sig-by muted tiny">${signedBy(typed, name)}</div></div>`;
 // "Confirmed with stored signature · <name>, <date> <time>" (decision 12); empty for a drawn signature
 const confirmedLine = (s) => (s.signature_source === 'stored' ? `<div class="muted small mt-4">Confirmed with stored signature · <bdi>${esc(s.submitted_by_name)}</bdi>, ${fmtDate(s.submitted_at)} ${fmtTime(s.submitted_at)}</div>` : '');
 // the Checklist tab badge: a short count to look at ("3/4"), the full sentence for screen readers and on hover
@@ -83,7 +84,7 @@ function drawerBody(d, tab, o) {
     <div class="section-title"><h2>Project details</h2>${o.canEdit ? `<button class="btn sm" data-act="edit-project">Edit</button>` : ''}</div>
     <div class="detail-box"><dl><dt>Doctor</dt><dd dir="auto">${esc(p.doctor) || '—'}</dd><dt>Department</dt><dd dir="auto">${esc(p.department_name)}</dd><dt>Phase</dt><dd>${phaseLabel(p.phase)}</dd>${feedsMarketing(d.modules) ? `<dt>Job type</dt><dd>${p.job_type === 'lab' ? 'Lab / case job' : 'Clinic fit-out'}</dd>` : ''}<dt>Created</dt><dd>${fmtDate(p.created_at)}${p.created_by_name ? ' by ' + esc(p.created_by_name) : ''}</dd><dt>Details</dt><dd>${esc(p.details) || '<span class="muted">No details yet.</span>'}</dd></dl></div>
     <div class="section-title spaced"><h2>Working on this project</h2>${o.inDept || isOversight() ? `<div class="row">${mine ? `<button class="btn sm quiet" data-act="unsign">Remove my signature</button>` : ''}${o.archived ? '' : `<button class="btn sm ${mine ? '' : 'primary'}" data-act="sign">${mine ? 'Sign again' : 'Sign onto this project'}</button>`}</div>` : ''}</div>
-    <div class="panel rows">${d.members.length ? d.members.map((m) => `<div class="member">${sigPreview(m.signature, m.name)}<div class="grow"><div dir="auto">${esc(m.name)}</div><div class="muted small">${ROLE[m.role]} · signed on ${fmtDate(m.signed_at)}</div></div></div>`).join('') : `<div class="empty">No one has signed on yet.${o.inDept ? ' Your signature here tells the coordinator you are working on it.' : ''}</div>`}</div>`;
+    <div class="panel rows">${d.members.length ? d.members.map((m) => `<div class="member">${sigPreview(m.signature, m.name, m.signature_name)}<div class="grow"><div dir="auto">${esc(m.name)}</div><div class="muted small">${ROLE[m.role]} · signed on ${fmtDate(m.signed_at)}</div></div></div>`).join('') : `<div class="empty">No one has signed on yet.${o.inDept ? ' Your signature here tells the coordinator you are working on it.' : ''}</div>`}</div>`;
   }
   if (tab === 'tasks') {
     const latest = (t) => d.submissions.find((s) => s.template_id === t.id);
@@ -134,7 +135,7 @@ function checkRow(name, s, templateId, o) {
     <div class="name ${st}" dir="auto">${esc(name)}</div><div class="who">${who}</div>
     ${s && s.details ? `<div class="details">${esc(s.details)}</div>` : ''}${st === 'returned' && s.note ? `<div class="note">${esc(s.note)}</div>` : ''}${st === 'verified' && s.note ? `<div class="muted small mt-4">${esc(s.note)}</div>` : ''}
     ${s && s.file_id ? `<div class="small mt-8"><a href="/api/files/${s.file_id}/view" target="_blank" rel="noopener" dir="auto">${esc(s.file_name)}</a> <span class="muted">(${fmtSize(s.file_size)})</span></div>` : ''}
-    ${s && s.signature && st !== 'returned' ? confirmedLine(s) + sigPreview(s.signature, s.submitted_by_name) : ''}${s ? seenOf('submission', s) : ''}
+    ${s && s.signature && st !== 'returned' ? confirmedLine(s) + sigPreview(s.signature, s.submitted_by_name, s.signature_name) : ''}${s ? seenOf('submission', s) : ''}
     <div class="actions">${canSubmit ? `<button class="btn sm" data-act="submit-task" data-template="${templateId || ''}" data-name="${esc(name)}">${st === 'returned' ? 'Submit again' : 'Submit'}</button>` : ''}
       ${o.canVer && st === 'submitted' && !o.archived ? `${own ? '' : `<button class="btn sm" data-act="verify" data-id="${s.id}">Verify</button>`}<button class="btn sm" data-act="return" data-id="${s.id}">Return</button>` : ''}
       ${s && (isOversight() || (s.submitted_by === S.me.id && st !== 'verified')) ? `<button class="btn sm quiet danger" data-act="del-submission" data-id="${s.id}">Remove</button>` : ''}</div></div></div>`;
@@ -166,9 +167,16 @@ async function signaturePng(box, name) {
   const stampEl = box.querySelector('.sig-stamp'), stamp = sigStamp(); stampEl.textContent = stamp;
   const ar = hasArabic(name), want = ar ? 'Aref Ruqaa' : 'Dancing Script';
   const hand = ar ? '"Aref Ruqaa", "Dancing Script"' : '"Dancing Script", "Aref Ruqaa"';
+  // fonts.load() fetches every family of its list that could draw the text, so each handwriting is asked for on its own: the name's own one,
+  // and Dancing Script for an Arabic name only when it has letters Aref Ruqaa does not claim (M4: an Arabic name needs one file)
+  const rest = ar ? [...name].filter((c) => !hasArabic(c) && !/[\s()]/.test(c)).join('') : '';
+  const loads = [document.fonts.load(`56px "${want}"`, name), document.fonts.load(`16px ${PLEX}`, stamp)];
+  if (rest) loads.push(document.fonts.load('56px "Dancing Script"', rest));
   let faces = [];
-  try { faces = (await Promise.all([document.fonts.load(`56px ${hand}`, name), document.fonts.load(`16px ${PLEX}`, stamp)])).flat(); } catch { faces = []; }
-  if (!faces.some((f) => f.family.replace(/["']/g, '') === want && f.status === 'loaded')) throw new Error('The signature could not be drawn because its font did not load. Check the connection and try again.');
+  try { faces = (await Promise.all(loads)).flat(); } catch { faces = []; }
+  // both the handwriting (the name) and IBM Plex (the stamp line, fix round 1 M8) must really be loaded: never a fallback font in the PNG
+  const loaded = (re) => faces.some((f) => re.test(f.family.replace(/["']/g, '')) && f.status === 'loaded');
+  if (!loaded(new RegExp(`^${want}$`)) || !loaded(/^IBM Plex Sans( Arabic)?$/)) throw new Error('The signature could not be drawn because its font did not load. Check the connection and try again.');
   const ink = getComputedStyle(box.querySelector('.sig-name')).color, muted = getComputedStyle(stampEl).color;
   const draw = (k) => {
     const c = document.createElement('canvas'); c.width = SIG_W * k; c.height = SIG_H * k;
@@ -231,7 +239,7 @@ Object.assign(ACT, {
     <form data-form="submission" data-sig="${stored ? 'stored' : 'type'}"><input type="hidden" name="template_id" value="${tid || ''}">${name ? '' : `<label class="field"><span>What are you submitting?</span><input class="input" name="name" placeholder="e.g. Revised occlusal scheme" required></label>`}
     <label class="field"><span>Details for this submission</span><textarea class="textarea" name="details" placeholder="Material, shade, version, dimensions, notes"></textarea></label>
     <div class="field"><span>Attach a file (optional)</span>${dropzone('CAD, scan, PDF or photo')}</div>
-    <div class="field"><span>Your signature</span>${stored ? `<div class="sig-stored">${sigStored(stored)}<div class="muted small mt-4">The signature you gave when you signed onto this project.</div></div><div class="sig-slot"></div><div class="mt-8"><button class="btn sm quiet" type="button" data-act="sig-type" data-alt-label="Use my stored signature instead">Type a new signature instead</button></div>` : sigType()}</div>
+    <div class="field"><span>Your signature</span>${stored ? `<div class="sig-stored">${sigStored(stored, mine.signature_name, mine.name)}<div class="muted small mt-4">The signature you gave when you signed onto this project.</div></div><div class="sig-slot"></div><div class="mt-8"><button class="btn sm quiet" type="button" data-act="sig-type" data-alt-label="Use my stored signature instead">Type a new signature instead</button></div>` : sigType()}</div>
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">${stored ? 'Confirm with my signature' : 'Submit for verification'}</button></div></form>`, true); },
   // swap between the stored signature and a new typed one (C1); the name box is only there while it is the one being used
   'sig-type': (el) => { const f = el.closest('form'), slot = f.querySelector('.sig-slot'), stored = f.querySelector('.sig-stored'), toType = f.dataset.sig === 'stored'; const other = el.dataset.altLabel;
@@ -248,7 +256,7 @@ Object.assign(ACT, {
   'edit-level': (el) => { const l = S.proj.levels.find((x) => x.id === Number(el.dataset.id)); modal(`<h2>Edit timeline</h2><form data-form="edit-level"><input type="hidden" name="id" value="${l.id}"><label class="field"><span>Level name</span><input class="input" name="name" value="${esc(l.name)}" required></label><div class="two"><label class="field"><span>Start date</span><input class="input" name="start_date" type="date" value="${l.start_date || ''}"></label><label class="field"><span>End date</span><input class="input" name="end_date" type="date" value="${l.end_date || ''}"></label></div><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
   'del-level': (el) => confirmModal('Remove this level?', 'Its progress history is removed with it.', 'Remove', async () => { await api.del(`/api/levels/${el.dataset.id}`); toast('Level removed'); reload(); }, true),
   'sig-view': (el) => { const src = el.querySelector('img')?.getAttribute('src'), name = el.dataset.name; if (!src) return;
-    modal(`<h2>${name ? 'Signature of ' + esc(name) : 'Signature'}</h2><img class="sig-large" src="${sigSrc(src)}" alt="${name ? 'Signature of ' + esc(name) : 'Signature'}"><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button></div>`, true); },
+    modal(`<h2>${name ? 'Signature of ' + esc(name) : 'Signature'}</h2><img class="sig-large" src="${sigSrc(src)}" alt="${name ? 'Signature of ' + esc(name) : 'Signature'}"><div class="sig-by muted small mt-4">${signedBy(el.dataset.by, name)}</div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button></div>`, true); },
   // The Levels Save bar (17.15). Only Save sends a PATCH (one PATCH, so one set of notifications); runAct ignores a second click while it is in flight.
   'level-save': async () => {
     const input = saveBarInput(); if (!input) { hideSaveBar(); return; }

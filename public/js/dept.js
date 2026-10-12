@@ -1,6 +1,6 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Papers (papers and documents, C10), Team, and Calls & visits. */
 import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
-import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink } from './format.js';
+import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink, signedBy } from './format.js';
 import { reqRow, escRow, projectOptions, seenOf } from './requests.js';
 import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
@@ -13,7 +13,7 @@ const rowProgress = (p) => progressLine({ templates: p.tpl_total, verifiedTempla
 const projectCard = (p) => `<div class="card" style="--c:${esc(p.department_color)}" ${goAttrs('#/project/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} data-q="${esc((p.name + ' ' + (p.doctor || '')).toLowerCase())}">
   <div class="row between"><span class="phase ${esc(p.phase)}">${esc(phaseLabel(p.phase))}</span>${isOversight() ? `<span class="muted tiny" dir="auto">${esc(p.department_name)}</span>` : ''}</div>
   <h3 dir="auto">${esc(p.name)}</h3><div class="doctor" dir="auto">${esc(p.doctor)}</div>
-  <div class="sigs">${p.first_signature ? `<img src="${sigSrc(p.first_signature)}" alt="Signature">` : ''}${p.members ? `<span class="muted tiny">${p.members} signed on</span>` : '<span class="none">No one has signed on yet</span>'}</div>
+  <div class="sigs">${p.first_signature ? `<img src="${sigSrc(p.first_signature)}" alt="Signature of ${esc(p.first_signature_name || p.first_signer || '')}">` : ''}${p.members ? `<span class="muted tiny">${p.first_signature ? signedBy(p.first_signature_name, p.first_signer) + ' · ' : ''}${p.members} signed on</span>` : '<span class="none">No one has signed on yet</span>'}</div>
   <div class="progress-text">${esc(rowProgress(p))}</div>
   <div class="meta"><span class="${p.open_issues ? 'warn' : ''}">Issues <b>${p.open_issues}</b></span>${p.progress != null ? `<span>Progress <b>${p.progress}%</b></span>` : ''}</div>
   ${p.progress != null ? progressBar(p.progress, `Site progress of ${p.name}`) : ''}</div>`;
