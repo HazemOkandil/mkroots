@@ -37,8 +37,8 @@ async function toggleNotifs(force) {
   const panel = $('#notif-panel'); if (!panel) return;
   const open = force !== undefined ? force : panel.classList.contains('hide');
   $('.bell')?.setAttribute('aria-expanded', String(open));
-  if (!open) { panel.classList.add('hide'); return; }
-  panel.classList.remove('hide'); panel.innerHTML = '<div class="empty">Loading…</div>';
+  if (!open) { panel.classList.add('hide'); HOOKS.coverChanged(); return; }
+  panel.classList.remove('hide'); HOOKS.coverChanged(); panel.innerHTML = '<div class="empty">Loading…</div>';
   filter = 'unread'; // opening the panel marks nothing as read (7.1); it opens on Unread
   await loadPanel({ opening: true });
 }
@@ -205,10 +205,12 @@ function opened(type, id, now = false) {
 }
 const openedNow = (type, id) => { if (type && Number.isInteger(Number(id)) && Number(id) > 0) opened(type, Number(id), true); };
 // Can this row count right now? Half on screen (from the observer), the tab visible, and nothing covering it: a dialog covers everything,
-// the project drawer covers the page behind it.
+// the project drawer covers the page behind it, and so do the open bell panel and the open phone menu (its dark backdrop is showing).
+const panelOpen = () => { const p = $('#notif-panel'); return !!p && !p.classList.contains('hide'); };
+const phoneMenuOpen = () => { const b = $('.rail-back'); return !!b && !b.classList.contains('hide') && b.getClientRects().length > 0; };
 function counts(el, w) {
   if (!w.ok || document.visibilityState !== 'visible' || !el.isConnected) return false;
-  if ($('#modal-root')?.firstChild) return false;
+  if ($('#modal-root')?.firstChild || panelOpen() || phoneMenuOpen()) return false;
   return !($('#drawer-root')?.firstChild && !el.closest('#drawer-root'));
 }
 function judge(el) {
@@ -243,6 +245,7 @@ function watchOpened(el, type, id) {
   watched.set(el, { type, id, ok: false, timer: 0 }); o.observe(el);
 }
 HOOKS.watchOpened = watchOpened;
+HOOKS.coverChanged = () => { if (io) judgeAll(); }; // the bell panel or the phone menu opened or closed (shell.js): rows under it stop or start counting
 function watchRows(root) {
   for (const el of [...watched.keys()]) if (!el.isConnected) unwatch(el); // rows gone with the last drawing
   for (const el of root.querySelectorAll(ROWS)) { const [t, raw] = el.dataset.entity.split(':'); watchOpened(el, t, Number(raw)); }

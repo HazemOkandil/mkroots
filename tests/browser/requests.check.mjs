@@ -360,12 +360,19 @@ test('R5: a row below the fold is opened only after 1 s on screen; a short glanc
     await sleep(1500);
     assert.equal(await onScreen(), false, 'the request starts below the fold');
     assert.equal(await postedFor(page, id), 0, 'drawn but never on screen: not opened');
-    // a glance shorter than 1 s does not count
+    // a glance shorter than 1 s does not count (0.2 s: far from the 1 s, so a slow machine cannot blur the two)
     await toRow(card(TITLE)); assert.equal(await onScreen(), true);
-    await sleep(400); await toTop(); await sleep(1500);
-    assert.equal(await postedFor(page, id), 0, 'on screen for 0.4 s: not opened');
-    // a hidden tab counts nothing, even with the row on screen
+    await sleep(200); await toTop(); await sleep(1500);
+    assert.equal(await postedFor(page, id), 0, 'on screen for 0.2 s: not opened');
+    // A10: the open bell panel covers the page, so a row on screen under it counts nothing
+    await page.click('.bell');
+    await page.waitFor(`!document.querySelector('#notif-panel').classList.contains('hide')`, 3000);
+    await toRow(card(TITLE)); assert.equal(await onScreen(), true); await sleep(1600);
+    assert.equal(await postedFor(page, id), 0, 'bell panel open: not opened');
+    // a hidden tab counts nothing, even with the row on screen (the panel is closed first, while the tab is hidden)
     assert.equal(await page.eval(HIDE), true);
+    await page.eval(`(() => { document.querySelector('.bell').click(); return true; })()`);
+    await page.waitFor(`document.querySelector('#notif-panel').classList.contains('hide')`, 3000);
     await toRow(card(TITLE)); await sleep(1600);
     assert.equal(await postedFor(page, id), 0, 'hidden tab: not opened');
     // back in view: 1 s later it is opened, in one POST, and the sender's line names the lead
@@ -374,6 +381,36 @@ test('R5: a row below the fold is opened only after 1 s on screen; a short glanc
     assert.equal(await postedFor(page, id), 1);
     const row = (await dmem.req('GET', `/api/departments/${DESIGN}/workspace`)).json.requests.find((x) => x.id === id);
     assert.deepEqual(row.seen_by.map((v) => v.name), ['Karim (Site lead)']);
+    assert.deepEqual(clean(page), []);
+    assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});
+
+// A10 (A5 carry): on a phone the open menu covers the page; a row under it counts only once the menu is closed again.
+test('R5: on a phone, a row under the open menu is not opened; closing the menu lets it count after 1 s', async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const dmem = await as(d, 'dmem');
+    for (let i = 0; i < 12; i++) assert.equal((await dmem.req('POST', '/api/requests', { to_department_id: SITE, title: `Phone filler ${i}`, urgency: 5 })).status, 200);
+    const TITLE = 'Under the phone menu request';
+    const r = await dmem.req('POST', '/api/requests', { to_department_id: SITE, title: TITLE, urgency: 1 }); assert.equal(r.status, 200); const id = r.json.id;
+    const page = await newPage({ width: 390, height: 844, mobile: true });
+    await page.goto(d.base + '/');
+    await signIn(page, d, 'slead');
+    await page.eval(SEEN_SPY);
+    await openRequests(page, SITE);
+    await page.waitFor(`window.__seen.length > 0`, 6000); // the rows already on screen are recorded as usual
+    await sleep(1200);
+    assert.equal(await postedFor(page, id), 0, 'the request starts below the fold');
+    await page.click('.menu-btn');
+    await page.waitFor(`(() => { const b = document.querySelector('.rail-back'); return !!b && !b.classList.contains('hide') && b.getClientRects().length > 0; })()`, 3000);
+    await page.eval(`(() => { ${card(TITLE)}.scrollIntoView({ block: 'center' }); return true; })()`);
+    await sleep(1600);
+    assert.equal(await postedFor(page, id), 0, 'phone menu open: not opened');
+    await page.eval(`(() => { document.querySelector('.rail-back').click(); return true; })()`);
+    await page.waitFor(`document.querySelector('.rail-back').classList.contains('hide')`, 3000);
+    await page.waitFor(`window.__seen.some((b) => b.items.some((x) => x.entity_type === 'request' && x.entity_id === ${id}))`, 4000);
+    assert.equal(await postedFor(page, id), 1);
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }

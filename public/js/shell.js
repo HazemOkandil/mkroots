@@ -336,8 +336,9 @@ Object.assign(ACT, {
     if (S.uploading > 0) confirmModal('Upload in progress', 'A file is still uploading. Signing out now stops it. Sign out anyway?', 'Sign out', out, true, { cancel: 'Keep uploading' });
     else await out();
   },
-  'rail-open': () => { S.railOpen = true; $('.rail')?.classList.add('open'); $('.rail-back')?.classList.remove('hide'); $('.rail .nav.active, .rail .nav')?.focus(); },
-  'rail-close': () => { S.railOpen = false; $('.rail')?.classList.remove('open'); $('.rail-back')?.classList.add('hide'); },
+  // the open phone menu covers the page, so the rows under it stop counting as looked at (HOOKS.coverChanged, notifications.js)
+  'rail-open': () => { S.railOpen = true; $('.rail')?.classList.add('open'); $('.rail-back')?.classList.remove('hide'); HOOKS.coverChanged?.(); $('.rail .nav.active, .rail .nav')?.focus(); },
+  'rail-close': () => { S.railOpen = false; $('.rail')?.classList.remove('open'); $('.rail-back')?.classList.add('hide'); HOOKS.coverChanged?.(); },
   // the sign-in page's Show/Hide button beside the password (through the delegated click, so no listener to remove later)
   'si-show-password': (el) => { const pw = document.getElementById(el.getAttribute('aria-controls')); if (!pw) return; const show = pw.type === 'password';
     pw.type = show ? 'text' : 'password'; el.textContent = show ? 'Hide' : 'Show'; el.setAttribute('aria-pressed', String(show)); },
