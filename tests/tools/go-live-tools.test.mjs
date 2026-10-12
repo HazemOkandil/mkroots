@@ -23,7 +23,7 @@ import { withDb } from '../helpers/db.mjs';
 const WINDOWS = process.platform === 'win32';
 const TMP = path.resolve(os.tmpdir());
 const FORBIDDEN_PORTS = new Set(['8080', '8091']);
-const STILL_RUNNING = 'DentFlow is still running. Close it first (Ctrl+C, Y), then run this again.';
+const STILL_RUNNING = 'Roots is still running. Close it first (Ctrl+C, Y), then run this again.';
 const NOT_VERIFIED = 'BACKUP NOT VERIFIED \u2013 do not continue';
 const UPLOAD = 'golive-test-plan.pdf';
 const LOGO = 'logo-golive-test.png';
@@ -434,7 +434,7 @@ test('make-test-copy: when the live data check says PROBLEM, the copy is reporte
   try { assert.equal(conn.prepare(`SELECT value FROM settings WHERE key='smtp_host'`).get().value, ''); } finally { conn.close(); }
   const c = await runBat(path.join(testRoot, 'start-test-1.2.bat'), { ...(await envFor({ testRoot })), DF_CHECK_ONLY: '1' }, { timeoutMs: 60000 });
   assert.equal(c.code, 1, c.out);
-  assert.ok(!c.out.includes('DATA CHECK OK') && c.out.includes('DentFlow was not started'), c.out);
+  assert.ok(!c.out.includes('DATA CHECK OK') && c.out.includes('Roots was not started'), c.out);
 });
 
 test('after the update: 1.2 starts on the data, then check-after-update says RESULT: OK and ALL SAME', opts, async () => {
@@ -446,7 +446,7 @@ test('after the update: 1.2 starts on the data, then check-after-update says RES
   assert.ok(readBefore >= 5);
   const s = await startServer(LIVE, { dataDir: path.join(LIVE, 'data'), env: { REQUIRE_EXISTING_DB: '1' } });
   await s.stop();
-  assert.ok(s.logs.some((l) => l.includes('DentFlow 1.2.0 is running.')), s.logs.join('\n'));
+  assert.ok(s.logs.some((l) => l.includes('Roots 1.2.0 is running.')), s.logs.join('\n'));
   assert.ok(s.logs.some((l) => l.includes(`One-time clean-up: ${readBefore} read notifications removed (unread kept)`)), s.logs.join('\n'));
   assert.ok(!fs.existsSync(noteFile()), 'the note was used and renamed');
 
@@ -494,7 +494,7 @@ test('the live start.bat sets REQUIRE_EXISTING_DB=1, so it refuses a missing dat
   const port = String(await freePort()); assert.ok(!FORBIDDEN_PORTS.has(port));
   const env = { ...(await envFor({})), PORT: port, HOST: '127.0.0.1' };
   const r = await runBat(path.join(dir, 'start.bat'), env, { timeoutMs: 30000 });
-  assert.ok(r.out.includes('REQUIRE_EXISTING_DB is set but there is no DentFlow database in'), r.out);
-  assert.ok(r.out.includes('There is no DentFlow database in the data folder here'), r.out);
+  assert.ok(r.out.includes('REQUIRE_EXISTING_DB is set but there is no Roots database in'), r.out);
+  assert.ok(r.out.includes('There is no Roots database in the data folder here'), r.out);
   assert.ok(!fs.existsSync(path.join(dir, 'data', 'dentflow.db')), 'no database was created');
 });

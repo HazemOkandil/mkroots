@@ -41,12 +41,13 @@ const realErrors = (page) => page.consoleErrors.filter((e) => !/status of 401/.t
 const refusedOnPurpose = (e) => /status of 400 \(Bad Request\) \(http:\/\/127\.0\.0\.1:\d+\/api\/acc\/entries\)$/.test(e);
 
 // Latin letter runs of 3 or more in what a person sees (text, placeholders, labels, the chosen option of a select), outside .latin-ok
-// (account numbers, DentFlow, and names or other text people typed: project, person, company and account names, memos).
+// (account numbers, the app's name Roots, and names or other text people typed: project, person, company and account names, memos).
+// Nothing is exempt by its spelling: a bare "Roots" outside .latin-ok counts as a Latin word (C12).
 const LATIN_AUDIT = (sels) => `(() => {
   const roots = ${J(sels)}.flatMap((s) => [...document.querySelectorAll(s)]);
   const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };
   const skip = (e) => !!e.closest('.latin-ok, script, style, datalist, option, [hidden]');
-  const bad = [], check = (t, where) => { if (/[A-Za-z]{3,}/.test(String(t).replace(/DentFlow/g, ''))) bad.push(where + ': ' + JSON.stringify(String(t).trim().slice(0, 90))); };
+  const bad = [], check = (t, where) => { if (/[A-Za-z]{3,}/.test(String(t))) bad.push(where + ': ' + JSON.stringify(String(t).trim().slice(0, 90))); };
   for (const root of roots) {
     const w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let n; (n = w.nextNode());) { const p = n.parentElement; if (!n.textContent.trim() || !p || skip(p) || !vis(p)) continue; check(n.textContent, p.tagName.toLowerCase() + (typeof p.className === 'string' && p.className ? '.' + p.className.trim().split(/\\s+/).join('.') : '')); }
@@ -82,6 +83,8 @@ test('Arabic: the journal, the entry form, its error and the toast have no Latin
     await openFinance(page, 'ar', 'journal');
     await page.waitFor(`document.querySelectorAll('.fin .item').length > 3`);
     assert.deepEqual(await page.eval(LATIN_AUDIT(['.fin'])), [], 'the Finance journal in Arabic');
+    // C12: the way back names the app in Latin letters, marked .latin-ok, inside the Arabic label
+    assert.deepEqual(await page.eval(`(() => { const b = document.querySelector('.fin-back span:not(.latin-ok)'); return { text: b.textContent, latin: [...b.querySelectorAll('.latin-ok')].map((e) => [e.textContent, e.dir]) }; })()`), { text: 'العودة إلى Roots', latin: [['Roots', 'ltr']] });
     const icons = await page.eval(ICONS('.fin svg.i'));
     const arrows = icons.filter((i) => /arrow|chevron/.test(i.href));
     assert.ok(arrows.length >= 1, `the Back arrow is there: ${J(icons)}`);

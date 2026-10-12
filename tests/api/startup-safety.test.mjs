@@ -12,7 +12,7 @@ import { startDemo, runServer, buildEnv, REPO_ROOT, SCRUB } from '../helpers/dem
 import { withDb } from '../helpers/db.mjs';
 
 const NOTE = 'dentflow-data.txt';
-const GUARD_MSG = "DentFlow will not start: this data folder should hold DentFlow's data (dentflow-data.txt is here) but the database is missing or empty. Nothing was changed. Restore the data folder from a backup, or call the builder.";
+const GUARD_MSG = "Roots will not start: this data folder should hold the Roots data (dentflow-data.txt is here) but the database is missing or empty. Nothing was changed. Restore the data folder from a backup, or call the builder.";
 const tmp = () => mkdtempSync(join(tmpdir(), 'dentflow-guard-'));
 const gone = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 const listing = (dir) => readdirSync(dir).sort();
@@ -98,7 +98,7 @@ test('data guard: an existing folder with users and the note starts normally', a
 test('note is written once users exist', async () => {
   await inTemp(async (dir) => {
     const d = await startDemo({ dataDir: dir }); await d.stop();
-    assert.match(readFileSync(join(dir, NOTE), 'utf8'), /^This folder holds DentFlow's data\. Do not delete\.\nFirst seen: \d{4}-\d{2}-\d{2}/);
+    assert.match(readFileSync(join(dir, NOTE), 'utf8'), /^This folder holds the Roots data\. Do not delete\.\nFirst seen: \d{4}-\d{2}-\d{2}/);
   });
 });
 
@@ -110,7 +110,7 @@ test('an existing data folder from before the note (real data, no note) starts a
     assert.ok(users > 0);
     const again = await startDemo({ dataDir: dir, args: [] });
     try { assert.equal((await fetch(again.base + '/api/branding')).status, 200); } finally { await again.stop(); }
-    assert.match(readFileSync(join(dir, NOTE), 'utf8'), /^This folder holds DentFlow's data\./);
+    assert.match(readFileSync(join(dir, NOTE), 'utf8'), /^This folder holds the Roots data\./);
     assert.equal(withDb(dir, (db) => db.prepare('SELECT COUNT(*) AS n FROM users').get().n), users, 'no user was added or removed');
   });
 });
@@ -137,7 +137,7 @@ test('REQUIRE_EXISTING_DB=1 on an empty folder -> exit 1, no files', async () =>
   await inTemp(async (empty) => {
     const r = await runServer({ dataDir: empty, args: [], env: { REQUIRE_EXISTING_DB: '1' }, timeoutMs: 8000 });
     assert.equal(r.code, 1);
-    assert.ok(text(r).includes('DentFlow will not start: REQUIRE_EXISTING_DB is set but there is no DentFlow database in'), text(r));
+    assert.ok(text(r).includes('Roots will not start: REQUIRE_EXISTING_DB is set but there is no Roots database in'), text(r));
     assert.ok(text(r).includes(empty), 'the message names the folder');
     assert.deepEqual(readdirSync(empty), []);
   });
@@ -147,7 +147,7 @@ test('REQUIRE_EXISTING_DB=1 with a database that has no users table -> exit 1, n
   await inTemp(async (dir) => {
     makeDb(dir, 'CREATE TABLE other (id INTEGER PRIMARY KEY)');
     const r = await runServer({ dataDir: dir, args: [], env: { REQUIRE_EXISTING_DB: '1' }, timeoutMs: 8000 });
-    assert.equal(r.code, 1); assert.ok(text(r).includes('REQUIRE_EXISTING_DB is set but there is no DentFlow database in'), text(r));
+    assert.equal(r.code, 1); assert.ok(text(r).includes('REQUIRE_EXISTING_DB is set but there is no Roots database in'), text(r));
     assert.deepEqual(listing(dir), ['dentflow.db']);
   });
 });
@@ -167,7 +167,7 @@ test('MOVED-TO-CLOUD.txt stops start-up unless DENTFLOW_ALLOW_AFTER_MOVE=1', asy
     const before = listing(dir);
     const r = await runServer({ dataDir: dir, timeoutMs: 8000 });
     assert.equal(r.code, 1);
-    assert.ok(text(r).includes('DentFlow has moved to https://dentflow.example.net'), text(r));
+    assert.ok(text(r).includes('Roots has moved to https://dentflow.example.net'), text(r));
     assert.deepEqual(listing(dir), before, 'the guard creates nothing');
     const ok = await startDemo({ dataDir: dir, env: { DENTFLOW_ALLOW_AFTER_MOVE: '1' } });
     try { assert.equal((await fetch(ok.base + '/api/branding')).status, 200); } finally { await ok.stop(); }
@@ -178,7 +178,7 @@ test('MOVED-TO-CLOUD.txt in an otherwise empty folder: stops, creates no databas
   await inTemp(async (dir) => {
     writeFileSync(join(dir, 'MOVED-TO-CLOUD.txt'), '\n  https://cloud.example.org  \nsecond line\n');
     const r = await runServer({ dataDir: dir, timeoutMs: 8000 });
-    assert.equal(r.code, 1); assert.ok(text(r).includes('DentFlow has moved to https://cloud.example.org'), text(r));
+    assert.equal(r.code, 1); assert.ok(text(r).includes('Roots has moved to https://cloud.example.org'), text(r));
     assert.deepEqual(readdirSync(dir), ['MOVED-TO-CLOUD.txt']);
     const other = await runServer({ dataDir: dir, env: { DENTFLOW_ALLOW_AFTER_MOVE: '0' }, timeoutMs: 8000 });
     assert.equal(other.code, 1, 'only the value 1 allows the start');

@@ -245,7 +245,7 @@ test('email: urgent alerts are emailed only when email is set up and the person 
     const msg = to('mail.lead@mk-roots.com')[0];
     assert.match(msg, /^Subject: /m);
     const subject = Buffer.from(/^Subject: =\?UTF-8\?B\?([^?]+)\?=/m.exec(msg)[1], 'base64').toString('utf8');
-    assert.equal(subject, 'DentFlow · Urgent: Request from Site Engineers: Urgent mail check');
+    assert.equal(subject, 'Roots · Urgent: Request from Site Engineers: Urgent mail check');
     assert.ok(decodeBody(msg).includes('Urgent mail check'));
     await wait(600);
     assert.equal(to('quiet.lead@mk-roots.com').length, 0, 'email off: no email');
@@ -263,7 +263,7 @@ test('email: urgent alerts are emailed only when email is set up and the person 
     assert.equal((await mlead.req('PATCH', `/api/requests/${rq.json.id}`, { status: 'done', response: 'ok' })).status, 200);
     assert.ok(await until(() => to('site.asker@mk-roots.com').length === 1));
     const plain = to('site.asker@mk-roots.com')[0];
-    assert.doesNotMatch(Buffer.from(/^Subject: =\?UTF-8\?B\?([^?]+)\?=/m.exec(plain)[1], 'base64').toString('utf8'), /^DentFlow · Urgent:/);
+    assert.doesNotMatch(Buffer.from(/^Subject: =\?UTF-8\?B\?([^?]+)\?=/m.exec(plain)[1], 'base64').toString('utf8'), /^Roots · Urgent:/);
     assert.deepEqual(live.errors(), []);
   } finally { await smtp.close(); await live.stop(); }
 });

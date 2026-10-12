@@ -5,7 +5,7 @@
 //   - 13.2: (2) copy tools and server-setup from the extracted 1.2 package into the live folder; (3) Setup → Backup → "Run backup now"
 //     until "database saved"; (4) close DentFlow (Ctrl+C, Y, close the window) and check the address can't be reached;
 //     (5) tools\backup-before-update.bat: BACKUP VERIFIED; (6) copy the package over the live folder, replacing files;
-//     (7) start.bat: "DentFlow 1.2.0 is running.", "Time zone: ...", "One-time clean-up: N read notifications removed (unread kept)",
+//     (7) start.bat: "Roots 1.2.0 is running." (1.2 calls the app Roots, spec C12; 1.1 still says "DentFlow is running."), "Time zone: ...", "One-time clean-up: N read notifications removed (unread kept)",
 //     no error text; (8) tools\check-after-update.bat: RESULT: OK, ending with ALL SAME;
 //   - R1: close DentFlow; copy everything inside the backup's code-1.1 over the folder; start.bat (1.1 starts);
 //     check-after-update.bat: RESULT: OK and ALL SAME (nothing was entered since the update);
@@ -289,14 +289,14 @@ async function main() {
     assert.ok(readBefore > 0);
     win = await startBat('1.2-after-update');
     const startup = win.lines().map((l) => l.trim());
-    assert.ok(startup.includes('DentFlow 1.2.0 is running.'), startup.join('\n'));
+    assert.ok(startup.includes('Roots 1.2.0 is running.'), startup.join('\n'));
     // the computer's own time zone, as Windows reports it to Node (on the office laptop: Africa/Cairo, spec 13.2 step 7)
     const tz = `Time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`;
     assert.ok(startup.includes(tz), `${tz}\n${startup.join('\n')}`);
     const cleanup = `One-time clean-up: ${readBefore} read notifications removed (unread kept)`;
     assert.ok(startup.includes(cleanup), `${cleanup}\n${startup.join('\n')}`);
     assert.deepEqual(startup.filter((l) => /error|fail|warning|exception|cannot|could not|problem/i.test(l)), [], 'no error text in the window');
-    say(`13.2 step 7: DentFlow 1.2.0 is running. | ${tz} | ${cleanup}`);
+    say(`13.2 step 7: Roots 1.2.0 is running. | ${tz} | ${cleanup}`);
     // 8. check-after-update.bat → RESULT: OK, ALL SAME (DentFlow is running; the database is only read)
     say(`13.2 step 8: ${await checkAfterUpdate('after the update')}`);
     const me = await (await signIn(DEMO.ceo, DEMO_PW)).req('GET', '/api/me');
@@ -305,7 +305,7 @@ async function main() {
     // ---------------------------------------------------------------- 13.4 R1, the usual way back
     // 1. close DentFlow; 1.2's clean shutdown leaves the -wal empty or gone
     await closeDentFlow(win);
-    assert.ok(win.lines().some((l) => l.trim() === 'SIGINT: closing DentFlow...'), 'DentFlow 1.2 saw the Ctrl+C:\n' + win.lines().join('\n'));
+    assert.ok(win.lines().some((l) => l.trim() === 'SIGINT: closing Roots...'), 'Roots 1.2 saw the Ctrl+C:\n' + win.lines().join('\n'));
     const wal = fileSize(path.join(LIVE, 'data', 'dentflow.db-wal'));
     assert.ok(wal === null || wal === 0, `after Ctrl+C the -wal is 0 bytes or absent (it is ${wal} bytes)`);
     say(`R1 step 1: DentFlow 1.2 closed with Ctrl+C; data\\dentflow.db-wal is ${wal === null ? 'absent' : '0 bytes'}.`);

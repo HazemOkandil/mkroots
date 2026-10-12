@@ -3,7 +3,7 @@
  * DentFlow — standalone operations system for a dental turnkey & device company.
  * Zero dependencies: Node.js 22.13+ (built-in SQLite). Run:  node server.js
  */
-{ const [ma, mi] = process.versions.node.split('.').map(Number); if (ma < 22 || (ma === 22 && mi < 13)) { console.error(`\n  DentFlow needs Node.js 22.13 or newer — you have ${process.versions.node}. Install the LTS from https://nodejs.org\n`); process.exit(1); } }
+{ const [ma, mi] = process.versions.node.split('.').map(Number); if (ma < 22 || (ma === 22 && mi < 13)) { console.error(`\n  Roots needs Node.js 22.13 or newer — you have ${process.versions.node}. Install the LTS from https://nodejs.org\n`); process.exit(1); } }
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
@@ -40,7 +40,7 @@ function movedGuard() {
   const f = path.join(DATA_DIR, 'MOVED-TO-CLOUD.txt');
   if (process.env.DENTFLOW_ALLOW_AFTER_MOVE === '1' || !fs.existsSync(f)) return;
   let address = ''; try { address = fs.readFileSync(f, 'utf8').split(/\r?\n/).map((s) => s.trim()).find(Boolean) || ''; } catch { /* unreadable: say it without the address */ }
-  console.error(`\n  DentFlow has moved to ${address || 'its new home'}. This computer no longer runs DentFlow, so it will not start here.\n  Nothing was changed.\n`);
+  console.error(`\n  Roots has moved to ${address || 'its new home'}. This computer no longer runs Roots, so it will not start here.\n  Nothing was changed.\n`);
   process.exit(1);
 }
 // What is in dentflow.db, looked at without changing anything: 'missing' | 'no-users-table' | 'zero-users' | 'ok' | 'unreadable'.
@@ -65,11 +65,11 @@ function dataGuard() {
   if (!hasNote && !requireDb) return;
   const state = databaseState();
   if (hasNote && (state === 'missing' || state === 'no-users-table' || state === 'zero-users')) {
-    console.error(`\n  DentFlow will not start: this data folder should hold DentFlow's data (dentflow-data.txt is here) but the database is missing or empty. Nothing was changed. Restore the data folder from a backup, or call the builder.\n`);
+    console.error(`\n  Roots will not start: this data folder should hold the Roots data (dentflow-data.txt is here) but the database is missing or empty. Nothing was changed. Restore the data folder from a backup, or call the builder.\n`);
     process.exit(1);
   }
   if (requireDb && (state === 'missing' || state === 'no-users-table')) {
-    console.error(`\n  DentFlow will not start: REQUIRE_EXISTING_DB is set but there is no DentFlow database in ${DATA_DIR}. Nothing was changed.\n`);
+    console.error(`\n  Roots will not start: REQUIRE_EXISTING_DB is set but there is no Roots database in ${DATA_DIR}. Nothing was changed.\n`);
     process.exit(1);
   }
 }
@@ -557,7 +557,7 @@ if (!q.get(`SELECT id FROM users LIMIT 1`)) {
 if (!fs.existsSync(DATA_NOTE) && q.get(`SELECT id FROM users LIMIT 1`)) {
   try {
     const d = new Date(), day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-    fs.writeFileSync(DATA_NOTE, `This folder holds DentFlow's data. Do not delete.\nFirst seen: ${day}\n`, { flag: 'wx' });
+    fs.writeFileSync(DATA_NOTE, `This folder holds the Roots data. Do not delete.\nFirst seen: ${day}\n`, { flag: 'wx' });
   } catch (e) { if (e.code !== 'EEXIST') console.error('  Could not write dentflow-data.txt:', e.message); }
 }
 
@@ -1674,11 +1674,11 @@ route('POST', '/api/users', async (ctx) => {
   let emailed = false, emailError = null;
   if (b.send_email) {
     const base = getSet('public_url', '').replace(/\/+$/, '');
-    const text = `Hello ${name},\n\nAn account was created for you on DentFlow at MK Roots.\n\nSign in with:\nEmail: ${email}\nTemporary password: ${password}\n\nYou will be asked to choose your own password the first time you sign in.\n${base ? '\nOpen DentFlow: ' + base + '\n' : ''}\nMK Roots · DentFlow`;
+    const text = `Hello ${name},\n\nAn account was created for you on Roots at MK Roots.\n\nSign in with:\nEmail: ${email}\nTemporary password: ${password}\n\nYou will be asked to choose your own password the first time you sign in.\n${base ? '\nOpen Roots: ' + base + '\n' : ''}\nRoots · MK Roots`;
     const cfg = mailCfg();
     if (TEST_COPY) emailError = TEST_COPY_NO_EMAIL;
     else if (!cfg.host || !cfg.from) emailError = 'Set up the mail server in Setup → Email first.';
-    else { try { await smtpSend(cfg, [email], 'Your DentFlow account', text); emailed = true; } catch (e) { emailError = e.message; } }
+    else { try { await smtpSend(cfg, [email], 'Your Roots account', text); emailed = true; } catch (e) { emailError = e.message; } }
   }
   return { id: r.lastInsertRowid, password, emailed, emailError };
 });
@@ -1695,8 +1695,8 @@ route('POST', '/api/users/:id/send-login', async (ctx) => {
     return { ok: true, password, emailed: false };
   }
   const base = getSet('public_url', '').replace(/\/+$/, '');
-  const text = `Hello ${u.name},\n\nHere is your DentFlow sign-in.\n\nEmail: ${u.email}\nTemporary password: ${password}\n\nYou will be asked to choose your own password the first time you sign in.\n${base ? '\nOpen DentFlow: ' + base + '\n' : ''}\nMK Roots · DentFlow`;
-  try { await smtpSend(cfg, [u.email], 'Your DentFlow sign-in', text); } catch (e) { bad('Could not send the email: ' + e.message); }
+  const text = `Hello ${u.name},\n\nHere is your Roots sign-in.\n\nEmail: ${u.email}\nTemporary password: ${password}\n\nYou will be asked to choose your own password the first time you sign in.\n${base ? '\nOpen Roots: ' + base + '\n' : ''}\nRoots · MK Roots`;
+  try { await smtpSend(cfg, [u.email], 'Your Roots sign-in', text); } catch (e) { bad('Could not send the email: ' + e.message); }
   log(ctx.user, 'login_emailed', { entity_type: 'user', entity_id: u.id, detail: u.name });
   return { ok: true, sent_to: u.email };
 });
@@ -1904,7 +1904,7 @@ function smtpSend(cfg, to, subject, text) {
       for (const t of to) { send(`RCPT TO:<${t}>`); await expect([250, 251], 'the address ' + t); }
       send('DATA'); await expect([354], 'the message');
       const body = b64(text).replace(/.{1,76}/g, '$&\r\n');
-      const msg = [`From: ${cfg.from.includes('<') ? cfg.from : `MK Roots DentFlow <${fromAddr}>`}`, `To: ${to.join(', ')}`, `Subject: =?UTF-8?B?${b64(subject)}?=`, `Date: ${new Date().toUTCString()}`,
+      const msg = [`From: ${cfg.from.includes('<') ? cfg.from : `Roots <${fromAddr}>`}`, `To: ${to.join(', ')}`, `Subject: =?UTF-8?B?${b64(subject)}?=`, `Date: ${new Date().toUTCString()}`,
         `Message-ID: <${crypto.randomBytes(12).toString('hex')}@dentflow>`, 'MIME-Version: 1.0', 'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '', body].join('\r\n');
       sock.write(msg + '\r\n.\r\n'); await expect([250], 'the message'); send('QUIT');
       finished = true; clearTimeout(timer); try { sock.end(); } catch { /* */ } resolve();
@@ -1923,8 +1923,8 @@ function queueEmail(userIds, type, title, body, link, majorIds = []) {
   if (!rows.length) return;
   const base = getSet('public_url', '').replace(/\/+$/, '');
   // The screen travels as ?go=<hash> (17.19): a #fragment never reaches a server, so a sign-in step in front of DentFlow (Stage 2) would lose it.
-  const text = `${title}\n${body || ''}\n\n${base ? 'Open DentFlow: ' + base + (link ? '/?go=' + encodeURIComponent(link) : '/') + '\n\n' : ''}MK Roots · DentFlow`;
-  (async () => { for (const r of rows) { try { await smtpSend(cfg, [r.email], (majorIds.includes(r.id) ? 'DentFlow · Urgent: ' : 'DentFlow · ') + title, text); putSet('email_last_ok', now()); } catch (e) { putSet('email_last_error', now() + ' — ' + e.message); console.error('  Email failed:', e.message); } } })();
+  const text = `${title}\n${body || ''}\n\n${base ? 'Open Roots: ' + base + (link ? '/?go=' + encodeURIComponent(link) : '/') + '\n\n' : ''}Roots · MK Roots`;
+  (async () => { for (const r of rows) { try { await smtpSend(cfg, [r.email], (majorIds.includes(r.id) ? 'Roots · Urgent: ' : 'Roots · ') + title, text); putSet('email_last_ok', now()); } catch (e) { putSet('email_last_error', now() + ' — ' + e.message); console.error('  Email failed:', e.message); } } })();
 }
 
 // ---------------------------------------------------------------- automatic backups
@@ -2099,7 +2099,7 @@ route('POST', '/api/settings/test-email', async (ctx) => {
   requireAdmin(ctx.user); if (TEST_COPY) bad(TEST_COPY_NO_EMAIL);
   const cfg = mailCfg(); if (!cfg.host || !cfg.from) bad('Fill in the mail server and the From address, then save.');
   const to = str(ctx.body.to, 200) || ctx.user.email;
-  try { await smtpSend(cfg, [to], 'DentFlow · test email', 'This is a test from MK Roots DentFlow. Email notifications are working.'); putSet('email_last_ok', now()); }
+  try { await smtpSend(cfg, [to], 'Roots · test email', 'This is a test from Roots at MK Roots. Email notifications are working.'); putSet('email_last_ok', now()); }
   catch (e) { putSet('email_last_error', now() + ' — ' + e.message); bad(e.message); }
   return { ok: true, to };
 });
@@ -3158,10 +3158,10 @@ const server = http.createServer(async (req, res) => {
   }
 });
 // one bad request must never take the server down for everyone: log and keep running (installed after start-up, so a broken start still exits)
-process.on('uncaughtException', (e) => console.error('  Unexpected error (DentFlow keeps running):', e));
-process.on('unhandledRejection', (e) => console.error('  Unexpected error (DentFlow keeps running):', e));
+process.on('uncaughtException', (e) => console.error('  Unexpected error (Roots keeps running):', e));
+process.on('unhandledRejection', (e) => console.error('  Unexpected error (Roots keeps running):', e));
 server.on('error', (e) => {
-  if (e.code === 'EADDRINUSE') console.error(`\n  Port ${PORT} is already in use. DentFlow may already be running, or another program uses this port.\n  Close it, or start with a different port, e.g.  PORT=8090 node server.js\n`);
+  if (e.code === 'EADDRINUSE') console.error(`\n  Port ${PORT} is already in use. Roots may already be running, or another program uses this port.\n  Close it, or start with a different port, e.g.  PORT=8090 node server.js\n`);
   else console.error(e);
   process.exit(1);
 });
@@ -3175,7 +3175,7 @@ const LOOPBACK_HOST = /^(127\.\d+\.\d+\.\d+|localhost|::1|::ffff:127\.\d+\.\d+\.
 server.listen(PORT, HOST, () => {
   const nets = require('os').networkInterfaces();
   const lan = !LOOPBACK_HOST && Object.values(nets).flat().find((n) => n && n.family === 'IPv4' && !n.internal);
-  console.log(`  DentFlow ${APP_VERSION} is running.`);
+  console.log(`  Roots ${APP_VERSION} is running.`);
   console.log(`  Time zone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}`);
   console.log(`  On this computer:  http://localhost:${PORT}`);
   if (lan) console.log(`  On your network:   http://${lan.address}:${PORT}   (share this with your team)`);
@@ -3189,7 +3189,7 @@ server.listen(PORT, HOST, () => {
 let shuttingDown = false, finished = false;
 function shutdown(signal) {
   if (shuttingDown) return; shuttingDown = true;
-  console.log(`\n  ${signal}: closing DentFlow...`);
+  console.log(`\n  ${signal}: closing Roots...`);
   const finish = () => {
     if (finished) return; finished = true;
     try { db.exec('PRAGMA busy_timeout = 1000; PRAGMA wal_checkpoint(TRUNCATE)'); } catch (e) { console.error('  Could not checkpoint the database:', e.message); }

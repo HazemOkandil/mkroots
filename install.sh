@@ -1,7 +1,7 @@
 #!/bin/sh
-# DentFlow one-time setup for Mac / Linux. Run:  sh install.sh
+# Roots one-time setup for Mac / Linux. Run:  sh install.sh
 cd "$(dirname "$0")" || exit 1
-echo; echo " ===== DentFlow one-time setup ====="; echo
+echo; echo " ===== Roots one-time setup ====="; echo
 
 # true when "node" exists and is version 22.13 or newer (node:sqlite without a flag)
 node_ok() {
@@ -10,7 +10,7 @@ node_ok() {
 }
 
 if ! node_ok; then
-  if command -v node >/dev/null 2>&1; then echo " Node.js $(node --version) is too old. DentFlow needs 22.13 or newer. Upgrading..."
+  if command -v node >/dev/null 2>&1; then echo " Node.js $(node --version) is too old. Roots needs 22.13 or newer. Upgrading..."
   else echo " Node.js is not installed. Installing it..."; fi
   if command -v brew >/dev/null 2>&1; then
     echo " Installing Node.js 22 with Homebrew..."
@@ -26,13 +26,13 @@ if ! node_ok; then
     hash -r 2>/dev/null
   fi
   if ! node_ok; then
-    echo " DentFlow needs Node.js 22.13 or newer and it could not be installed automatically."
+    echo " Roots needs Node.js 22.13 or newer and it could not be installed automatically."
     echo " Install the LTS version from https://nodejs.org and run this again."
     exit 1
   fi
 fi
 echo " Node.js version: $(node --version) (OK)"
-echo " Starting DentFlow. Keep this window open while people use the system."
+echo " Starting Roots. Keep this window open while people use the system."
 echo " Sign in with admin@dentflow.local / admin1234 and choose your own password."
 PORT="${PORT:-8080}"; export PORT
 ( sleep 3; open "http://localhost:$PORT" 2>/dev/null || xdg-open "http://localhost:$PORT" >/dev/null 2>&1 ) &

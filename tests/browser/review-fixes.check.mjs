@@ -11,8 +11,8 @@ import { signIn, signOut } from './ui.mjs';
 
 const J = JSON.stringify;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const OFFLINE_EN = 'Could not reach DentFlow. Check the connection and try again.';
-const OFFLINE_AR = 'تعذّر الوصول إلى DentFlow. تحقّق من الاتصال وحاول مرة أخرى.';
+const OFFLINE_EN = 'Could not reach Roots. Check the connection and try again.';
+const OFFLINE_AR = 'تعذّر الوصول إلى Roots. تحقّق من الاتصال وحاول مرة أخرى.';
 const SIGNED_OUT_ME = /status of 401 \(Unauthorized\) \(http:\/\/127\.0\.0\.1:\d+\/api\/me\)$/;
 const clean = (page) => page.consoleErrors.filter((e) => !SIGNED_OUT_ME.test(e));
 const DESIGN = 1;

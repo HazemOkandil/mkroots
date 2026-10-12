@@ -22,7 +22,7 @@ async function assertStrip(page, where) {
   assert.equal(s.position, 'fixed'); assert.notEqual(s.display, 'none'); assert.equal(s.fontSize, '12px');
   assert.ok(s.top === 0 && s.height > 0 && s.width === s.vw, `${where}: the strip is fixed at the top and spans the window (${JSON.stringify(s)})`);
   assert.equal(s.bodyPad, `${s.height}px`, `${where}: the body is pushed down by the strip's height`);
-  assert.ok((await page.eval('document.title')).startsWith('TEST · '), `${where}: title starts with "TEST · " (got ${await page.eval('document.title')})`);
+  assert.equal(await page.eval('document.title'), 'TEST · Roots · MK Roots', `${where}: the title is the app's name, Roots, with "TEST · " in front (C12)`);
 }
 
 test('test copy: the strip and the title show on the sign-in page, the shell, a full-page view, a modal, and on a phone', async () => {
@@ -109,14 +109,14 @@ test('without DENTFLOW_TEST there is no strip and no TEST title', async () => {
   const d = await startDemo({ testCopy: false });
   try {
     const p = await edge.newPage({ width: 1440, height: 900 });
-    await p.goto(d.base + '/'); await p.waitFor(`!!document.querySelector('form[data-form=login]') && document.title.includes('DentFlow')`);
+    await p.goto(d.base + '/'); await p.waitFor(`!!document.querySelector('form[data-form=login]') && document.title === 'Roots · MK Roots'`);
     assert.equal(await p.eval(`document.querySelectorAll('#test-strip').length`), 0, 'sign-in: no strip');
     assert.ok(!(await p.eval('document.title')).startsWith('TEST'), 'sign-in: normal title');
     assert.equal(await p.eval(`document.body.classList.contains('has-test-strip')`), false);
     assert.equal(await p.eval(`getComputedStyle(document.body).paddingTop`), '0px');
     await signIn(p, d, 'dlead');
     assert.equal(await p.eval(`document.querySelectorAll('#test-strip').length`), 0, 'shell: no strip');
-    assert.ok(!(await p.eval('document.title')).startsWith('TEST'), 'shell: normal title');
+    assert.equal(await p.eval('document.title'), 'Roots · MK Roots', 'shell: normal title');
     assert.deepEqual(d.errors(), []);
   } finally { await d.stop(); }
 });

@@ -1,8 +1,8 @@
-DentFlow - third-party files shipped in public/
-================================================
+Roots - third-party files shipped in public/
+=============================================
 
 These files are copied unchanged from the official releases named below. Nothing is loaded from another
-website: the browser gets every font and icon from DentFlow itself.
+website: the browser gets every font and icon from Roots itself.
 
 1. IBM Plex Sans (variable, Latin subset)            SIL Open Font License 1.1 (text: /fonts/ofl.txt)
    File:     public/fonts/ibm-plex-sans-var-latin-v1.woff2  (68,988 bytes)

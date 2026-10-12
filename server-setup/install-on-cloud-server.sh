@@ -1,5 +1,5 @@
 #!/bin/bash
-# DentFlow — one-time setup on a fresh Ubuntu 22.04/24.04 cloud server.
+# Roots — one-time setup on a fresh Ubuntu 22.04/24.04 cloud server.
 # Run from inside the dentflow folder, as root:
 #     sudo bash server-setup/install-on-cloud-server.sh flow.mk-roots.com
 # Before running: point the name (flow.mk-roots.com) at this server's IP address in your domain's DNS.
@@ -15,7 +15,7 @@ APP=/opt/dentflow/app; DATA=/opt/dentflow/data; BACKUPS=/opt/dentflow/backups; P
 
 node_ok() { command -v node >/dev/null 2>&1 && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=13)?0:1)'; }
 
-echo "==> Installing Node.js 22 (DentFlow needs 22.13 or newer)"
+echo "==> Installing Node.js 22 (Roots needs 22.13 or newer)"
 apt-get update -y
 apt-get install -y curl ca-certificates gnupg openssl debian-keyring debian-archive-keyring apt-transport-https ufw
 if ! node_ok; then
@@ -26,7 +26,7 @@ if ! node_ok; then echo "Node.js 22.13 or newer could not be installed (found: $
 NODE_BIN="$(command -v node)"
 echo "    Node.js $(node --version) at $NODE_BIN"
 
-echo "==> Copying DentFlow to $APP (program files owned by root; only the data folders are writable by the service)"
+echo "==> Copying Roots to $APP (program files owned by root; only the data folders are writable by the service)"
 id dentflow >/dev/null 2>&1 || useradd --system --no-create-home --home-dir /opt/dentflow --shell /usr/sbin/nologin dentflow
 mkdir -p "$APP" "$DATA" "$BACKUPS"
 cp -r "$SRC"/. "$APP"/
@@ -39,10 +39,10 @@ chown -R dentflow:dentflow "$DATA" "$BACKUPS"
 chmod 700 "$DATA" "$BACKUPS"
 FRESH=0; [ -f "$DATA/dentflow.db" ] || FRESH=1
 
-echo "==> Creating the DentFlow service (starts on boot, restarts if it stops)"
+echo "==> Creating the Roots service (starts on boot, restarts if it stops)"
 cat > /etc/systemd/system/dentflow.service <<UNIT
 [Unit]
-Description=MK Roots DentFlow
+Description=Roots (MK Roots)
 After=network.target
 [Service]
 User=dentflow
@@ -70,12 +70,12 @@ systemctl daemon-reload
 systemctl enable dentflow
 systemctl restart dentflow
 
-echo "==> Waiting for DentFlow to create its database"
+echo "==> Waiting for Roots to create its database"
 for _ in $(seq 1 60); do
   if curl -fsS -o /dev/null "http://127.0.0.1:$PORT/"; then break; fi
   sleep 1
 done
-if [ ! -f "$DATA/dentflow.db" ]; then echo "DentFlow did not start. See: journalctl -u dentflow -n 50"; exit 1; fi
+if [ ! -f "$DATA/dentflow.db" ]; then echo "Roots did not start. See: journalctl -u dentflow -n 50"; exit 1; fi
 
 ADMIN_PW=""
 if [ "$FRESH" = "1" ]; then
@@ -121,10 +121,10 @@ for p in $SSH_PORTS; do ufw allow "$p/tcp" >/dev/null; echo "    SSH port $p all
 ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null; ufw --force enable >/dev/null
 sleep 2
 echo
-echo "  DentFlow is live at:  https://$DOMAIN"
+echo "  Roots is live at:     https://$DOMAIN"
 if [ -n "$ADMIN_PW" ]; then
   echo "  First sign-in:        admin@dentflow.local  /  $ADMIN_PW"
-  echo "                        (a one-time password: DentFlow makes you choose your own straight away."
+  echo "                        (a one-time password: Roots makes you choose your own straight away."
   echo "                         Write it down now; it is not stored anywhere else. Lost it? On the server run:"
   echo "                         cd $APP && sudo -u dentflow env DATA_DIR=$DATA node reset-password.js admin@dentflow.local NewPassword123 )"
 else

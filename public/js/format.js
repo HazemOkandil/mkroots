@@ -5,6 +5,13 @@ export const safeHref = (u) => (/^(#|\/(?!\/))/.test(String(u || '')) ? esc(u) :
 // A project's name on a request, problem or paper row: a link to its page, or just the name when the server says this person cannot open it
 // (another department's project, `project_visible: false`). No link means no dead end (spec 7.1).
 export const projectLink = (name, id, tab, visible) => (visible === false ? `<span dir="auto">${esc(name)}</span>` : `<a href="#/project/${id}/${tab}" dir="auto">${esc(name)}</a>`);
+// The app's name (spec C12: it was DentFlow; the company is MK Roots). The browser tab reads "Roots · <company name>", with "TEST · "
+// in front on a test copy, and just "Roots" when the company name is empty or is Roots itself (never "MK Roots · Roots").
+export const APP_NAME = 'Roots';
+export const appTitle = (company, test = false) => {
+  const c = String(company ?? '').trim();
+  return (test ? 'TEST · ' : '') + (c && c.toLowerCase() !== APP_NAME.toLowerCase() ? `${APP_NAME} · ${c}` : APP_NAME);
+};
 export const sigSrc = (s) => (/^data:image\/(png|jpeg|webp|svg\+xml)[;,]/.test(String(s || '')) ? esc(s) : ''); // signatures are image data URLs (drawn PNGs; SVG in demo data); anything else is dropped
 // C1 typed signatures (Task A6). nameKey(s) -> the form of a name that is compared with the account name: curly and other apostrophes and quotes
 // read as ', hyphen and dash variants as -, compatibility forms unfolded (NFKC: fullwidth letters, Arabic presentation forms and ligatures),

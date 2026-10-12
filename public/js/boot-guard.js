@@ -14,7 +14,7 @@
     var box = document.createElement('div');
     box.className = 'boot boot-failed';
     box.setAttribute('role', 'alert');
-    box.textContent = 'DentFlow could not start. Press Ctrl+F5; if this keeps happening, tell the coordinator.';
+    box.textContent = 'Roots could not start. Press Ctrl+F5; if this keeps happening, tell the coordinator.';
     app.replaceChildren(box);
   }
   function still() {

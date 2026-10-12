@@ -72,7 +72,7 @@ async function main() {
   try {
     // ---------------------------------------------------------------- phase 1: 1.2 with --demo
     server = await start(REPO_ROOT, D, ['--demo']);
-    assert.ok(server.logs.some((l) => l.includes('DentFlow 1.2.0 is running.')), server.logs.join('\n'));
+    assert.ok(server.logs.some((l) => l.includes('Roots 1.2.0 is running.')), server.logs.join('\n'));
     const people = { admin: await as(server, 'admin') };
     for (const who of Object.keys(DEMO)) people[who] = await as(server, who);
     for (const [who, c] of Object.entries(people)) { const me = ok(await c.req('GET', '/api/me'), `${who} /api/me`); assert.equal(me.version, '1.2.0'); assert.equal(me.user.email, who === 'admin' ? 'admin@dentflow.local' : DEMO[who]); }
@@ -114,7 +114,7 @@ async function main() {
     fs.rmSync(tar);
     assert.ok(fs.existsSync(path.join(V11, 'server.js')) && !fs.existsSync(path.join(V11, 'public', 'js', 'core.js')), 'the 1.1 copy is 1.1');
     server = await start(V11, D, []);
-    assert.ok(server.logs.some((l) => l.trim() === 'DentFlow is running.'), '1.1 says it is running:\n' + server.logs.join('\n'));
+    assert.ok(server.logs.some((l) => l.trim() === 'DentFlow is running.'), '1.1 (still named DentFlow) says it is running:\n' + server.logs.join('\n'));
     assert.ok(!server.logs.some((l) => l.includes('1.2.0')), 'this is not 1.2');
     const v11 = { admin: await as(server, 'admin'), ceo: await as(server, 'ceo'), dlead: await as(server, 'dlead'), dmem: await as(server, 'dmem') };
     for (const [who, c] of Object.entries(v11)) { const me = ok(await c.req('GET', '/api/me'), `1.1 ${who} /api/me`); assert.equal(me.version, undefined, '1.1 has no version in /api/me'); }
@@ -141,7 +141,7 @@ async function main() {
 
     // ---------------------------------------------------------------- phase 3: 1.2 again
     server = await start(REPO_ROOT, D, []);
-    assert.ok(server.logs.some((l) => l.includes('DentFlow 1.2.0 is running.')), server.logs.join('\n'));
+    assert.ok(server.logs.some((l) => l.includes('Roots 1.2.0 is running.')), server.logs.join('\n'));
     const back = { admin: await as(server, 'admin') };
     for (const who of Object.keys(DEMO)) back[who] = await as(server, who);
     for (const [who, c] of Object.entries(back)) assert.equal(ok(await c.req('GET', '/api/me'), `${who} /api/me`).version, '1.2.0');

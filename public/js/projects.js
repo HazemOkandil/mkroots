@@ -20,7 +20,7 @@ let sigSeq = 0;
 const sigStamp = () => { const now = new Date(); return `${S.me.name} · ${S.me.email} · ${fmtDate(now.toISOString())} ${fmtTime(now)}`; };
 const sigType = () => { const id = `sig-${++sigSeq}`;
   return `<div class="sig-type"><label class="field"><span>Type your full name to sign</span><input class="input" name="signature_name" type="text" dir="auto" autocomplete="off" autocapitalize="words" spellcheck="false" maxlength="200" aria-describedby="${id}-hint"></label>
-    <div class="hint under sig-hint" id="${id}-hint">Your name on DentFlow: <bdi>${esc(S.me.name)}</bdi></div>
+    <div class="hint under sig-hint" id="${id}-hint">Your name on Roots: <bdi>${esc(S.me.name)}</bdi></div>
     <div class="sig-preview-live" aria-hidden="true"><div class="sig-name" dir="auto"></div><div class="sig-stamp" dir="auto">${esc(sigStamp())}</div></div></div>`; };
 // a signature preview: at least 240x80, and a click shows it larger (spec §5). Under it, "Signed by <name>" from the server (C1 fix round 1, I1):
 // typed = the stored typed name (signature_name), account = the account name it falls back to for a drawn 1.1 or demo signature.

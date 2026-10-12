@@ -136,13 +136,13 @@ test('Fetch Metadata (always on), keep-alive timing and the start-up lines', asy
     assert.equal(ka, 'timeout=95');
 
     const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    assert.ok(d.logs.some((l) => l.includes('DentFlow 1.2.0 is running.')), d.logs.join('\n'));
+    assert.ok(d.logs.some((l) => l.includes('Roots 1.2.0 is running.')), d.logs.join('\n'));
     assert.ok(d.logs.some((l) => l.includes(`Time zone: ${tz}`)), d.logs.join('\n'));
     assert.ok(!d.logs.some((l) => l.includes('share this')), 'HOST=127.0.0.1 is not shared with the network');
   });
 });
 
-test('email links: Open DentFlow: <public_url>/?go=<encoded hash>', async () => {
+test('email links: Open Roots: <public_url>/?go=<encoded hash>', async () => {
   const smtp = await startFakeSmtp();
   try {
     await withServer({ testCopy: false }, async (d) => {
@@ -160,8 +160,8 @@ test('email links: Open DentFlow: <public_url>/?go=<encoded hash>', async () => 
       let body = '';
       while (Date.now() < end) { const m = smtp.messages.map(decodeBody).find((b) => b.includes('Email link check')); if (m) { body = m; break; } await wait(50); }
       assert.ok(body, 'the request email arrived at the fake mail server');
-      assert.ok(body.includes('Open DentFlow: http://dentflow.example/?go=%23%2F'), body);
-      assert.ok(body.includes(`Open DentFlow: http://dentflow.example/?go=${encodeURIComponent(`#/dept/${design}/requests`)}\n`), body);
+      assert.ok(body.includes('Open Roots: http://dentflow.example/?go=%23%2F'), body);
+      assert.ok(body.includes(`Open Roots: http://dentflow.example/?go=${encodeURIComponent(`#/dept/${design}/requests`)}\n`), body);
     });
   } finally { await smtp.close(); }
 });

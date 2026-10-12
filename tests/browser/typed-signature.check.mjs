@@ -65,7 +65,7 @@ test('sign on: one labelled box with the hint, a live handwriting preview with t
     // the control: no drawing pad, one box with its label, the account name as the hint, one primary button
     assert.equal(await count(page, '#modal-root .sigpad, #modal-root canvas'), 0, 'no drawing pad');
     assert.equal(await page.eval(`(() => { const i = document.querySelector('#modal-root input[name=signature_name]'); return i.labels.length === 1 ? i.labels[0].textContent.trim() : ''; })()`), 'Type your full name to sign');
-    assert.equal(await text(page, '#modal-root .sig-hint'), `Your name on DentFlow: ${NOUR}`);
+    assert.equal(await text(page, '#modal-root .sig-hint'), `Your name on Roots: ${NOUR}`);
     assert.equal(await page.eval(`(() => { const i = document.querySelector('#modal-root input[name=signature_name]'); return (i.getAttribute('aria-describedby') || '').split(' ').some((id) => document.getElementById(id)?.classList.contains('sig-hint')); })()`), true, 'the hint is the box\'s description');
     assert.equal(await page.eval(`document.querySelector('#modal-root input[name=signature_name]').value`), '', 'empty to start with');
     assert.equal(await count(page, '#modal-root .btn.primary'), 1); assert.equal(await text(page, '#modal-root .btn.primary'), 'Sign');
@@ -148,7 +148,7 @@ test('an Arabic name: the preview runs right to left in Aref Ruqaa; diacritics a
     await page.goto(d.base + '/');
     await signInAs(page, d, person.email);
     await openSign(page, made.json.id);
-    assert.equal(await text(page, '#modal-root .sig-hint'), `Your name on DentFlow: ${AR}`);
+    assert.equal(await text(page, '#modal-root .sig-hint'), `Your name on Roots: ${AR}`);
     const typed = 'احمد عَبد الله';
     await page.type('#modal-root input[name=signature_name]', typed);
     await page.waitFor(`document.querySelector('#modal-root .sig-name').textContent === ${JSON.stringify(typed)}`);

@@ -9,7 +9,7 @@ import { launchEdge } from './cdp.mjs';
 import { signIn } from './ui.mjs';
 import { ROLE_SCREENS, openScreen, PROBLEM_EXPR } from './screens.mjs';
 
-const GUARD_TEXT = 'DentFlow could not start. Press Ctrl+F5; if this keeps happening, tell the coordinator.';
+const GUARD_TEXT = 'Roots could not start. Press Ctrl+F5; if this keeps happening, tell the coordinator.';
 // Since Task 16 every font is served by DentFlow itself. Google Fonts stay blocked as a safety net (nothing may leave this computer),
 // but a request to them is no longer forgiven: it would show up as a console error.
 // The one forgiven line is the browser's own network note for the signed-out start: GET /api/me answers 401 before anyone signs in (by design, as in 1.1).

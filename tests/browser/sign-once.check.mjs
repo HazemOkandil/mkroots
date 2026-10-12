@@ -79,7 +79,7 @@ test('a signed member sees the stored signature, a primary Confirm button and a 
     assert.equal(await text(page, '#modal-root form [type=submit]'), 'Submit for verification');
     assert.equal(await text(page, '#modal-root [data-act=sig-type]'), 'Use my stored signature instead');
     assert.equal(await page.eval(`document.activeElement === document.querySelector('#modal-root input[name=signature_name]')`), true, 'the cursor goes to the box');
-    assert.equal(await text(page, '#modal-root .sig-hint'), 'Your name on DentFlow: Nour (Designer)');
+    assert.equal(await text(page, '#modal-root .sig-hint'), 'Your name on Roots: Nour (Designer)');
     assert.equal(await count(page, '#modal-root .btn.primary'), 1, 'still one primary button');
     // and back
     await page.click('#modal-root [data-act=sig-type]');

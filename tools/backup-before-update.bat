@@ -11,7 +11,7 @@ if "%DFT_LIVE:~-1%"=="\" set "DFT_LIVE=%DFT_LIVE:~0,-1%"
 if not defined DF_LIVE_PORT set "DF_LIVE_PORT=8080"
 if not defined DF_BACKUP_ROOT set "DF_BACKUP_ROOT=C:\DentFlow-backups"
 if "%DF_BACKUP_ROOT:~-1%"=="\" set "DF_BACKUP_ROOT=%DF_BACKUP_ROOT:~0,-1%"
-echo DentFlow backup before 1.2 - DentFlow folder "%DFT_LIVE%" - port %DF_LIVE_PORT% - backups in "%DF_BACKUP_ROOT%"
+echo Roots backup before 1.2 - Roots folder "%DFT_LIVE%" - port %DF_LIVE_PORT% - backups in "%DF_BACKUP_ROOT%"
 echo.
 set "DFT_DBCHECK=%DFT_LIVE%\server-setup\dbcheck.js"
 set "DFT_NOTE=%DFT_LIVE%\data\verified-backup-before-1.2.txt"
@@ -38,8 +38,8 @@ if exist "%DFT_NOTE%" (
 
 rem ---- 1. DentFlow must be closed: nothing listens on the port, no node.exe runs this folder's server.js,
 rem         and no program has the database open
-echo Checking that DentFlow is closed...
-powershell -NoProfile -Command "$port=[int]$env:DF_LIVE_PORT; $live=$env:DFT_LIVE; $why=@(); try { if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop).Count -gt 0) { $why+=('a program is listening on port '+$port) } } catch { if ([string]$_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { $why+=('port '+$port+' could not be checked, so DentFlow may still be running: '+$_.Exception.Message) } }; $me=($live+'\server.js').ToLowerInvariant(); try { foreach ($p in @(Get-CimInstance Win32_Process -Filter 'Name=''node.exe''' -ErrorAction Stop)) { $c=[string]$p.CommandLine; if ($c.Replace('/','\').ToLowerInvariant().Contains($me)) { $why+=('node.exe (process '+$p.ProcessId+') runs '+$live+'\server.js') } } } catch { $why+=('the running programs could not be checked: '+$_.Exception.Message) }; $db=$live+'\data\dentflow.db'; if (Test-Path -LiteralPath $db) { try { $f=[IO.File]::Open($db,'Open','Read','None'); $f.Close() } catch { $why+='data\dentflow.db is open in another program' } }; foreach ($w in $why) { Write-Output ('  - '+$w) }; if ($why.Count -gt 0) { exit 1 }; exit 0"
+echo Checking that Roots is closed...
+powershell -NoProfile -Command "$port=[int]$env:DF_LIVE_PORT; $live=$env:DFT_LIVE; $why=@(); try { if (@(Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction Stop).Count -gt 0) { $why+=('a program is listening on port '+$port) } } catch { if ([string]$_.FullyQualifiedErrorId -notlike 'CmdletizationQuery_NotFound*') { $why+=('port '+$port+' could not be checked, so Roots may still be running: '+$_.Exception.Message) } }; $me=($live+'\server.js').ToLowerInvariant(); try { foreach ($p in @(Get-CimInstance Win32_Process -Filter 'Name=''node.exe''' -ErrorAction Stop)) { $c=[string]$p.CommandLine; if ($c.Replace('/','\').ToLowerInvariant().Contains($me)) { $why+=('node.exe (process '+$p.ProcessId+') runs '+$live+'\server.js') } } } catch { $why+=('the running programs could not be checked: '+$_.Exception.Message) }; $db=$live+'\data\dentflow.db'; if (Test-Path -LiteralPath $db) { try { $f=[IO.File]::Open($db,'Open','Read','None'); $f.Close() } catch { $why+='data\dentflow.db is open in another program' } }; foreach ($w in $why) { Write-Output ('  - '+$w) }; if ($why.Count -gt 0) { exit 1 }; exit 0"
 if errorlevel 1 goto running
 
 rem ---- the tools and the data must be where this file expects them
@@ -53,7 +53,7 @@ if not exist "%DFT_DBCHECK%" (
   goto notverified
 )
 if not exist "%DFT_LIVE%\data\dentflow.db" (
-  echo There is no data\dentflow.db here. Run this file from the tools folder inside the live DentFlow folder.
+  echo There is no data\dentflow.db here. Run this file from the tools folder inside the live Roots folder.
   goto notverified
 )
 
@@ -104,7 +104,7 @@ set "DFT_SHA="
 for /f "usebackq tokens=1,2" %%A in ("%DFT_DIR%\report.txt") do if "%%A"=="SHA256" set "DFT_SHA=%%B"
 if not defined DFT_SHA goto notverified
 set "DFT_WHEN=%DFT_STAMP%"
-powershell -NoProfile -Command "$t=@('DentFlow: verified backup before the 1.2 update', ('Backup folder: '+$env:DFT_DIR), ('Made: '+(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')), ('Database copy SHA256: '+$env:DFT_SHA), 'DentFlow 1.2 uses this note once, for its one-time clean-up of old read notifications, and then renames it.') -join [Environment]::NewLine; [IO.File]::WriteAllText($env:DFT_NOTE, $t+[Environment]::NewLine, (New-Object Text.UTF8Encoding $false))"
+powershell -NoProfile -Command "$t=@('Roots: verified backup before the 1.2 update', ('Backup folder: '+$env:DFT_DIR), ('Made: '+(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')), ('Database copy SHA256: '+$env:DFT_SHA), 'Roots 1.2 uses this note once, for its one-time clean-up of old read notifications, and then renames it.') -join [Environment]::NewLine; [IO.File]::WriteAllText($env:DFT_NOTE, $t+[Environment]::NewLine, (New-Object Text.UTF8Encoding $false))"
 if errorlevel 1 goto notverified
 if not exist "%DFT_NOTE%" goto notverified
 echo BACKUP VERIFIED
@@ -115,8 +115,8 @@ exit /b 0
 
 :running
 echo.
-echo DentFlow is still running. Close it first (Ctrl+C, Y), then run this again.
-echo If the reason above is "data\dentflow.db is open in another program" while DentFlow is closed, another program
+echo Roots is still running. Close it first (Ctrl+C, Y), then run this again.
+echo If the reason above is "data\dentflow.db is open in another program" while Roots is closed, another program
 echo (OneDrive, antivirus or backup software) may be holding the database: pause OneDrive, wait a minute, then run this again.
 echo.
 pause
@@ -125,7 +125,7 @@ exit /b 1
 :notverified
 echo.
 node -e "console.log('BACKUP NOT VERIFIED \u2013 do not continue')" 2>nul || echo BACKUP NOT VERIFIED - do not continue
-echo Start DentFlow 1.1 again with start.bat and call the builder.
+echo Start the old version (1.1) again with start.bat and call the builder.
 echo.
 pause
 exit /b 1

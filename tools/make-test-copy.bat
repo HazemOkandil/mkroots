@@ -13,13 +13,13 @@ if not defined DF_TEST_ROOT set "DF_TEST_ROOT=C:\DentFlow-test"
 if "%DF_TEST_ROOT:~-1%"=="\" set "DF_TEST_ROOT=%DF_TEST_ROOT:~0,-1%"
 set "DFT_LIVE=%DF_LIVE_DIR%"
 if not defined DFT_LIVE set "DFT_LIVE=C:\Users\MK\Desktop\dentflow"
-echo DentFlow test copy - this 1.2 package "%DFT_PKG%" - live folder "%DFT_LIVE%" - test copy "%DF_TEST_ROOT%"
+echo Roots test copy - this 1.2 package "%DFT_PKG%" - live folder "%DFT_LIVE%" - test copy "%DF_TEST_ROOT%"
 echo.
 
 rem ---- 1. which live folder (Enter keeps the default)
 if "%DF_ASSUME_YES%"=="1" goto havelive
 set "DFT_ANS="
-set /p "DFT_ANS=Live DentFlow folder [%DFT_LIVE%]: "
+set /p "DFT_ANS=Live Roots folder [%DFT_LIVE%]: "
 if defined DFT_ANS set "DFT_LIVE=%DFT_ANS%"
 set "DFT_LIVE=%DFT_LIVE:"=%"
 :havelive
@@ -36,14 +36,14 @@ if not exist "%DFT_DBCHECK%" (
   goto failed
 )
 if not exist "%DFT_LIVE%\server.js" (
-  echo "%DFT_LIVE%" is not a DentFlow folder: there is no server.js in it.
+  echo "%DFT_LIVE%" is not a Roots folder: there is no server.js in it.
   goto failed
 )
 if not exist "%DFT_LIVE%\data\dentflow.db" (
   echo There is no data\dentflow.db in "%DFT_LIVE%".
   goto failed
 )
-powershell -NoProfile -Command "$f={param($x) [IO.Path]::GetFullPath($x).TrimEnd('\')+'\'}; $l=& $f $env:DFT_LIVE; $t=& $f $env:DF_TEST_ROOT; $p=& $f $env:DFT_PKG; if ($l -eq $p) { Write-Output '  This is the live folder. Run make-test-copy from the extracted 1.2 package instead.'; exit 1 }; if ($t.StartsWith($l,'OrdinalIgnoreCase') -or $l.StartsWith($t,'OrdinalIgnoreCase')) { Write-Output '  The test copy folder must be outside the live DentFlow folder.'; exit 1 }; if ($t.StartsWith($p,'OrdinalIgnoreCase') -or $p.StartsWith($t,'OrdinalIgnoreCase')) { Write-Output '  The test copy folder must be outside this 1.2 package.'; exit 1 }; exit 0"
+powershell -NoProfile -Command "$f={param($x) [IO.Path]::GetFullPath($x).TrimEnd('\')+'\'}; $l=& $f $env:DFT_LIVE; $t=& $f $env:DF_TEST_ROOT; $p=& $f $env:DFT_PKG; if ($l -eq $p) { Write-Output '  This is the live folder. Run make-test-copy from the extracted 1.2 package instead.'; exit 1 }; if ($t.StartsWith($l,'OrdinalIgnoreCase') -or $l.StartsWith($t,'OrdinalIgnoreCase')) { Write-Output '  The test copy folder must be outside the live Roots folder.'; exit 1 }; if ($t.StartsWith($p,'OrdinalIgnoreCase') -or $p.StartsWith($t,'OrdinalIgnoreCase')) { Write-Output '  The test copy folder must be outside this 1.2 package.'; exit 1 }; exit 0"
 if errorlevel 1 goto failed
 
 rem ---- a fresh test folder: an existing one is renamed, never deleted
@@ -115,7 +115,7 @@ set "DFT_SRC=%DFT_PKG%"
 set "DFT_DST=%DF_TEST_ROOT%\code-1.2"
 call :copyprogram
 if defined DFT_COPYFAIL goto failed
-powershell -NoProfile -Command "$t=@('DentFlow TEST COPY: verified-backup note, written by make-test-copy so the one-time clean-up of old read notifications also runs on the test copy.', ('Copied from: '+$env:DFT_LIVE), ('Made: '+(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))) -join [Environment]::NewLine; [IO.File]::WriteAllText((Join-Path $env:DF_TEST_ROOT 'data\verified-backup-before-1.2.txt'), $t+[Environment]::NewLine, (New-Object Text.UTF8Encoding $false))"
+powershell -NoProfile -Command "$t=@('Roots TEST COPY: verified-backup note, written by make-test-copy so the one-time clean-up of old read notifications also runs on the test copy.', ('Copied from: '+$env:DFT_LIVE), ('Made: '+(Get-Date -Format 'yyyy-MM-dd HH:mm:ss'))) -join [Environment]::NewLine; [IO.File]::WriteAllText((Join-Path $env:DF_TEST_ROOT 'data\verified-backup-before-1.2.txt'), $t+[Environment]::NewLine, (New-Object Text.UTF8Encoding $false))"
 if errorlevel 1 goto failed
 
 rem ---- 5. the two start files
@@ -147,7 +147,7 @@ goto failed
 :notusable
 echo.
 echo TEST COPY NOT USABLE: the check of the live data did not say RESULT: OK (see the lines above).
-echo The files were copied to "%DF_TEST_ROOT%", but its start files will refuse to start DentFlow.
+echo The files were copied to "%DF_TEST_ROOT%", but its start files will refuse to start Roots.
 echo Do not continue with the update. Call the builder.
 echo.
 pause
@@ -171,8 +171,8 @@ rem ---- writestart <1.2 or 1.1>: the start file of one version. Both check the 
 set "DFT_F=%DF_TEST_ROOT%\start-test-%~1.bat"
 > "%DFT_F%" echo @echo off
 >>"%DFT_F%" echo setlocal
->>"%DFT_F%" echo rem DentFlow TEST COPY, version %~1. Made by tools\make-test-copy.bat. Port 8091, this computer only.
->>"%DFT_F%" echo title DentFlow TEST COPY %~1 - http://127.0.0.1:8091
+>>"%DFT_F%" echo rem Roots TEST COPY, version %~1. Made by tools\make-test-copy.bat. Port 8091, this computer only.
+>>"%DFT_F%" echo title Roots TEST COPY %~1 - http://127.0.0.1:8091
 >>"%DFT_F%" echo cd /d "%%~dp0"
 >>"%DFT_F%" echo set "DATA_DIR=%%~dp0data"
 >>"%DFT_F%" echo set "PORT=8091"
@@ -187,13 +187,13 @@ set "DFT_F=%DF_TEST_ROOT%\start-test-%~1.bat"
 >>"%DFT_F%" echo if errorlevel 1 goto problem
 >>"%DFT_F%" echo echo DATA CHECK OK
 >>"%DFT_F%" echo if "%%DF_CHECK_ONLY%%"=="1" exit /b 0
->>"%DFT_F%" echo echo Starting the TEST COPY of DentFlow %~1. Open http://127.0.0.1:8091 and keep this window open while you test.
+>>"%DFT_F%" echo echo Starting the TEST COPY of Roots %~1. Open http://127.0.0.1:8091 and keep this window open while you test.
 >>"%DFT_F%" echo node --disable-warning=ExperimentalWarning code-%~1\server.js
 >>"%DFT_F%" echo pause
 >>"%DFT_F%" echo exit /b
 >>"%DFT_F%" echo :problem
 >>"%DFT_F%" echo echo.
->>"%DFT_F%" echo echo The test data did not pass its check (see the lines above). DentFlow was not started.
+>>"%DFT_F%" echo echo The test data did not pass its check (see the lines above). Roots was not started.
 >>"%DFT_F%" echo echo Make a fresh test copy with tools\make-test-copy.bat, or call the builder.
 >>"%DFT_F%" echo if "%%DF_CHECK_ONLY%%"=="1" exit /b 1
 >>"%DFT_F%" echo pause

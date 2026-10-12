@@ -2,13 +2,17 @@
    DentFlow's own look (flat panels, status badges, .progress, tables in .tbl-wrap; spec §5, §7.5).
    It registers VIEWS.finance and HOOKS.leaveFinance (DentFlow's own accounting screens go back to Arabic when you leave Finance). */
 import { S, VIEWS, HOOKS, ACT, FORM, api, $, $$, modal, reload, after, empty, isOversight, homeParts } from './core.js';
-import { esc, fmtMoney, stripBidi, icon, accDate } from './format.js';
+import { esc, fmtMoney, stripBidi, icon, accDate, APP_NAME } from './format.js';
 import { accountingView, accLang, rtl, canAccPost, ccText, ccHtml, ccSorted } from './accounting.js';
+
+// The app's name stays in Latin letters on the Arabic screens, marked .latin-ok like other Latin names (C12). T.back and
+// T.boardSub are written into the page as markup.
+const APP_LATIN = `<span class="latin-ok" dir="ltr">${APP_NAME}</span>`;
 
 const FIN = { range: '12w', scope: '', chart: 'bar', data: null, ccs: null, focus: null, seq: 0 };
 const FIN_T = {
   en: { brandSub: 'Finance', nav_overview: 'Overview', nav_projects: 'Project board', nav_journal: 'Journal', nav_accounts: 'Chart of accounts', nav_trial: 'Trial balance', nav_pnl: 'Profit & loss',
-    back: 'Back to DentFlow', lang: 'Language', newEntry: 'New entry', queue: 'awaiting verification', open: 'Open', loading: 'Loading…', loadFail: 'Could not load',
+    back: `Back to ${APP_NAME}`, lang: 'Language', newEntry: 'New entry', queue: 'awaiting verification', open: 'Open', loading: 'Loading…', loadFail: 'Could not load',
     overviewSub: 'Live from the posted ledger', netResult: 'Net result', profit: 'Profit', loss: 'Loss', income: 'Total income', expenses: 'Total expenses', cashBank: 'Cash & bank', vsPrev: 'vs previous period', vsStart: 'vs start of period', wholeNote: 'whole company',
     r7d: 'Last 7 days', r4w: 'Last 4 weeks', r12w: 'Last 12 weeks', r12m: 'Last 12 months', whole: 'Whole company', period: 'Period', costCenter: 'Cost center', jumpPick: 'Choose a project…', chartType: 'Chart type', bars: 'Bars', line: 'Line', lgIncome: 'Income', lgExpenses: 'Expenses', net: 'Net',
     accounts: 'Your accounts', accNo: 'No.', accName: 'Account', accBal: 'Balance', bank: 'Bank', cash: 'Cash box', recv: 'Customers owe you', pay: 'You owe suppliers', asOf: 'As of', companyWide: 'company-wide', jump: 'Jump to a project',
@@ -17,11 +21,11 @@ const FIN_T = {
     needs: 'Needs attention', allClear: 'All clear — nothing needs you right now', recent: 'Recent entries', noEntries: 'No posted entries yet', openJournal: 'Open journal',
     aVerify: (n) => `${n} ${n === 1 ? 'entry' : 'entries'} awaiting verification`, aReturned: (n) => `${n} returned for changes`, aBudget: (a) => `${a.name} has used ${a.pct}% of its budget`,
     aBurn: (a) => `${a.name}: ${a.used}% of budget spent, work ${a.progress}% done`, aVat: (a, f) => `VAT payable ${f(a.amount)}`, aNoRev: (a) => `${a.name} has costs but nothing invoiced yet`, aImb: () => 'Trial balance is out of balance',
-    boardTitle: 'Project board', boardSub: 'Every DentFlow project is a cost center — set a budget and watch spend against site progress', tBudget: 'Budget', tRevenue: 'Revenue', tCosts: 'Costs', tMargin: 'Margin', tDeposits: 'Deposits held', tOwed: 'Owed by client',
+    boardTitle: 'Project board', boardSub: `Every ${APP_NAME} project is a cost center — set a budget and watch spend against site progress`, tBudget: 'Budget', tRevenue: 'Revenue', tCosts: 'Costs', tMargin: 'Margin', tDeposits: 'Deposits held', tOwed: 'Owed by client',
     setBudget: 'Set budget', editBudget: 'Edit budget', budgetLead: 'The amount you expect to spend on this project. Costs booked are compared with it and with the site progress.', save: 'Save', cancel: 'Cancel', sector: 'Medical Devices sector', noProjects: 'No projects yet',
     costAhead: 'Costs are ahead of site progress', onTrack: 'On track', over: 'Over budget', noBudget: 'No budget', phase: { brief: 'Brief', in_progress: 'In progress', review: 'Review', delivered: 'Delivered' }, totalBudget: 'Total budgets' },
   ar: { brandSub: 'المالية', nav_overview: 'نظرة عامة', nav_projects: 'لوحة المشروعات', nav_journal: 'دفتر اليومية', nav_accounts: 'شجرة الحسابات', nav_trial: 'ميزان المراجعة', nav_pnl: 'قائمة الدخل',
-    back: 'العودة إلى DentFlow', lang: 'اللغة', newEntry: 'قيد جديد', queue: 'في انتظار المراجعة', open: 'فتح', loading: 'جارٍ التحميل…', loadFail: 'تعذّر التحميل',
+    back: `العودة إلى ${APP_LATIN}`, lang: 'اللغة', newEntry: 'قيد جديد', queue: 'في انتظار المراجعة', open: 'فتح', loading: 'جارٍ التحميل…', loadFail: 'تعذّر التحميل',
     overviewSub: 'مباشرة من القيود المرحّلة', netResult: 'صافي النتيجة', profit: 'ربح', loss: 'خسارة', income: 'إجمالي الإيرادات', expenses: 'إجمالي المصروفات', cashBank: 'النقدية والبنوك', vsPrev: 'مقارنة بالفترة السابقة', vsStart: 'مقارنة ببداية الفترة', wholeNote: 'الشركة بالكامل',
     r7d: 'آخر 7 أيام', r4w: 'آخر 4 أسابيع', r12w: 'آخر 12 أسبوعاً', r12m: 'آخر 12 شهراً', whole: 'الشركة بالكامل', period: 'الفترة', costCenter: 'مركز التكلفة', jumpPick: 'اختر مشروعاً…', chartType: 'نوع الرسم', bars: 'أعمدة', line: 'خط', lgIncome: 'الإيرادات', lgExpenses: 'المصروفات', net: 'الصافي',
     accounts: 'حساباتك', accNo: 'الرقم', accName: 'الحساب', accBal: 'الرصيد', bank: 'البنوك', cash: 'الخزينة', recv: 'مستحق من العملاء', pay: 'مستحق للموردين', asOf: 'حتى', companyWide: 'على مستوى الشركة', jump: 'انتقل إلى مشروع',
@@ -30,7 +34,7 @@ const FIN_T = {
     needs: 'يحتاج انتباهك', allClear: 'كل شيء سليم — لا شيء يحتاجك الآن', recent: 'آخر القيود', noEntries: 'لا توجد قيود مرحّلة بعد', openJournal: 'فتح دفتر اليومية',
     aVerify: (n) => `${n} قيد في انتظار المراجعة`, aReturned: (n) => `${n} قيد أُعيد للتعديل`, aBudget: (a) => `${a.name} استهلك ${a.pct}% من موازنته`,
     aBurn: (a) => `${a.name}: صُرف ${a.used}% من الموازنة والإنجاز ${a.progress}%`, aVat: (a, f) => `ضريبة قيمة مضافة مستحقة ${f(a.amount)}`, aNoRev: (a) => `${a.name} عليه تكاليف ولم تُصدر له فواتير بعد`, aImb: () => 'ميزان المراجعة غير متوازن',
-    boardTitle: 'لوحة المشروعات', boardSub: 'كل مشروع في DentFlow هو مركز تكلفة — حدّد موازنة وتابع المصروف مقابل تقدّم العمل', tBudget: 'الموازنة', tRevenue: 'الإيرادات', tCosts: 'التكاليف', tMargin: 'الهامش', tDeposits: 'دفعات مقدمة', tOwed: 'مستحق على العميل',
+    boardTitle: 'لوحة المشروعات', boardSub: `كل مشروع في ${APP_LATIN} هو مركز تكلفة — حدّد موازنة وتابع المصروف مقابل تقدّم العمل`, tBudget: 'الموازنة', tRevenue: 'الإيرادات', tCosts: 'التكاليف', tMargin: 'الهامش', tDeposits: 'دفعات مقدمة', tOwed: 'مستحق على العميل',
     setBudget: 'تحديد الموازنة', editBudget: 'تعديل الموازنة', budgetLead: 'المبلغ الذي تتوقع إنفاقه على هذا المشروع. تُقارَن به التكاليف المسجلة وتقدّم العمل بالموقع.', save: 'حفظ', cancel: 'إلغاء', sector: 'قطاع الأجهزة الطبية', noProjects: 'لا توجد مشروعات بعد',
     costAhead: 'التكاليف تسبق تقدّم العمل', onTrack: 'ضمن المسار', over: 'تجاوز الموازنة', noBudget: 'بلا موازنة', phase: { brief: 'التمهيد', in_progress: 'قيد التنفيذ', review: 'المراجعة', delivered: 'تم التسليم' }, totalBudget: 'إجمالي الموازنات' },
 };

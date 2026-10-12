@@ -10,7 +10,7 @@ set "DFT_LIVE=%CD%"
 if "%DFT_LIVE:~-1%"=="\" set "DFT_LIVE=%DFT_LIVE:~0,-1%"
 if not defined DF_BACKUP_ROOT set "DF_BACKUP_ROOT=C:\DentFlow-backups"
 if "%DF_BACKUP_ROOT:~-1%"=="\" set "DF_BACKUP_ROOT=%DF_BACKUP_ROOT:~0,-1%"
-echo DentFlow check after the update - DentFlow folder "%DFT_LIVE%" - backups in "%DF_BACKUP_ROOT%"
+echo Roots check after the update - Roots folder "%DFT_LIVE%" - backups in "%DF_BACKUP_ROOT%"
 echo.
 set "DFT_DBCHECK=%DFT_LIVE%\server-setup\dbcheck.js"
 where node >nul 2>nul
@@ -23,7 +23,7 @@ if not exist "%DFT_DBCHECK%" (
   goto failed
 )
 if not exist "%DFT_LIVE%\data\dentflow.db" (
-  echo There is no data\dentflow.db here. Run this file from the tools folder inside the live DentFlow folder.
+  echo There is no data\dentflow.db here. Run this file from the tools folder inside the live Roots folder.
   goto failed
 )
 
@@ -63,7 +63,7 @@ exit /b 0
 
 :failed
 echo Differences found, or the check could not finish (see the lines above).
-echo - On the update evening: close DentFlow, do not let staff in, and call the builder.
+echo - On the update evening: close Roots, do not let staff in, and call the builder.
 echo - During a rollback to 1.1 (R1): differences are expected, because staff have worked since the update.
 echo   Only "RESULT: OK" in the data check matters then. If it says PROBLEM, call the builder.
 echo.

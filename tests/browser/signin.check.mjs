@@ -59,14 +59,15 @@ test('texts, the Show/Hide toggle and the footer clock', async () => {
         primaries: [...pg.querySelectorAll('.si-primary')].map((b) => b.textContent), forgot: q('.si-forgot')?.textContent.replace(/\\s+/g, ' ').trim(),
         footLeft: q('.si-foot > span:first-child')?.textContent.replace(/\\s+/g, ' ').trim(), footRight: q('.si-stamp')?.textContent.replace(/\\s+/g, ' ').trim(),
         sheet: !!q('.signin-page > .si-sheet'), stage: !!q('.signin-page > .si-stage'), foot: !!q('.signin-page > .si-foot'),
-        reveal: [0, 1, 2, 3, 4, 5].map((i) => pg.querySelectorAll('.r' + i).length), wall: !!q('.si-wall'), logos: pg.querySelectorAll('img').length }; })()`);
-    assert.equal(t.h1, 'Sign in to DentFlow');
+        reveal: [0, 1, 2, 3, 4, 5].map((i) => pg.querySelectorAll('.r' + i).length), wall: !!q('.si-wall'), logos: pg.querySelectorAll('img').length, title: document.title }; })()`);
+    assert.equal(t.h1, 'Sign in to Roots');
+    assert.equal(t.title, 'Roots · MK Roots', 'the browser tab: the app is called Roots (C12)');
     assert.equal(t.helper, 'Every project, from design to delivery, in one system.');
     assert.equal(t.label, 'Company email');
     assert.deepEqual(t.primaries, ['Sign in'], 'one gold Sign in button');
     assert.equal(t.forgot, 'Forgot your password? Ask your coordinator.');
     assert.equal(t.footLeft, 'MK Roots · Medical turnkey projects');
-    assert.match(t.footRight, /^DentFlow · [A-Z][a-z]+day, \d{1,2} [A-Z][a-z]+ \d{4} \| \d{2}:\d{2}:\d{2} (AM|PM)$/);
+    assert.match(t.footRight, /^Roots · [A-Z][a-z]+day, \d{1,2} [A-Z][a-z]+ \d{4} \| \d{2}:\d{2}:\d{2} (AM|PM)$/);
     assert.ok(t.sheet && t.stage && t.foot, 'the page holds the sheet, the stage and the footer');
     assert.deepEqual(t.reveal, [1, 1, 1, 1, 1, 1], 'six reveal items .r0 … .r5');
     assert.equal(t.wall, true, 'the engraved monogram is shown'); assert.equal(t.logos, 0, 'no logo image: the monogram is the only logo');
@@ -232,7 +233,7 @@ test('first sign-in: the choose-a-password page uses the same frame, ready at on
       return { pw: f.querySelectorAll('input[type=password]').length, err: f.querySelector('.form-error[role=alert]') !== null, sheet: !!pg.querySelector(':scope > .si-sheet'), foot: !!pg.querySelector(':scope > .si-foot'),
         stamp: pg.querySelector('.si-stamp').textContent.replace(/\\s+/g, ' ').trim(), h1: pg.querySelector('h1').textContent }; })()`);
     assert.equal(s.pw, 2); assert.equal(s.err, true); assert.ok(s.sheet && s.foot, 'the same frame');
-    assert.match(s.stamp, /^DentFlow · [A-Z][a-z]+day, \d{1,2} [A-Z][a-z]+ \d{4} \| \d{2}:\d{2}:\d{2} (AM|PM)$/);
+    assert.match(s.stamp, /^Roots · [A-Z][a-z]+day, \d{1,2} [A-Z][a-z]+ \d{4} \| \d{2}:\d{2}:\d{2} (AM|PM)$/);
     assert.equal(s.h1, 'Choose your password');
     // the two fields must match, then the app opens
     await p.type('form[data-form=set-password] [name=next]', 'NewChosen!2026q'); await p.type('form[data-form=set-password] [name=again]', 'NewChosen!2026x');

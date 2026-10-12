@@ -5,7 +5,7 @@ import { esc, ROLE, icon, clockText, localDate } from './format.js';
 import { bellLabel } from './notifications.js';
 
 export const brandHtml = () => { const w = S.branding.name.trim().split(/\s+/); const first = w[0] || 'MK', rest = w.slice(1).join(' ');
-  return `<a class="brand" href="#/" aria-label="${esc(S.branding.name)}">${S.branding.logo || S.branding.name.trim().toLowerCase() === 'mk roots' ? `<img src="${esc(S.branding.logo || '/mk-roots-logo.svg')}" alt="${esc(S.branding.name)}">` : `<span class="mark"><span class="mk">${esc(first.toUpperCase())}</span>${rest ? `<span class="roots">${esc(rest.toUpperCase())}</span>` : ''}<span class="tk">${esc((S.branding.tagline || 'DentFlow').toUpperCase())}</span></span>`}</a>`; };
+  return `<a class="brand" href="#/" aria-label="${esc(S.branding.name)}">${S.branding.logo || S.branding.name.trim().toLowerCase() === 'mk roots' ? `<img src="${esc(S.branding.logo || '/mk-roots-logo.svg')}" alt="${esc(S.branding.name)}">` : `<span class="mark"><span class="mk">${esc(first.toUpperCase())}</span>${rest ? `<span class="roots">${esc(rest.toUpperCase())}</span>` : ''}<span class="tk">${esc((S.branding.tagline || 'Roots').toUpperCase())}</span></span>`}</a>`; };
 export const testStripHtml = () => (S.test ? '<div id="test-strip" role="note">TEST COPY</div>' : '');
 
 export function shellHtml(out, parts) {
@@ -241,12 +241,12 @@ function signinFrame(view, column, { ready = false } = {}) {
   ${SI_SHEET}
   <main class="si-stage"><div class="si-signin">${mark}${column}</div></main>
   <footer class="si-foot"><span><b>${esc(b.name)}</b>${b.tagline ? ` · ${esc(b.tagline)}` : ''}</span>
-    <span class="si-stamp"><span>DentFlow · <time class="si-clock-date" datetime="${localDate(now)}">${c.date}</time></span> <span class="si-sep" aria-hidden="true">|</span> <span class="si-clock"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5.2"/><path d="M6 3.2V6l1.9 1.3"/></svg><time class="si-clock-time" datetime="${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}">${c.time}</time></span></span>
+    <span class="si-stamp"><span>Roots · <time class="si-clock-date" datetime="${localDate(now)}">${c.date}</time></span> <span class="si-sep" aria-hidden="true">|</span> <span class="si-clock"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6" r="5.2"/><path d="M6 3.2V6l1.9 1.3"/></svg><time class="si-clock-time" datetime="${two(now.getHours())}:${two(now.getMinutes())}:${two(now.getSeconds())}">${c.time}</time></span></span>
   </footer></div>`;
 }
 
 export function signinView() {
-  return signinFrame('login', `<h1 id="si-title" class="si-title si-reveal r0">Sign in to DentFlow</h1>
+  return signinFrame('login', `<h1 id="si-title" class="si-title si-reveal r0">Sign in to Roots</h1>
     <p class="si-helper si-reveal r1">Every project, from design to delivery, in one system.</p>
     <form class="si-form" data-form="login" action="#" method="post" novalidate aria-labelledby="si-title">
       <div class="si-field si-reveal r2">

@@ -57,28 +57,28 @@ async function viewSetup(section) {
   } else if (section === 'email' && admin) {
     const types = st.email_types.split(',');
     body = `<div class="cols half"><form class="panel" data-form="settings-email"><div class="panel-head"><h3>Company mail server (Zoho Mail)</h3><span class="muted small">smtp.zoho.com · port 587 · STARTTLS</span></div><div class="panel-body">
-        <p class="hint mb-16">For Zoho Mail use the outgoing server <b>smtp.zoho.com</b>, port <b>587</b> and Security <b>STARTTLS — port 587</b>, with the Zoho mailbox DentFlow sends from (e.g. dentflow@mk-roots.com) and its password. If that mailbox uses Zoho’s two-step sign-in, create an application-specific password in Zoho and use that instead.</p>
+        <p class="hint mb-16">For Zoho Mail use the outgoing server <b>smtp.zoho.com</b>, port <b>587</b> and Security <b>STARTTLS — port 587</b>, with the Zoho mailbox Roots sends from (e.g. dentflow@mk-roots.com) and its password. If that mailbox uses Zoho’s two-step sign-in, create an application-specific password in Zoho and use that instead.</p>
         <div class="two"><label class="field"><span>Outgoing server (SMTP)</span><input class="input" name="smtp_host" value="${esc(st.smtp_host)}" placeholder="smtp.zoho.com"></label>
         <label class="field"><span>Port</span><input class="input" name="smtp_port" value="${esc(st.smtp_port || '587')}" placeholder="587"></label></div>
         <label class="field"><span>Security</span><select class="select" name="smtp_secure">${[['ssl', 'SSL/TLS — port 465'], ['starttls', 'STARTTLS — port 587'], ['none', 'None (not recommended)']].map(([v, l]) => `<option value="${v}" ${st.smtp_secure === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
         <div class="two"><label class="field"><span>Mailbox address (full email)</span><input class="input" name="smtp_user" value="${esc(st.smtp_user)}" placeholder="dentflow@mk-roots.com" autocomplete="off"></label>
         <label class="field"><span>That mailbox's password</span><input class="input" name="smtp_pass" type="password" placeholder="${st.has_smtp_pass ? '•••••••• saved — type to change' : ''}" autocomplete="new-password"></label></div>
-        <p class="hint under">This is the Zoho mailbox's own password (or its application-specific password) — separate from anyone's DentFlow password.</p>
-        <label class="field"><span>Send as</span><input class="input" name="smtp_from" value="${esc(st.smtp_from)}" placeholder="MK Roots DentFlow &lt;dentflow@mk-roots.com&gt;"></label>
+        <p class="hint under">This is the Zoho mailbox's own password (or its application-specific password) — separate from anyone's Roots password.</p>
+        <label class="field"><span>Send as</span><input class="input" name="smtp_from" value="${esc(st.smtp_from)}" placeholder="Roots &lt;dentflow@mk-roots.com&gt;"></label>
         <label class="check mb-12"><input type="checkbox" name="smtp_strict" ${st.smtp_strict === '1' ? '' : 'checked'}> Allow an unverified certificate (tick this if the test email fails mentioning a certificate)</label>
         <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="test-email">Send a test email</button><button class="btn primary" type="submit">Save</button></div>
         ${st.email_last_ok ? `<p class="hint">Last email sent ${ago(st.email_last_ok)}.</p>` : ''}${st.email_last_error ? `<p class="hint red">Last problem: ${esc(st.email_last_error)}</p>` : ''}</div></form>
       <form class="panel" data-form="settings-email2"><div class="panel-head"><h3>Company accounts</h3></div><div class="panel-body">
         <label class="field"><span>Company email domains</span><input class="input" name="email_domains" value="${esc(st.email_domains)}" placeholder="mk-roots.com" autocomplete="off" required></label>
         <p class="hint under">Only addresses on these domains can sign in or be added. Write several with commas between them. At least one is needed. Coordinator accounts can always sign in, so this can never lock everyone out.</p>
-        <label class="field"><span>DentFlow address for links in emails</span><input class="input" name="public_url" value="${esc(st.public_url)}" placeholder="https://flow.mk-roots.com"></label>
+        <label class="field"><span>Roots address for links in emails</span><input class="input" name="public_url" value="${esc(st.public_url)}" placeholder="https://flow.mk-roots.com"></label>
         <p class="field mb-8"><span>Email people about</span></p>
         <div class="mods">${[['requests', 'Requests', 'Asked of them, answered for them'], ['problems', 'Problems', 'Reported, escalated, resolved; security alerts'], ['submissions', 'Submissions', 'Submitted, verified, returned'], ['file_access', 'File access', 'Someone opened or downloaded a file (coordinator only)'], ['updates', 'Everything else', 'Projects, signatures, phases, progress, uploads']].map(([k, l, h]) => `<label class="mod"><input type="checkbox" name="type_${k}" ${types.includes(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div><p class="hint under" data-urgent-hint>Urgent alerts are always emailed to people who have email on, whatever is ticked here.</p>
         <p class="hint">Each person can turn emails off for themselves in My account.</p>
         <div class="form-error"></div><div class="form-actions"><button class="btn" type="submit">Save</button></div></div></form></div>`;
   } else if (section === 'backup' && admin) {
     body = `<div class="cols half"><form class="panel" data-form="settings-backup"><div class="panel-head"><h3>Automatic backup</h3></div><div class="panel-body">
-        <label class="field"><span>Backup folder on the server computer</span><input class="input" name="backup_dir" value="${esc(st.backup_dir)}" placeholder="D:\\Backups  or  C:\\Users\\MK\\OneDrive\\DentFlow"></label>
+        <label class="field"><span>Backup folder on the server computer</span><input class="input" name="backup_dir" value="${esc(st.backup_dir)}" placeholder="D:\\Backups  or  C:\\Users\\MK\\OneDrive\\Roots"></label>
         <p class="hint under">Use a OneDrive, Google Drive or Dropbox folder and every backup is copied to the cloud automatically. An external drive or network drive works too.</p>
         <div class="two"><label class="field"><span>Every day at</span><select class="select" name="backup_hour"><option value="">Off</option>${Array.from({ length: 24 }, (_, h) => `<option value="${h}" ${String(st.backup_hour) === String(h) ? 'selected' : ''}>${String(h).padStart(2, '0')}:00</option>`).join('')}</select></label>
         <label class="field"><span>Keep database copies for</span><select class="select" name="backup_keep">${[7, 14, 30, 60, 90, 365].map((n) => `<option value="${n}" ${String(st.backup_keep) === String(n) ? 'selected' : ''}>${n} days</option>`).join('')}</select></label></div>
@@ -87,7 +87,7 @@ async function viewSetup(section) {
       <div class="panel"><div class="panel-head"><h3>What is saved</h3></div><div class="panel-body stack small">
         <p>Each run saves a complete copy of the database (projects, submissions, signatures, requests, people, history) and copies every new uploaded file.</p>
         <p class="muted">Live data folder: <b>${esc(st.data_dir)}</b></p>
-        <p class="muted">To restore, stop DentFlow, put the saved <b>.db</b> file back as <b>data\\dentflow.db</b> and the <b>uploads</b> folder back into <b>data</b>, then start it again.</p></div></div></div>`;
+        <p class="muted">To restore, stop Roots, put the saved <b>.db</b> file back as <b>data\\dentflow.db</b> and the <b>uploads</b> folder back into <b>data</b>, then start it again.</p></div></div></div>`;
   } else if (section === 'access' && admin) {
     body = `<form class="panel narrow" data-form="settings-access"><div class="panel-head"><h3>Who sees the Overview</h3></div><div class="panel-body">
       <p class="muted small mb-16">The Overview, the activity feed, login activity and file-access alerts are for coordinators — anyone with the Coordinator role. Add a second coordinator in People if you need one.</p>

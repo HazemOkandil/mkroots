@@ -1,7 +1,7 @@
 /* DentFlow core: shared state, the server API, routing, the registries every area fills in, modal/toast/drawer helpers,
    the global delegated event wiring and boot(). core.js never imports an area module: areas register into
    VIEWS (pages), ACT (data-act buttons), FORM (data-form submits), UI (shell and drawer builders) and HOOKS. */
-import { esc, pickLang, icon } from './format.js';
+import { esc, pickLang, icon, appTitle } from './format.js';
 
 export const APP_VERSION = '1.2.0';
 
@@ -94,7 +94,7 @@ export function sessionEnded() {
 }
 // No answer at all (the connection dropped; not an expired sign-in): plain words instead of the browser's own "Failed to fetch" / "Load failed"
 // (final review M4), in Arabic on an Arabic accounting screen. Anything else that was thrown is passed on as it is.
-export const OFFLINE_TEXT = { en: 'Could not reach DentFlow. Check the connection and try again.', ar: 'تعذّر الوصول إلى DentFlow. تحقّق من الاتصال وحاول مرة أخرى.' };
+export const OFFLINE_TEXT = { en: 'Could not reach Roots. Check the connection and try again.', ar: 'تعذّر الوصول إلى Roots. تحقّق من الاتصال وحاول مرة أخرى.' };
 export const offlineError = (e) => (e instanceof TypeError ? Object.assign(new Error(OFFLINE_TEXT[!S.accEn && onAccountingScreen() ? 'ar' : 'en']), { offline: true, cause: e }) : e);
 // Another person signed in in another tab while the banner showed (access.js): until this page reloads, nothing is sent, so this screen
 // never saves under their sign-in. Returns the error to throw, or null.
@@ -378,7 +378,7 @@ document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches 
 
 // ---------------------------------------------------------------- boot
 // On a test copy the server says so (test: true). The page then carries a fixed TEST COPY strip and "TEST · " before the title.
-export async function loadBranding() { try { S.branding = await api.get('/api/branding'); S.test = !!S.branding.test; document.title = `${S.test ? 'TEST · ' : ''}${S.branding.name} · DentFlow`; document.body.classList.toggle('has-test-strip', S.test); } catch { /* keep defaults */ } }
+export async function loadBranding() { try { S.branding = await api.get('/api/branding'); S.test = !!S.branding.test; document.title = appTitle(S.branding.name, S.test); document.body.classList.toggle('has-test-strip', S.test); } catch { /* keep defaults */ } }
 // An email link opens /?go=<encoded hash> (spec 17.19). Only an in-app screen ('#/…') is followed; anything else (javascript:, //elsewhere)
 // is ignored. Either way the address loses its ?go=, so Reload and Back show the plain screen address.
 export function takeGo() {
