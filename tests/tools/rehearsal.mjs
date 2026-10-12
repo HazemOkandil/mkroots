@@ -231,6 +231,9 @@ async function main() {
       const put = db.prepare(`INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`);
       // Setup → Backup as on the laptop, at an hour that is not now (so no nightly run starts during the rehearsal); no email
       for (const [k, v] of [['logo_file', LOGO], ['backup_dir', NIGHTLY], ['backup_hour', String((new Date().getHours() + 12) % 24)], ['backup_keep', '30']]) put.run(k, v);
+      // the sample people are @dentflow.local; 1.2 lets only the company's domains sign in (C5, A1), live staff are @mk-roots.com.
+      // As if Setup → Email allowed both, so the demo accounts sign in after the update; 1.1 ignores this setting.
+      put.run('email_domains', 'mk-roots.com,dentflow.local');
       const users = db.prepare(`SELECT id FROM users ORDER BY id`).all().map((u) => u.id);
       const st = db.prepare(`INSERT INTO notifications (user_id, type, title, body, link, read, created_at) VALUES (?,?,?,?,?,?,?)`);
       for (const u of users) { for (let i = 0; i < 3; i++) st.run(u, 'test', `Old read ${i}`, '', '', 1, new Date().toISOString()); st.run(u, 'test', 'Still unread', '', '', 0, new Date().toISOString()); }
@@ -308,7 +311,7 @@ async function main() {
     assert.ok(win.lines().some((l) => l.trim() === 'SIGINT: closing Roots...'), 'Roots 1.2 saw the Ctrl+C:\n' + win.lines().join('\n'));
     const wal = fileSize(path.join(LIVE, 'data', 'dentflow.db-wal'));
     assert.ok(wal === null || wal === 0, `after Ctrl+C the -wal is 0 bytes or absent (it is ${wal} bytes)`);
-    say(`R1 step 1: DentFlow 1.2 closed with Ctrl+C; data\\dentflow.db-wal is ${wal === null ? 'absent' : '0 bytes'}.`);
+    say(`R1 step 1: Roots 1.2 closed with Ctrl+C; data\\dentflow.db-wal is ${wal === null ? 'absent' : '0 bytes'}.`);
     // 2. copy everything inside code-1.1 over the DentFlow folder, replacing
     fs.cpSync(path.join(BK, 'code-1.1'), LIVE, { recursive: true, force: true });
     // 3. start.bat: 1.1 starts
