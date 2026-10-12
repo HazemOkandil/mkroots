@@ -49,6 +49,7 @@
 .notif-panel { position: absolute; right: 32px; top: calc(100% - 6px); width: 390px; max-height: 70vh; overflow-y: auto; z-index: 15; background: var(--raised); animation: pop var(--dur-fast) both; }
 .notif-panel .panel-head .row { gap: var(--sp-8); }
 .notif-panel .notif-filter { margin: 0; padding: 0 var(--sp-16); }
+.notif-panel .notif-note { margin: 0; padding: var(--sp-8) var(--sp-16) 0; } /* final review F2: Mark all read leaves the urgent ones */
 .notif-panel .notif-filter .tab { font-size: var(--fs-13); }
 .notif { display: block; padding: var(--sp-12) var(--sp-16); border-bottom: 1px solid var(--hairline); border-left: 2px solid transparent; color: var(--muted); transition: background var(--dur-fast); }
 .notif:last-child { border-bottom: 0; }
@@ -78,23 +79,27 @@ body.has-test-strip .drawer { top: 24px; }
    (C7, the red urgent-alert banner). Both are fixed at the top: the sign-in banner keeps the top spot (under the TEST COPY strip), the
    urgent banner stacks under it, and neither ever hides the other. Like the strip, they move the page, the rail, the topbar, the drawer and
    dialogs down by their heights: --ab-top is the strip plus every banner showing, so nothing covers a page title, drawer title or close
-   button. Each height is fixed: one row on wider screens, stacked lines on phones. */
+   button. Each height is fixed: one row on wider screens, stacked lines on phones.
+   body.ma-held (final review F4): the last urgent alert has just gone, but its room stays until the person moves to another page, so the
+   page under their pointer never jumps; notifications.js gives the room back on the next move (and makes it, when a banner comes, above
+   what is being read). */
 body { --strip-h: 0px; --ab-on: 0px; --ma-on: 0px; }
 body.has-test-strip { --strip-h: 24px; }
 body.has-access-banner { --ab-h: 44px; --ab-on: var(--ab-h); }
-body.has-major-alert { --ma-h: 44px; --ma-on: var(--ma-h); }
-body.has-access-banner, body.has-major-alert { --ab-top: calc(var(--strip-h) + var(--ab-on) + var(--ma-on)); padding-top: var(--ab-top) /* off-scale: the banners' heights */; }
-body.has-access-banner .shell, body.has-access-banner .fin, body.has-major-alert .shell, body.has-major-alert .fin { min-height: calc(100vh - var(--ab-top)); }
+body.has-major-alert, body.ma-held { --ma-h: 44px; --ma-on: var(--ma-h); }
+body.has-access-banner, body.has-major-alert, body.ma-held { --ab-top: calc(var(--strip-h) + var(--ab-on) + var(--ma-on)); padding-top: var(--ab-top) /* off-scale: the banners' heights */; }
+body.has-access-banner .shell, body.has-access-banner .fin, body.has-major-alert .shell, body.has-major-alert .fin, body.ma-held .shell, body.ma-held .fin { min-height: calc(100vh - var(--ab-top)); }
 body.has-access-banner .signin-page { --si-vh: calc(100svh - var(--ab-top)); }
-body.has-access-banner .rail, body.has-access-banner .fin-side, body.has-major-alert .rail, body.has-major-alert .fin-side { top: var(--ab-top); height: calc(100vh - var(--ab-top)); }
-body.has-access-banner .topbar, body.has-major-alert .topbar { top: var(--ab-top); }
+body.has-access-banner .rail, body.has-access-banner .fin-side, body.has-major-alert .rail, body.has-major-alert .fin-side, body.ma-held .rail, body.ma-held .fin-side { top: var(--ab-top); height: calc(100vh - var(--ab-top)); }
+body.has-access-banner .topbar, body.has-major-alert .topbar, body.ma-held .topbar { top: var(--ab-top); }
 body.has-access-banner .rail-back, body.has-access-banner .drawer-back, body.has-access-banner .modal-back, body.has-access-banner .drawer,
-body.has-major-alert .rail-back, body.has-major-alert .drawer-back, body.has-major-alert .modal-back, body.has-major-alert .drawer { top: var(--ab-top); }
-body.has-access-banner .modal, body.has-major-alert .modal { max-height: calc(100vh - var(--ab-top) - 40px); }
+body.has-major-alert .rail-back, body.has-major-alert .drawer-back, body.has-major-alert .modal-back, body.has-major-alert .drawer,
+body.ma-held .rail-back, body.ma-held .drawer-back, body.ma-held .modal-back, body.ma-held .drawer { top: var(--ab-top); }
+body.has-access-banner .modal, body.has-major-alert .modal, body.ma-held .modal { max-height: calc(100vh - var(--ab-top) - 40px); }
 @media (max-width: 760px) {
   body.has-access-banner { --ab-h: 68px; }
   body.has-access-banner.access-banner-help { --ab-h: 88px; }
-  body.has-major-alert { --ma-h: 68px; }
+  body.has-major-alert, body.ma-held { --ma-h: 68px; }
 }
 
 @media (max-width: 960px) {
@@ -123,7 +128,7 @@ body.has-access-banner .modal, body.has-major-alert .modal { max-height: calc(10
    Menu, the page's button and the bell share the first line, the title (two lines at most) and its small line sit under it, and the label above the title is left out. */
 @media (max-width: 600px) {
   .topbar.compact { position: relative; padding-top: var(--sp-4); padding-bottom: var(--sp-4); gap: var(--sp-4) var(--sp-8); }
-  body.has-test-strip .topbar.compact, body.has-access-banner .topbar.compact, body.has-major-alert .topbar.compact { top: 0; } /* it is not sticky, so the strip's (or the banner's) offset for sticky headers must not push it down */
+  body.has-test-strip .topbar.compact, body.has-access-banner .topbar.compact, body.has-major-alert .topbar.compact, body.ma-held .topbar.compact { top: 0; } /* it is not sticky, so the strip's (or the banner's) offset for sticky headers must not push it down */
   .topbar.compact .menu-btn { order: 0; }
   .topbar.compact .top-actions > .row { order: 1; flex: 1 1 0; width: auto; min-width: 0; justify-content: flex-start; }
   .topbar.compact .bell { order: 2; margin-left: auto; }

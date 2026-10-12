@@ -1,9 +1,12 @@
 /* DentFlow notifications: the bell, the panel (Unread / All, mark one, mark all), the 15-second polling, and (acceptance round 1, C7)
    the urgent alerts: the red banner, the red count beside the department in the menu (a red dot on the phone menu button), and the short sound. */
-import { S, ACT, HOOKS, api, $, $$, toast, errToast, reload, refreshNote, busyEditing, syncMe, syncModal, go, isOversight } from './core.js';
+import { S, ACT, HOOKS, api, $, $$, toast, errToast, reload, refreshNote, busyEditing, syncMe, syncModal, go, isOversight, basePath, homeParts, onAccountingScreen } from './core.js';
 import { esc, safeHref, ago, icon } from './format.js';
 
 const OTHER_DEPT = 'This project belongs to another department';
+// F6 (final review): on an Arabic accounting screen (Finance, the journal) the urgent banner and its messages are Arabic, like the screen.
+const arabicHere = () => !S.accEn && onAccountingScreen();
+const L = (ar, en) => (arabicHere() ? ar : en);
 let filter = 'unread'; // 'unread' | 'all': what the open panel shows
 let busy = false;      // one write at a time: an impatient second click sends nothing
 
@@ -15,8 +18,11 @@ const item = (n) => `<a class="notif ${n.read ? '' : 'unread'}${n.major === 1 ? 
 function drawPanel(panel, d) {
   const tab = (f, label, count) => `<button type="button" class="tab ${filter === f ? 'active' : ''}" data-act="notif-filter" data-filter="${f}" aria-pressed="${filter === f}">${label}${count !== undefined ? `<span class="count">${count}</span>` : ''}</button>`;
   const empty = filter === 'unread' ? 'You are all caught up.' : 'No notifications yet.';
-  panel.innerHTML = `${head(`<button class="btn sm quiet" data-act="notif-read-all" ${d.unread ? '' : 'disabled'}>Mark all read</button>`)}
+  // ruling F2: Mark all read leaves urgent alerts; they go when their item is opened (so with only urgent ones left it has nothing to do)
+  const urgent = Number(d.major_unread) || 0, everyday = Math.max(0, (Number(d.unread) || 0) - urgent);
+  panel.innerHTML = `${head(`<button class="btn sm quiet" data-act="notif-read-all" ${everyday ? '' : 'disabled'}>Mark all read</button>`)}
     <div class="tabs sub notif-filter" role="group" aria-label="Show">${tab('unread', 'Unread', d.unread)}${tab('all', 'All')}</div>
+    ${urgent ? '<p class="muted small notif-note">Urgent alerts stay until you open them.</p>' : ''}
     <div class="list">${d.notifications.length ? d.notifications.map(item).join('') : `<div class="empty">${empty}</div>`}</div>`;
 }
 // Loads the list for the current filter into the open panel. The Unread list is asked of the server (?unread=1), so an old unread
@@ -51,6 +57,7 @@ const lessUnread = (n) => { if (!n) return; S.unread = Math.max(0, S.unread - n)
 // marks its whole item opened (every urgent notification about that request, problem or submission, fix round M2).
 async function openOne(el, ev) {
   ev.preventDefault();
+  if (dialogOpen()) { toast(WAITS_TEXT()); return; } // F1: never move the page under an open dialog (the panel is behind dialogs anyway)
   if (busy) return; busy = true;
   const id = Number(el.dataset.id), canOpen = el.dataset.open === '1', link = el.getAttribute('href') || '', wasUnread = el.classList.contains('unread');
   try {
@@ -67,9 +74,10 @@ async function openOne(el, ev) {
     else { toast(OTHER_DEPT); if (!$('#notif-panel').classList.contains('hide')) await loadPanel(); }
   } finally { busy = false; }
 }
+// Ruling F2: the server marks every everyday notification read and leaves the urgent ones (it answers how many are left unread).
 async function readAll() {
   if (busy) return; busy = true;
-  try { await api.post('/api/notifications/read', { all: true }); S.unread = 0; S.lastUnread = 0; setBell(0); dropMajor(() => true); await loadPanel({ refocus: true }); }
+  try { const r = await api.post('/api/notifications/read', { all: true }); const left = Math.max(0, Number(r && r.unread) || 0); S.unread = left; S.lastUnread = left; setBell(left); await loadPanel({ refocus: true }); }
   catch (e) { errToast(e); }
   finally { busy = false; }
 }
@@ -120,17 +128,44 @@ function setMajors(d, uid) {
   drawMajor();
 }
 function dropMajor(test) { const before = majors.length; majors = majors.filter((n) => !test(n)); majorTotal = Math.max(majors.length, majorTotal - (before - majors.length)); drawMajor(); }
+// F4 (final review): the banner takes room at the top of the page (body padding). When the last alert goes, that room stays (body.ma-held) until
+// the person moves to another page, so the page never jumps up under the pointer; when a banner comes while the page is scrolled, the page is
+// scrolled by the same height, so what is being read stays where it is.
+const padTop = () => parseFloat(getComputedStyle(document.body).paddingTop) || 0;
+function keepInPlace(change) { const before = padTop(); change(); const d = padTop() - before; if (d && window.scrollY > 0) window.scrollBy(0, d); }
+function giveRoomBack() { if (document.body.classList.contains('ma-held')) keepInPlace(() => document.body.classList.remove('ma-held')); }
+window.addEventListener('hashchange', giveRoomBack);
+// F6: the banner's words in Arabic on an Arabic accounting screen. The alert's own title is English (it names the item in the app's words), so
+// there the banner says what kind of item it is; a request's or problem's own title (typed by a person) follows it, marked as such.
+function arabicTitle(n) {
+  const title = String(n.title || ''), typed = title.includes(': ') ? title.slice(title.indexOf(': ') + 2) : '';
+  if (n.entity_type === 'entry') { const no = /#(\d+)/.exec(title); return { text: no ? `القيد رقم ${no[1]} بانتظار المراجعة` : 'قيد بانتظار المراجعة', typed: '' }; }
+  if (n.entity_type === 'request') return { text: 'طلب بانتظار الرد', typed };
+  if (n.entity_type === 'problem') return { text: 'مشكلة بانتظار الحل', typed };
+  if (n.entity_type === 'submission') return { text: n.type === 'returned' ? 'أُعيد عملك لإجراء تعديلات' : 'تسليم بانتظار المراجعة', typed: '' };
+  return { text: 'تنبيه عاجل', typed: '' };
+}
 function drawMajor() {
   let b = $('#major-alert');
-  if (!majors.length || !S.me) { if (b) { b.remove(); document.body.classList.remove('has-major-alert'); syncModal(); } paintRail(); return; }
-  const n = majors[0], many = majorTotal > 1, sig = `${majorTotal}:${n.id}`;
+  if (!majors.length || !S.me) {
+    if (b) { b.remove(); document.body.classList.remove('has-major-alert'); if (S.me) document.body.classList.add('ma-held'); syncModal(); } // F4: the room stays
+    if (!S.me) document.body.classList.remove('ma-held');
+    paintRail(); return;
+  }
+  const n = majors[0], many = majorTotal > 1, ar = arabicHere(), sig = `${ar ? 'ar' : 'en'}:${majorTotal}:${n.id}`;
   // before #app (fix round M5): first in the page for a keyboard user, as it is first on screen
-  if (!b) { b = document.createElement('div'); b.id = 'major-alert'; b.setAttribute('role', 'alert'); document.body.insertBefore(b, $('#app')); document.body.classList.add('has-major-alert'); syncModal(); }
+  if (!b) {
+    b = document.createElement('div'); b.id = 'major-alert'; b.setAttribute('role', 'alert'); document.body.insertBefore(b, $('#app'));
+    keepInPlace(() => { document.body.classList.add('has-major-alert'); document.body.classList.remove('ma-held'); }); syncModal();
+  }
   if (b.dataset.sig !== sig) { // unchanged text is not announced again
     b.dataset.sig = sig;
-    b.innerHTML = `<span class="ma-icon">${icon('alert')}</span><div class="ma-text"><span class="ma-lead"></span> <span class="ma-title" dir="auto"></span></div><div class="ma-actions"><button type="button" class="btn sm" data-act="major-open">Open</button>${many ? '<button type="button" class="btn sm quiet" data-act="major-all">Show all</button>' : ''}</div>`;
-    b.querySelector('.ma-lead').textContent = many ? `${majorTotal} urgent alerts · newest:` : 'Urgent:';
-    b.querySelector('.ma-title').textContent = n.title;
+    if (ar) { b.setAttribute('dir', 'rtl'); b.setAttribute('lang', 'ar'); } else { b.removeAttribute('dir'); b.removeAttribute('lang'); }
+    b.innerHTML = `<span class="ma-icon">${icon('alert')}</span><div class="ma-text"><span class="ma-lead"></span> <span class="ma-title" dir="auto"></span></div><div class="ma-actions"><button type="button" class="btn sm" data-act="major-open">${ar ? 'فتح' : 'Open'}</button>${many ? `<button type="button" class="btn sm quiet" data-act="major-all">${ar ? 'عرض الكل' : 'Show all'}</button>` : ''}</div>`;
+    b.querySelector('.ma-lead').textContent = ar ? (many ? `التنبيهات العاجلة: ${majorTotal} · الأحدث:` : 'عاجل:') : (many ? `${majorTotal} urgent alerts · newest:` : 'Urgent:');
+    const t = b.querySelector('.ma-title');
+    if (!ar) t.textContent = n.title;
+    else { const a = arabicTitle(n); t.textContent = a.text; if (a.typed) { const w = document.createElement('bdi'); w.className = 'latin-ok'; w.dir = 'auto'; w.textContent = a.typed; t.append(' — ', w); } }
   }
   paintRail();
 }
@@ -164,7 +199,7 @@ function loadMajors() {
     .catch(() => { /* offline: the next drawing or poll tries again */ }).finally(() => { loading = null; });
   return loading;
 }
-function clearMajors() { resetMajors(null); drawMajor(); }
+function clearMajors() { resetMajors(null); drawMajor(); document.body.classList.remove('ma-held'); afterDialog = null; panelWanted = 0; }
 
 // ---------------------------------------------------------------- "opened" (ruling R5): the person really looked at the item
 // One moment, used by both the urgent alerts (C7: the item's urgent notifications are read) and "Seen by" (C8: POST /api/seen):
@@ -173,6 +208,9 @@ function clearMajors() { resetMajors(null); drawMajor(); }
 //    drawer or a dialog (watchOpened);
 //  - at once, on an explicit Open: the urgent banner's Open, or a notification clicked in the bell (openedNow).
 // Drawing a list alone never counts. Files are opened only by View or Download, which the server records itself.
+// Final review: "on screen" leaves out what the sticky top bar, the TEST strip and the banners cover (F8), and a row drawn by the automatic
+// refresh (the 15 s poll redrawing the page for a new notification) waits until the person is there: a key, a click, a touch, the wheel or
+// the mouse moving after it was drawn (F7). Someone away from the desk is never "Seen by", and their urgent banner stays.
 const ROWS = '.item[data-entity], .cl-item[data-entity]';
 const DWELL_MS = 1000;
 const SEEN_TYPES = ['request', 'problem', 'submission']; // what "Seen by" records (journal entries only clear urgent alerts)
@@ -208,10 +246,42 @@ const openedNow = (type, id) => { if (type && Number.isInteger(Number(id)) && Nu
 // the project drawer covers the page behind it, and so do the open bell panel and the open phone menu (its dark backdrop is showing).
 const panelOpen = () => { const p = $('#notif-panel'); return !!p && !p.classList.contains('hide'); };
 const phoneMenuOpen = () => { const b = $('.rail-back'); return !!b && !b.classList.contains('hide') && b.getClientRects().length > 0; };
+// F8: the lowest edge of what is fixed or stuck at the top of the window over the page: the TEST strip, the sign-in and urgent banners, and
+// the page's sticky top bar (a phone's compact header scrolls away, so it covers nothing)
+function coveredTop() {
+  let y = 0;
+  for (const sel of ['#test-strip', '#access-banner', '#major-alert']) { const x = $(sel); if (x) y = Math.max(y, x.getBoundingClientRect().bottom); }
+  const t = $('#app .topbar'); if (t && /^(sticky|fixed)$/.test(getComputedStyle(t).position)) y = Math.max(y, t.getBoundingClientRect().bottom);
+  return y;
+}
+// at least half of the row in the part of the window that shows the page (a row taller than that: half of that part); a row in the drawer
+// or a dialog is measured inside its own scrolling box, which nothing covers
+function shownEnough(el) {
+  const r = el.getBoundingClientRect(); if (!r.height) return false;
+  let top = 0, bottom = window.innerHeight;
+  const box = el.closest('.drawer-body, .modal');
+  if (box) { const b = box.getBoundingClientRect(); top = Math.max(top, b.top); bottom = Math.min(bottom, b.bottom); } else top = Math.max(top, coveredTop());
+  const seen = Math.min(r.bottom, bottom) - Math.max(r.top, top);
+  return seen > 0 && (seen >= 0.5 * r.height || seen >= 0.5 * (bottom - top));
+}
+// F7: the person is there. lastInput: when they last pressed a key, clicked, touched, turned the wheel or moved the mouse; autoDraw: when the
+// automatic refresh last redrew the page, and which page. A row drawn since then on that same page with no input since (w.auto) counts only
+// after an input that comes later. Moving to another page (a link, Back) is not the automatic refresh.
+let lastInput = 0, autoDraw = null, lastXY = '';
+const drawnByRefresh = () => !!autoDraw && autoDraw.at > lastInput && autoDraw.hash === location.hash;
+function presence(ev) {
+  if (ev.type === 'pointermove') { const xy = `${ev.clientX},${ev.clientY}`; if (xy === lastXY) return; lastXY = xy; } // a moved mouse, not a page moving under it
+  lastInput = performance.now();
+  let waiting = false; for (const w of watched.values()) if (w.auto && w.drawnAt < lastInput) { w.auto = false; waiting = true; }
+  if (waiting) judgeAll();
+}
+for (const t of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) document.addEventListener(t, presence, { capture: true, passive: true });
 function counts(el, w) {
   if (!w.ok || document.visibilityState !== 'visible' || !el.isConnected) return false;
+  if (w.auto) return false; // drawn by the automatic refresh, nobody has been there since (F7)
   if ($('#modal-root')?.firstChild || panelOpen() || phoneMenuOpen()) return false;
-  return !($('#drawer-root')?.firstChild && !el.closest('#drawer-root'));
+  if ($('#drawer-root')?.firstChild && !el.closest('#drawer-root')) return false;
+  return shownEnough(el);
 }
 function judge(el) {
   const w = watched.get(el); if (!w) return;
@@ -227,14 +297,17 @@ function observer() {
   io = new IntersectionObserver((entries) => {
     for (const e of entries) {
       const w = watched.get(e.target); if (!w) continue;
-      const screen = (e.rootBounds && e.rootBounds.height) || window.innerHeight;
-      w.ok = e.isIntersecting && (e.intersectionRatio >= 0.5 || e.intersectionRect.height >= 0.5 * screen); // a very tall row: half the screen
+      w.ok = e.isIntersecting; // how much of it really shows (under the top bar and the banners, F8) is measured in counts()
       judge(e.target);
     }
   }, { threshold: THRESHOLDS });
   document.addEventListener('visibilitychange', judgeAll); // a hidden tab stops every count; back in view, they start again from zero
   const mo = new MutationObserver(judgeAll); // a dialog or the drawer opening or closing covers or uncovers rows
   for (const sel of ['#modal-root', '#drawer-root']) { const n = $(sel); if (n) mo.observe(n, { childList: true }); }
+  // F8: a row sliding out from under the sticky top bar stays inside the window the whole time, so the observer says nothing: every scroll
+  // (the page, the drawer, a list) and resize is measured again, once per frame
+  let frame = 0; const again = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; judgeAll(); }); };
+  document.addEventListener('scroll', again, { capture: true, passive: true }); window.addEventListener('resize', again);
   return io;
 }
 // The shared helper: watch one row of one item; it is opened after 1 s at least half on screen (see above). Rows are found by watchRows
@@ -242,7 +315,7 @@ function observer() {
 function watchOpened(el, type, id) {
   if (!el || watched.has(el) || !type || !Number.isInteger(id) || id < 1) return;
   const o = observer(); if (!o) return;
-  watched.set(el, { type, id, ok: false, timer: 0 }); o.observe(el);
+  watched.set(el, { type, id, ok: false, timer: 0, drawnAt: performance.now(), auto: drawnByRefresh() }); o.observe(el); // auto: drawn by the automatic refresh (F7)
 }
 HOOKS.watchOpened = watchOpened;
 HOOKS.coverChanged = () => { if (io) judgeAll(); }; // the bell panel or the phone menu opened or closed (shell.js): rows under it stop or start counting
@@ -258,13 +331,51 @@ HOOKS.majorAlerts = (root) => {
   watchRows(root); // R5: the rows now drawn are opened only once really looked at
   HOOKS.seenRedrawn?.(root); // C8 fix round M3: an expanded "Seen by" keeps its place and its focus (requests.js)
   if (majorUser !== S.me.id) { resetMajors(null); drawMajor(); loadMajors(); return; } // another person: nothing of the last one's is kept or shown
-  paintRail();
+  drawMajor(); // F6: the banner's language follows the screen now drawn (unchanged words are not redrawn)
+  if (panelWanted && root === $('#app')) showListAfterMove();
 };
-function openMajor() {
-  const n = majors[0]; if (!n) return;
+
+// ---------------------------------------------------------------- the banner's Open and Show all (final review F1, F3, F5)
+// F1: the banner sits above dialogs (a keyboard user reaches it from inside one), but nothing it does may move the page or the project drawer
+// under an open dialog: the dialog would then save into the wrong project. So while a dialog is open, Open and Show all wait, the person is
+// told, and they happen once the dialog closes (saved or cancelled). Nothing is marked read before that.
+const dialogOpen = () => !!$('#modal-root')?.firstChild;
+const WAITS_TEXT = () => L('يُفتح عند إغلاق هذه النافذة.', 'Opens when you close this window.');
+let afterDialog = null, dialogWatch = null;
+function whenDialogCloses(fn) {
+  afterDialog = fn; toast(WAITS_TEXT());
+  const root = $('#modal-root');
+  if (!dialogWatch && root) {
+    // a dialog that is replaced by another (a confirm after a form) never empties the root, so it waits for the last one
+    dialogWatch = new MutationObserver(() => { if (root.firstChild || !afterDialog) return;
+      setTimeout(() => { if (!afterDialog || dialogOpen() || !S.me) return; const f = afterDialog; afterDialog = null; f(); }, 0); });
+    dialogWatch.observe(root, { childList: true });
+  }
+}
+// F5: Open is replaced by the next alert's Open in the same place, so the second click of a double-click would open (and clear, and mark
+// "Seen") the next alert before anyone looked at it. An Open within 700 ms of the last one is ignored.
+let openPressed = -Infinity;
+const tooSoon = () => { const t = performance.now(); if (t - openPressed < 700) return true; openPressed = t; return false; };
+function openMajor(n = majors[0]) {
+  if (!n) return;
+  if (n.can_open !== false && dialogOpen()) { whenDialogCloses(() => openMajor(n)); return; } // F1: the alert pressed, opened after the dialog
   if (n.entity_type) { markOpened(n.entity_type, n.entity_id).catch(() => {}); if (n.can_open !== false) openedNow(n.entity_type, n.entity_id); } // R5: an explicit Open
   else { dropMajor((x) => x.id === n.id); api.post('/api/notifications/read', { ids: [n.id] }).then(() => lessUnread(1)).catch(() => {}); }
   if (n.can_open === false) toast(OTHER_DEPT); else go(n.link || '#/');
+}
+// F3: the list (the bell panel) lives in the page's top bar, which is under the project drawer and the phone menu, and Finance has none. So
+// Show all closes the phone menu, leaves the drawer (or Finance, for the person's first page), and opens the list once that page is drawn.
+let panelWanted = 0;
+async function showAll() {
+  if (dialogOpen()) { whenDialogCloses(showAll); return; }
+  if (S.railOpen) ACT['rail-close']?.();
+  if (!$('#notif-panel') || $('#drawer-root')?.firstChild) { panelWanted = performance.now(); go($('#notif-panel') ? basePath() : '#/' + homeParts().join('/')); return; }
+  await toggleNotifs(true); $('#notif-panel .tab.active')?.focus(); // a keyboard user lands in the list
+}
+function showListAfterMove() {
+  if (performance.now() - panelWanted > 10000) { panelWanted = 0; return; } // the move did not happen (the person stayed to keep their changes)
+  if (!$('#notif-panel') || $('#drawer-root')?.firstChild) return;
+  panelWanted = 0; toggleNotifs(true).then(() => $('#notif-panel .tab.active')?.focus());
 }
 
 // The sound: generated here (Web Audio, no file), two short tones, 0.38 s in all. A browser lets a page make sound only after the person
@@ -298,7 +409,7 @@ export function startPolling() {
     try {
       const uid = S.me.id, d = await api.get('/api/notifications'); // the newest one is the news
       setMajors(d, uid); // before a redraw, so the redrawn page can open what is on it
-      if (S.lastUnread !== null && d.unread > S.lastUnread) { const n = d.notifications[0]; if (n) toast(n.title); if (busyEditing() || $('#modal-root').firstChild) refreshNote(true); else reload(); }
+      if (S.lastUnread !== null && d.unread > S.lastUnread) { const n = d.notifications[0]; if (n) toast(n.title); if (busyEditing() || $('#modal-root').firstChild) refreshNote(true); else { autoDraw = { at: performance.now(), hash: location.hash }; reload(); } } // F7: nobody asked for this drawing
       S.lastUnread = d.unread; S.unread = d.unread; await syncMe();
       setBell(d.unread);
     } catch { /* offline; try again later */ }
@@ -309,7 +420,7 @@ Object.assign(ACT, {
   'notif-toggle': () => toggleNotifs(), 'notif-close': () => toggleNotifs(false), 'notif-retry': () => toggleNotifs(true),
   'notif-open': (el, ev) => openOne(el, ev), 'notif-read-all': () => readAll(),
   'notif-filter': (el) => { if (el.dataset.filter === filter) return; filter = el.dataset.filter === 'all' ? 'all' : 'unread'; return loadPanel({ refocus: true }); },
-  'major-open': () => openMajor(), 'major-all': async () => { await toggleNotifs(true); $('#notif-panel .tab.active')?.focus(); }, // a keyboard user lands in the list
+  'major-open': () => { if (!tooSoon()) openMajor(); }, 'major-all': () => showAll(),
 });
 // a click anywhere outside the open panel closes it (a tap on an urgency button inside a dialog is left alone, as before; so is the banner's Show all, which opens it)
 document.addEventListener('click', (ev) => {

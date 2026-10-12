@@ -37,14 +37,19 @@ function checklistBadge(d, full) {
 }
 
 export async function openProject(id, tab, silent) {
+  // final review F1: only the newest opening draws. An older one still loading (a refresh of the project that was open, say) never puts its
+  // project back in the drawer after another was asked for, and the drawer closing (S.projSeq moves, core.js closeDrawer) drops it too.
+  const seq = S.projSeq = (S.projSeq || 0) + 1;
   let d;
   try { d = await api.get(`/api/projects/${id}`); } catch (e) {
+    if (seq !== S.projSeq) return;
     if (e.status === 403 && !silent) { // a link to another department's project (e.g. a photo request Marketing assigned to us)
       if (canMktUI()) { history.replaceState(null, '', `#/mkt/${id}`); return render(); }
       if (tab === 'shots' && modsOf(S.me.department_id).includes('shots')) { toast('That project belongs to another department — your photo requests are here.'); history.replaceState(null, '', `#/dept/${S.me.department_id}/shots`); return render(); }
     }
     errToast(e); go(basePath()); return;
   }
+  if (seq !== S.projSeq) return;
   const wasOpen = !!$('#drawer-root').firstChild; if (!wasOpen) S.drawerOpener = document.activeElement;
   // no tab in the address: the coordinator and CEO open on Overview; a department with the Levels tool (Site, Installation, or one added later) on Levels (spec 7.2)
   S.proj = d; S.projTab = tab || (isOversight() ? 'overview' : projectDefaultTab(d.project.department_id));
@@ -204,6 +209,16 @@ async function typedSignature(f) {
 
 Object.assign(UI, { openProject });
 
+// Final review F1: a project dialog belongs to the project it was opened for (data-project on its form, or the id kept by a confirm). It
+// writes to that project only, and only while that project is still the one in the drawer behind it: if another opened there (Back,
+// Forward, a typed address), nothing is written and the dialog says so, keeping what was typed.
+const projOfDialog = () => ({ id: S.proj.project.id, name: S.proj.project.name });
+function sameProject(id, name) {
+  if (!S.proj || S.proj.project.id !== Number(id)) throw new Error(`Nothing was saved: another project opened behind this window. Press Back to return to ${name}, then save again.`);
+  return Number(id);
+}
+const formProject = (f) => sameProject(f.dataset.project, f.dataset.projectName);
+
 // Clinic fit-out or Lab / case job (decision 16). Only departments that feed Marketing (Photo requests, not Marketing itself) ask; a project with no value counts as a clinic.
 const feedsMarketing = (mods) => (mods || []).includes('shots') && !(mods || []).includes('marketing');
 const jobTypeField = (selected) => `<div class="field" role="radiogroup" aria-labelledby="jt-label"><span id="jt-label">Job type</span>
@@ -217,12 +232,12 @@ Object.assign(ACT, {
     <label class="field"><span>Details</span><textarea class="textarea" name="details" placeholder="Scope, materials, site address, anything the team needs to know"></textarea></label>
     ${feedsMarketing(modsOf(el.dataset.dept)) ? jobTypeField('') : ''}
     <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Create project</button></div></form>`),
-  'edit-project': () => { const p = S.proj.project; modal(`<h2>Edit project</h2><form data-form="edit-project"><label class="field"><span>Project name</span><input class="input" name="name" value="${esc(p.name)}" required></label><label class="field"><span>Doctor</span><input class="input" name="doctor" value="${esc(p.doctor)}"></label><label class="field"><span>Details</span><textarea class="textarea" name="details">${esc(p.details)}</textarea></label>
+  'edit-project': () => { const p = S.proj.project; modal(`<h2>Edit project</h2><form data-form="edit-project" data-project="${p.id}" data-project-name="${esc(p.name)}"><label class="field"><span>Project name</span><input class="input" name="name" value="${esc(p.name)}" required></label><label class="field"><span>Doctor</span><input class="input" name="doctor" value="${esc(p.doctor)}"></label><label class="field"><span>Details</span><textarea class="textarea" name="details">${esc(p.details)}</textarea></label>
     ${feedsMarketing(S.proj.modules) ? jobTypeField(p.job_type === 'lab' ? 'lab' : 'clinic') : ''}
     <div class="form-error"></div><div class="form-actions">${isOversight() ? (p.archived ? '<button class="btn" type="button" data-act="restore-project">Restore</button>' : '<button class="btn quiet danger" type="button" data-act="archive-project">Archive</button>') : ''}<span class="grow"></span><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
-  'archive-project': () => confirmModal('Archive this project?', 'It disappears from every list. The coordinator or CEO can restore it: Show archived on the department’s Projects tab, open it, then Restore.', 'Archive', async () => { await api.patch(`/api/projects/${S.proj.project.id}`, { archived: 1 }); toast('Project archived'); go(basePath()); }, true),
+  'archive-project': () => { const { id, name } = projOfDialog(); confirmModal('Archive this project?', 'It disappears from every list. The coordinator or CEO can restore it: Show archived on the department’s Projects tab, open it, then Restore.', 'Archive', async () => { await api.patch(`/api/projects/${sameProject(id, name)}`, { archived: 1 }); toast('Project archived'); go(basePath()); }, true); },
   // A6 restore (coordinator and CEO): the project comes back in the lists and takes new work again
-  'restore-project': () => confirmModal('Restore this project?', 'It comes back in its department’s lists and takes new work again.', 'Restore', async () => { await api.patch(`/api/projects/${S.proj.project.id}`, { archived: false }); toast('Project restored'); }),
+  'restore-project': () => { const { id, name } = projOfDialog(); confirmModal('Restore this project?', 'It comes back in its department’s lists and takes new work again.', 'Restore', async () => { await api.patch(`/api/projects/${sameProject(id, name)}`, { archived: false }); toast('Project restored'); }); },
   'set-phase': async (el) => { if (el.getAttribute('aria-disabled') === 'true' || el.classList.contains('current')) return; const pid = S.proj.project.id, phase = el.dataset.phase;
     const save = async () => { await api.patch(`/api/projects/${pid}`, { phase }); toast('Phase updated'); reload(); };
     if (phase === 'delivered') { // warns, never blocks: lists the checklist items whose latest submission is not verified
@@ -231,13 +246,13 @@ Object.assign(ACT, {
       return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away${S.proj.project.job_type === 'lab' ? '.' : ' and a walkthrough video is requested for this project.'}`, 'Mark delivered', save);
     }
     try { await save(); } catch (e) { errToast(e); } },
-  sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign">${sigType()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
-  unsign: () => confirmModal('Remove your signature?', 'You will no longer be listed as working on this project.', 'Remove', async () => { await api.del(`/api/projects/${S.proj.project.id}/sign`); toast('Signature removed'); reload(); }),
+  sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign" data-project="${S.proj.project.id}" data-project-name="${esc(S.proj.project.name)}">${sigType()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
+  unsign: () => { const { id, name } = projOfDialog(); confirmModal('Remove your signature?', 'You will no longer be listed as working on this project.', 'Remove', async () => { await api.del(`/api/projects/${sameProject(id, name)}/sign`); toast('Signature removed'); reload(); }); },
   'submit-task': (el) => { const name = el.dataset.name, tid = el.dataset.template;
     // signed onto this project already: show that signature to confirm with; otherwise (or on request) the typed-name box (C1)
     const mine = (S.proj.members || []).find((m) => m.user_id === S.me.id), stored = mine && sigSrc(mine.signature) ? mine.signature : '';
     modal(`<h2>${name ? 'Submit ' + esc(name) : 'Add a submission'}</h2><p class="lead">${esc(S.proj.project.name)} · ${esc(S.proj.project.doctor)}. ${stored ? 'Confirm with your signature that this is your work; a lead will verify it.' : 'Sign to confirm this is your work; a lead will verify it.'}</p>
-    <form data-form="submission" data-sig="${stored ? 'stored' : 'type'}"><input type="hidden" name="template_id" value="${tid || ''}">${name ? '' : `<label class="field"><span>What are you submitting?</span><input class="input" name="name" placeholder="e.g. Revised occlusal scheme" required></label>`}
+    <form data-form="submission" data-sig="${stored ? 'stored' : 'type'}" data-project="${S.proj.project.id}" data-project-name="${esc(S.proj.project.name)}"><input type="hidden" name="template_id" value="${tid || ''}">${name ? '' : `<label class="field"><span>What are you submitting?</span><input class="input" name="name" placeholder="e.g. Revised occlusal scheme" required></label>`}
     <label class="field"><span>Details for this submission</span><textarea class="textarea" name="details" placeholder="Material, shade, version, dimensions, notes"></textarea></label>
     <div class="field"><span>Attach a file (optional)</span>${dropzone('CAD, scan, PDF or photo')}</div>
     <div class="field"><span>Your signature</span>${stored ? `<div class="sig-stored">${sigStored(stored, mine.signature_name, mine.name)}<div class="muted small mt-4">The signature you gave when you signed onto this project.</div></div><div class="sig-slot"></div><div class="mt-8"><button class="btn sm quiet" type="button" data-act="sig-type" data-alt-label="Use my stored signature instead">Type a new signature instead</button></div>` : sigType()}</div>
@@ -253,7 +268,7 @@ Object.assign(ACT, {
   verify: (el) => modal(`<h2>Verify this submission</h2><p class="lead">Confirm you have checked the actual work. The box turns green and it counts as done.</p><form data-form="verify"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>Note (optional)</span><input class="input" name="note" placeholder="e.g. Checked against the scan"></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Verify</button></div></form>`),
   return: (el) => modal(`<h2>Return for re-work</h2><form data-form="return"><input type="hidden" name="id" value="${el.dataset.id}"><label class="field"><span>What needs to change?</span><textarea class="textarea" name="note" required></textarea></label><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Return</button></div></form>`),
   'del-submission': (el) => confirmModal('Remove this submission?', 'This cannot be undone.', 'Remove', async () => { await api.del(`/api/submissions/${el.dataset.id}`); toast('Submission removed'); reload(); }, true),
-  'add-level': () => modal(`<h2>Add level</h2><p class="lead">A stage of the work with its own progress bar and timeline.</p><form data-form="add-level"><label class="field"><span>Level name</span><input class="input" name="name" placeholder="e.g. MEP rough-in, Floor 2" required></label><div class="two"><label class="field"><span>Start date</span><input class="input" name="start_date" type="date"></label><label class="field"><span>End date</span><input class="input" name="end_date" type="date"></label></div><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Add level</button></div></form>`),
+  'add-level': () => modal(`<h2>Add level</h2><p class="lead">A stage of the work with its own progress bar and timeline.</p><form data-form="add-level" data-project="${S.proj.project.id}" data-project-name="${esc(S.proj.project.name)}"><label class="field"><span>Level name</span><input class="input" name="name" placeholder="e.g. MEP rough-in, Floor 2" required></label><div class="two"><label class="field"><span>Start date</span><input class="input" name="start_date" type="date"></label><label class="field"><span>End date</span><input class="input" name="end_date" type="date"></label></div><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Add level</button></div></form>`),
   'edit-level': (el) => { const l = S.proj.levels.find((x) => x.id === Number(el.dataset.id)); modal(`<h2>Edit timeline</h2><form data-form="edit-level"><input type="hidden" name="id" value="${l.id}"><label class="field"><span>Level name</span><input class="input" name="name" value="${esc(l.name)}" required></label><div class="two"><label class="field"><span>Start date</span><input class="input" name="start_date" type="date" value="${l.start_date || ''}"></label><label class="field"><span>End date</span><input class="input" name="end_date" type="date" value="${l.end_date || ''}"></label></div><div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
   'del-level': (el) => confirmModal('Remove this level?', 'Its progress history is removed with it.', 'Remove', async () => { await api.del(`/api/levels/${el.dataset.id}`); toast('Level removed'); reload(); }, true),
   'sig-view': (el) => { const src = el.querySelector('img')?.getAttribute('src'), name = el.dataset.name; if (!src) return;
@@ -278,18 +293,19 @@ Object.assign(ACT, {
 });
 Object.assign(FORM, {
   'add-project': async (f, d) => { const r = await api.post('/api/projects', d); closeModal(); toast('Project created'); go(`#/project/${r.id}`); },
-  'edit-project': async (f, d) => { await api.patch(`/api/projects/${S.proj.project.id}`, d); after('Project updated'); },
-  sign: async (f) => { const proof = await typedSignature(f); await api.post(`/api/projects/${S.proj.project.id}/sign`, proof); after('Signed on'); },
+  'edit-project': async (f, d) => { await api.patch(`/api/projects/${formProject(f)}`, d); after('Project updated'); },
+  sign: async (f) => { const pid = formProject(f); const proof = await typedSignature(f); await api.post(`/api/projects/${pid}/sign`, proof); after('Signed on'); },
   submission: async (f, d) => {
+    const pid = formProject(f); // F1: the project this dialog was opened for, and still the one behind it
     // the stored project signature (the server copies it) or a signature typed now; a wrong name stops here, before the file goes up
     const proof = f.dataset.sig === 'stored' ? { use_project_signature: true } : await typedSignature(f);
-    const pid = S.proj.project.id; const up = await withFile(f, { kind: 'submission', project: pid });
+    const up = await withFile(f, { kind: 'submission', project: pid });
     await api.post(`/api/projects/${pid}/submissions`, { template_id: d.template_id || null, name: d.name, details: d.details, file_id: up ? up.id : null, ...proof });
     after('Submitted for verification');
   },
   verify: async (f, d) => { await api.post(`/api/submissions/${d.id}/verify`, { note: d.note }); after('Verified'); },
   return: async (f, d) => { await api.post(`/api/submissions/${d.id}/return`, { note: d.note }); after('Returned for re-work'); },
-  'add-level': async (f, d) => { await api.post(`/api/projects/${S.proj.project.id}/levels`, d); after('Level added'); },
+  'add-level': async (f, d) => { await api.post(`/api/projects/${formProject(f)}/levels`, d); after('Level added'); },
   'edit-level': async (f, d) => { await api.patch(`/api/levels/${d.id}`, d); after('Timeline saved'); },
 });
 

@@ -212,8 +212,15 @@ Object.assign(FORM, {
     }
   },
   'settings-email': async (f, d) => { d.smtp_strict = f.querySelector('[name=smtp_strict]').checked ? '0' : '1'; if (!d.smtp_pass) delete d.smtp_pass; await api.patch('/api/settings', d); toast('Saved'); reload(); },
-  'settings-email2': async (f, d) => { const types = ['requests', 'problems', 'submissions', 'file_access', 'updates'].filter((k) => f.querySelector(`[name=type_${k}]`).checked); const r = await api.patch('/api/settings', { email_domains: d.email_domains, public_url: d.public_url, email_types: types.join(',') });
-    toast(r && r.blocked ? `Saved. ${r.blocked} ${r.blocked === 1 ? 'account' : 'accounts'} can't sign in until the email is changed (see People).` : 'Saved'); reload(); },
+  // F22 (final review): a slip in the domain list signs people out at their next click. The server first says how many people who can sign in
+  // now the new list would shut out (a dry run that saves nothing); when that is anyone, the page asks before saving.
+  'settings-email2': async (f, d) => { const types = ['requests', 'problems', 'submissions', 'file_access', 'updates'].filter((k) => f.querySelector(`[name=type_${k}]`).checked);
+    const body = { email_domains: d.email_domains, public_url: d.public_url, email_types: types.join(',') };
+    const save = async () => { const r = await api.patch('/api/settings', body);
+      toast(r && r.blocked ? `Saved. ${r.blocked} ${r.blocked === 1 ? 'account' : 'accounts'} can't sign in until the email is changed (see People).` : 'Saved'); };
+    const n = Number((await api.patch('/api/settings', { email_domains: d.email_domains, dry_run: true })).would_sign_out) || 0;
+    if (!n) { await save(); reload(); return; }
+    confirmModal('Save the new email domains?', `${n} ${n === 1 ? 'account' : 'accounts'} will be signed out and can't sign in until ${n === 1 ? 'its' : 'their'} email is changed or this list is corrected.`, 'Save anyway', save, true); }, // confirmModal reloads after saving
   'settings-backup': async (f, d) => { await api.patch('/api/settings', d); toast('Saved'); reload(); },
   'settings-access': async (f) => { await api.patch('/api/settings', { ceo_overview: f.querySelector('[name=ceo_overview]').checked ? '1' : '0' }); toast('Saved'); },
   branding: async (f, d) => { await api.patch('/api/branding', d); await loadBranding(); toast('Saved'); reload(); },

@@ -248,7 +248,11 @@ const typedSigOk = (s) => {
 };
 // The typed signature name, checked: returned as typed but cleaned (cleanName: no invisible marks, NFKC, inner spaces collapsed; room for an
 // account name of 120 characters written with every Arabic diacritic), or a 400.
+// Ruling F2 (final review): no signature_name at all means a page still running the old (1.1) code, which draws a signature and has no box to
+// type a name in (a window left open through the update). It is told to reload, which loads the new page.
+const OLD_PAGE_SIGN = 'Roots was updated. Press F5 to reload this page, then sign again.';
 const typedName = (v, user) => {
+  if (v === undefined || v === null) bad(OLD_PAGE_SIGN);
   const t = cleanName(typeof v === 'string' ? v : '').slice(0, 400);
   if (!nameKey(t)) bad('Type your full name to sign.');
   if (nameKey(t) !== nameKey(user.name)) bad(`Type your name exactly as it is on your account: ${user.name}.`);
@@ -284,13 +288,18 @@ const emailDomains = () => { const l = parseDomains(getSet('email_domains', ''))
 // The whole address is checked, not just its end: one simple local part (letters, digits and . _ % + -), exactly one '@', then an allowed domain.
 // A comma, a space, a quote, an angle bracket or a line break can never be part of it, so one "address" can never name two mailboxes.
 const LOCAL_RE = /^[a-z0-9._%+-]+$/;
-const emailAllowed = (email) => { const e = String(email || '').trim().toLowerCase(), i = e.lastIndexOf('@'); return i > 0 && LOCAL_RE.test(e.slice(0, i)) && emailDomains().includes(e.slice(i + 1)); };
+const emailAllowedIn = (email, domains) => { const e = String(email || '').trim().toLowerCase(), i = e.lastIndexOf('@'); return i > 0 && LOCAL_RE.test(e.slice(0, i)) && domains.includes(e.slice(i + 1)); };
+const emailAllowed = (email) => emailAllowedIn(email, emailDomains());
+// Ruling F25 (final review): the ids of the people in these rows ({ id, role, email }) who can sign in: coordinators always, everyone else only
+// with a company address. Every "who is told / who may act" helper below goes through it, so an active account that cannot sign in is never
+// counted as a department's lead or person (its other people, or the coordinator and CEO, stand in: rulings R2/R3).
+const canSignInIds = (rows) => { const doms = emailDomains(); return rows.filter((u) => u.role === 'admin' || emailAllowedIn(u.email, doms)).map((u) => u.id); };
 const emailRule = () => { const l = emailDomains().map((x) => '@' + x); return `Use a company email address (${l.length > 1 ? l.slice(0, -1).join(', ') + ' or ' + l[l.length - 1] : l[0]}).`; };
 const checkDomain = (email) => { if (!emailAllowed(email)) bad(emailRule()); };
 const blockedCount = () => q.all(`SELECT email FROM users WHERE active=1 AND role<>'admin'`).filter((r) => !emailAllowed(r.email)).length;
 const requireAdmin = (u) => { if (u.role !== 'admin') forbid('Only the coordinator (admin) can do this.'); };
 const seesOverview = (u) => u.role === 'admin' || (u.role === 'ceo' && getSet('ceo_overview', '0') === '1');
-const overviewIds = () => q.all(`SELECT id, role FROM users WHERE active=1 AND role IN ('admin','ceo')`).filter(seesOverview).map((r) => r.id);
+const overviewIds = () => canSignInIds(q.all(`SELECT id, role, email FROM users WHERE active=1 AND role IN ('admin','ceo')`).filter(seesOverview));
 const deptMods = (id) => { const d = q.get(`SELECT modules FROM departments WHERE id=?`, id); return d ? (d.modules || DEFAULT_MODULES).split(',').filter(Boolean) : []; };
 // C3 (Task A7): the Team section shows only when a department has two or more active people (leads plus members). The server counts them
 // once and sends the number with the department, so every screen agrees; the coordinator manages people in Setup → People.
@@ -315,14 +324,14 @@ const clientIp = (req) => {
 const secureCookie = (req) => process.env.COOKIE_SECURE === '1' || (TRUST_PROXY_MODE !== '' && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https');
 const deviceOf = (ua = '') => { const b = /Edg\//.test(ua) ? 'Edge' : /OPR\//.test(ua) ? 'Opera' : /Chrome\//.test(ua) ? 'Chrome' : /Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
   const o = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iPhone/iPad' : /Mac OS/.test(ua) ? 'Mac' : /Linux/.test(ua) ? 'Linux' : 'unknown'; return `${b} on ${o}`; };
-const oversightIds = () => q.all(`SELECT id FROM users WHERE active=1 AND role IN ('admin','ceo')`).map(r => r.id);
-const leadIds = (d) => q.all(`SELECT id FROM users WHERE active=1 AND role='lead' AND department_id=?`, d).map(r => r.id);
-const deptUserIds = (d) => q.all(`SELECT id FROM users WHERE active=1 AND department_id=?`, d).map(r => r.id);
+const oversightIds = () => canSignInIds(q.all(`SELECT id, role, email FROM users WHERE active=1 AND role IN ('admin','ceo')`));
+const leadIds = (d) => canSignInIds(q.all(`SELECT id, role, email FROM users WHERE active=1 AND role='lead' AND department_id=?`, d));
+const deptUserIds = (d) => canSignInIds(q.all(`SELECT id, role, email FROM users WHERE active=1 AND department_id=?`, d));
 // Controller ruling R2 (Task A4): who stands in for a department's lead. Its active leads; in a department with no lead, all its active
 // members. Every "the lead is told" notification goes through this, so a department without a lead still hears about its own work.
 const deptHeads = (d) => { const l = leadIds(d); return l.length ? l : deptUserIds(d); };
 // The active people signed onto a project (they work on it, so they hear when it moves or changes).
-const projectMemberIds = (pid) => q.all(`SELECT m.user_id AS id FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? AND u.active=1`, pid).map((r) => r.id);
+const projectMemberIds = (pid) => canSignInIds(q.all(`SELECT m.user_id AS id, u.role, u.email FROM project_members m JOIN users u ON u.id=m.user_id WHERE m.project_id=? AND u.active=1`, pid));
 
 // opts (acceptance round 1, C7): { major, entity }. major: true makes the row major (urgent) for every recipient, a list of user ids only for
 // those; major rows get the red banner, the sound, the menu count and an email. entity: ['request' | 'problem' | 'submission', id] links
@@ -390,8 +399,8 @@ const actors = (ids, exceptUserId) => { const l = ids.filter((id) => id != null 
 // (C11; A3 fix M2). The one place that decides it for a new request, a reopened one and the 12 h reminder. fallback false: no coordinator/CEO
 // stand-in (the answers to a request are told to the people on its receiving side, not to someone answering in their place).
 const requestActors = (r, exceptUserId, fallback = true) => {
-  const ids = [...deptHeads(r.to_department_id),
-    r.tagged_user_id && q.get(`SELECT id FROM users WHERE id=? AND active=1 AND (department_id=? OR role IN ('admin','ceo'))`, r.tagged_user_id, r.to_department_id) ? r.tagged_user_id : null];
+  const tagged = r.tagged_user_id ? q.all(`SELECT id, role, email FROM users WHERE id=? AND active=1 AND (department_id=? OR role IN ('admin','ceo'))`, r.tagged_user_id, r.to_department_id) : [];
+  const ids = [...deptHeads(r.to_department_id), canSignInIds(tagged)[0] ?? null]; // F25: a tagged person who cannot sign in is not counted
   return fallback ? actors(ids, exceptUserId) : ids.filter((id) => id != null && id !== exceptUserId);
 };
 // C7 (Task A4): one notification per batch, not one per file. When the same person adds another file of the same kind to the same place
@@ -1550,9 +1559,14 @@ route('POST', '/api/notifications/read', (ctx) => {
     if (!OPEN_TYPES.includes(t) || !id || typeof ctx.body.entity_id === 'boolean') bad('Name the request, problem, submission or journal entry that was opened.');
     return { ok: true, marked: Number(q.run(`UPDATE notifications SET read=1, read_at=? WHERE user_id=? AND read=0 AND major=1 AND entity_type=? AND entity_id=?`, now(), ctx.user.id, t, id).changes) };
   }
-  // C4: read_at is set once, when the row is first read; marking an already read row again never makes it younger
-  if (ctx.body.all) q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=?`, now(), ctx.user.id);
-  else if (Array.isArray(ctx.body.ids)) for (const id of ctx.body.ids) q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=? AND id=?`, now(), ctx.user.id, int(id));
+  // C4: read_at is set once, when the row is first read; marking an already read row again never makes it younger.
+  // Ruling F2 (final review): "all" never marks an urgent (major) row read. It stays until its item is opened or dealt with, so a page left open
+  // from 1.1 (its bell marks everything read when opened) or a quick "Mark all read" cannot silently drop an urgent alert. unread: what is left.
+  if (ctx.body.all) {
+    q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=? AND read=0 AND major IS NOT 1`, now(), ctx.user.id);
+    return { ok: true, unread: q.get(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND read=0`, ctx.user.id).n };
+  }
+  if (Array.isArray(ctx.body.ids)) for (const id of ctx.body.ids) q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=? AND id=?`, now(), ctx.user.id, int(id));
   else if (ctx.body.ids !== undefined) bad('ids must be a list.');
   return { ok: true };
 });
@@ -2015,7 +2029,8 @@ const SWEEP_MS = sweepMs(process.env.SWEEP_MS);
 const READ_KEEP_MS = 24 * 3600e3, NOTIF_CAP = 300, LOGIN_KEEP_MS = 180 * 864e5;
 const ISO_TIME = '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*'; // only a real timestamp can be "older than": a blank or odd value is never deleted
 // The ONLY rows this deletes: notifications read more than 24 h ago; notifications over 300 for one person (their oldest read ones first,
-// then their oldest unread); sessions past expiry; sign-in records (logins) older than 180 days. Nothing else, ever: activity, requests,
+// then their oldest unread, but never an unread urgent one: ruling F20, its item still waits and R1 reads it once the item is dealt with);
+// sessions past expiry; sign-in records (logins) older than 180 days. Nothing else, ever: activity, requests,
 // problems, submissions, files, media and accounting are records and stay.
 // Notifications are deleted only once nothing from before 1.2 is left to protect (fix I2): the backup-gated one-time clean-up has run
 // (CLEANUP_FLAG) or 1.2 created this database (FRESH_DB_FLAG). Until then only sessions and sign-in records are tidied.
@@ -2031,7 +2046,7 @@ function sweepOld(t = Date.now()) {
     step('capped', () => {
       let n = 0;
       for (const r of q.all(`SELECT user_id, COUNT(*) n FROM notifications GROUP BY user_id HAVING COUNT(*) > ?`, NOTIF_CAP)) {
-        n += Number(q.run(`DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE user_id=?
+        n += Number(q.run(`DELETE FROM notifications WHERE id IN (SELECT id FROM notifications WHERE user_id=? AND (read=1 OR major IS NOT 1)
           ORDER BY CASE WHEN read=0 THEN 1 ELSE 0 END, created_at, id LIMIT ?)`, r.user_id, r.n - NOTIF_CAP).changes);
       }
       return n;
@@ -2090,6 +2105,13 @@ route('PATCH', '/api/settings', (ctx) => {
     domainList = parseDomains(b.email_domains);
     if (!domainList.length) bad(`Enter at least one company email domain, for example ${DEFAULT_EMAIL_DOMAIN}.`);
     const wrong = domainList.find((x) => !DOMAIN_RE.test(x)); if (wrong) bad(`“${wrong.slice(0, 60)}” is not an email domain. Write it like ${DEFAULT_EMAIL_DOMAIN}.`);
+  }
+  // Ruling F22 (final review): dry_run: true saves nothing and answers how many active people (not coordinators) who can sign in now the new
+  // list would shut out. They are signed out at their next click, so Setup asks "N accounts will be signed out" before the real save.
+  if (b.dry_run === true) {
+    const cur = emailDomains(), next = domainList || cur;
+    const wouldSignOut = q.all(`SELECT email FROM users WHERE active=1 AND role<>'admin'`).filter((u) => emailAllowedIn(u.email, cur) && !emailAllowedIn(u.email, next)).length;
+    return { ok: true, dry_run: true, would_sign_out: wouldSignOut };
   }
   for (const k of SETTING_KEYS) if (b[k] !== undefined) putSet(k, str(b[k], 500));
   if (domainList) putSet('email_domains', domainList.join(','));
@@ -3056,6 +3078,21 @@ function seedDemoAccounting() {
   post(2, 'Fuel and delivery van repairs', [['5214', 9800, 0], ['1231', 0, 9800]], 'draft', 'Please split fuel and repairs into two lines');
 }
 if (DEMO && !q.get(`SELECT id FROM acc_entries LIMIT 1`) && q.get(`SELECT id FROM projects LIMIT 1`)) seedDemoAccounting();
+
+// Ruling F21 (final review): only 1.2 reads an item's urgent alerts when the item is dealt with (R1). Work handled while 1.2 was not running
+// (a day on 1.1 after a rollback) left them unread, and they would come back as red banners. So every start reads the unread urgent alerts
+// whose item no longer waits: a request or problem that is not open; a submission no longer waiting for verification, or gone; a return
+// whose submission is no longer returned (sent again, or gone); a journal entry no longer a draft waiting to be posted, or gone. Only the
+// read flag and read_at of those rows change; nothing is deleted, and a second start finds nothing to do.
+const handledMajors = Number(q.run(`UPDATE notifications SET read=1, read_at=? WHERE read=0 AND major=1 AND (
+  (entity_type='request' AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.id=notifications.entity_id AND r.status='open'))
+  OR (entity_type='problem' AND NOT EXISTS (SELECT 1 FROM escalations e WHERE e.id=notifications.entity_id AND e.status='open'))
+  OR (entity_type='submission' AND type='returned' AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.id=notifications.entity_id AND s.status='returned'
+    AND NOT EXISTS (SELECT 1 FROM submissions s2 WHERE s2.project_id=s.project_id AND s2.template_id IS s.template_id AND s.template_id IS NOT NULL AND s2.id>s.id)))
+  OR (entity_type='submission' AND type<>'returned' AND NOT EXISTS (SELECT 1 FROM submissions s WHERE s.id=notifications.entity_id AND s.status='submitted'))
+  OR (entity_type='entry' AND NOT EXISTS (SELECT 1 FROM acc_entries j WHERE j.id=notifications.entity_id AND j.status='draft' AND j.return_note=''))
+)`, now()).changes);
+if (handledMajors) console.log(`  ${handledMajors} urgent ${handledMajors === 1 ? 'alert' : 'alerts'} about work already dealt with marked read`);
 
 // ---------------------------------------------------------------- CSP violation reports
 // The browser itself posts these (report-uri in CSP_REPORT_ONLY), so the route is public and skips the Origin check. Nothing is stored:

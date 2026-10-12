@@ -44,7 +44,7 @@ export const canMktUI = () => !!S.me && (isOversight() || modsOf(S.me.department
 // come first (their department's main tool is its own page), then the standard tab order; a department added later follows the same rule.
 export const LANDING_ORDER = ['accounting', 'marketing', ...TAB_ORDER.filter((m) => m !== 'accounting' && m !== 'marketing')];
 // C3 (Task A7): the Team tool shows only in a department with two or more active people. The server counts them (team_count, leads plus
-// members) and sends the number with the department; the coordinator and CEO see the same rule and manage people in Setup → People.
+// members) and sends the number with the department; the coordinator and CEO see the same rule, and the coordinator manages people in Setup → People.
 // `modules` itself stays as saved in Setup. toolsOf() is the list of tools a department actually shows, and landing never picks a hidden one.
 export const teamShown = (dep) => !!dep && (dep.modules || []).includes('team') && Number(dep.team_count) > 1;
 // C10 (Task A8): Documents and Papers are one place called Papers. Its tab shows when the Papers tool (project papers) or the Documents tool
@@ -177,12 +177,13 @@ export async function render() {
 export async function renderView(parts) {
   const [view, a, b] = parts;
   let out;
+  const seq = S.viewSeq = (S.viewSeq || 0) + 1; // final review F1: only the newest drawing is put on screen (an older one still loading is dropped)
   const meP = api.get('/api/me').catch(() => null); // fresh department counts for the rail and the Overview strip, fetched alongside the page
   if (view !== 'finance') HOOKS.leaveFinance?.();
   try {
     out = Object.hasOwn(VIEWS, view) ? await VIEWS[view](a, b) : { title: 'Not found', html: empty('That page does not exist.') };
   } catch (e) { out = { title: 'Could not load', html: empty('Could not load this page.', esc(e.message)) }; }
-  const md = await meP; if (!S.me) return;
+  const md = await meP; if (!S.me || seq !== S.viewSeq) return;
   if (md) { checkVersion(md); if (S.meSig && meSig(md) !== S.meSig) { setMe(md); toast('Your access was updated by the coordinator'); return render(); } setMe(md); }
   S.leaveWarn = out.leaveWarn || ''; // a page that saves as a whole names itself here; unsaved changes on it are guarded (see leaveGuard)
   S.accessStale = false; // the shell and the page are drawn with the current access
@@ -254,7 +255,7 @@ export function modal(html, wide) {
   setTimeout(() => ($('input:not([type=hidden]),textarea,select', m) || $(FOCUSABLE, m) || m).focus(), 30);
 }
 export function closeModal() { const was = !!$('#modal-root').firstChild; $('#modal-root').innerHTML = ''; if (was) { focusBack(S.modalOpener); S.modalOpener = null; } }
-export function closeDrawer() { const was = !!$('#drawer-root').firstChild; $('#drawer-root').innerHTML = ''; S.proj = null; if (was) { const o = S.drawerOpener; S.refocusTo = o && o.dataset ? o.dataset.to : null; focusBack(o); S.drawerOpener = null; } }
+export function closeDrawer() { const was = !!$('#drawer-root').firstChild; $('#drawer-root').innerHTML = ''; S.proj = null; S.projSeq = (S.projSeq || 0) + 1; /* a project still loading is not drawn after this (projects.js openProject) */ if (was) { const o = S.drawerOpener; S.refocusTo = o && o.dataset ? o.dataset.to : null; focusBack(o); S.drawerOpener = null; } }
 // toast(msg, kind) -> the toast element. Bottom-right (bottom-centre on phones), newest on top, at most 3 at once: the oldest success
 // goes first and an error is never pushed out unread; the "New updates" note is not counted and never pushed out (ruling F19).
 // A success fades after 4 s; an error stays until closed, and closing it puts the focus back where it was (or on the page).

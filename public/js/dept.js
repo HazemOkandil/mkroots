@@ -1,5 +1,5 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Papers (papers and documents, C10), Team, and Calls & visits. */
-import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
+import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, isAdmin, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
 import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink, signedBy } from './format.js';
 import { reqRow, escRow, projectOptions, seenOf } from './requests.js';
 import { accountingView } from './accounting.js';
@@ -99,9 +99,10 @@ async function viewDept(id, tab) {
     if (tab && location.hash.split('?')[0] === `#/dept/${dep.id}/${wanted}`) { history.replaceState(null, '', `#/dept/${dep.id}/${tab}`); S.baseParts = ['dept', String(dep.id), tab]; S.baseQ = ''; }
   }
   let body = '', paper = null; // paper: the Papers tab's filter, list and main action (C10)
+  // People and Departments & tools are the coordinator's tabs in Setup (final review F19: the CEO has neither, so is told who does it)
   if (!tab) body = `<div class="panel">${empty('Nothing to show in ' + esc(dep.name) + ' yet', (dep.modules || []).includes('team')
-    ? 'The Team list appears when a second person joins. ' + (isOversight() ? 'Add people in Setup, under People.' : 'The coordinator adds people.')
-    : (isOversight() ? 'Switch tools on in Setup, under Departments & tools.' : 'The coordinator switches tools on.'))}</div>`; // also when only project-level tools (Levels, Submissions) are on: they have no tab here
+    ? 'The Team list appears when a second person joins. ' + (isAdmin() ? 'Add people in Setup, under People.' : 'The coordinator adds people.')
+    : (isAdmin() ? 'Switch tools on in Setup, under Departments & tools.' : 'The coordinator switches tools on.'))}</div>`; // also when only project-level tools (Levels, Submissions) are on: they have no tab here
   else if (tab === 'projects') body = (d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`) + archivedSection(dep.id, d.archived_projects);
   else if (tab === 'requests') body = `<div class="cols half">
       <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list" data-opens>${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>
