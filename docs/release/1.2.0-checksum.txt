@@ -1,6 +1,6 @@
-DentFlow 1.2.0 package checksum. This file is never inside the package (a zip cannot contain its own checksum).
+Roots (DentFlow) 1.2.0 package checksum. This file is never inside the package (a zip cannot contain its own checksum).
 Made with: powershell -NoProfile -File tools\dev\make-package.ps1 on the clean tree (deterministic: the same commit always gives the same SHA256).
-SHA256 366ab1dadbdaa31cacbd2126df3a3b3e85aa2b24d9e54222a3f314eb185b2ec3
+SHA256 cf6e65fd5e3103cad9a08426ac21d4d65f22a4c74f02f518d71308c1368a64e5
 FILE dentflow-1.2.0.zip
-COMMIT 6ece6d6925c584185924214c2fa5121dbdc94f18
-DATE 2026-10-10
+COMMIT a29ce2a40e740580ddfce6b6d6308f12a0798608
+DATE 2026-10-12
