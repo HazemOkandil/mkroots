@@ -3,7 +3,7 @@ setlocal EnableExtensions DisableDelayedExpansion
 rem DentFlow 1.2 go-live, step 8 (and after a rollback): check the data after the update (spec 13.2, 13.4 and 17.20).
 rem Double-click it in the live DentFlow folder (tools\check-after-update.bat). DentFlow may be running: the database is only read.
 rem It checks the data (RESULT: OK) and compares it with the newest C:\DentFlow-backups\before-1.2-*\report.txt.
-rem Notifications, settings, sessions, sign-ins and activity are allowed to differ. The last line is ALL SAME or DIFFERENCES: ...
+rem Notifications, settings, sessions, sign-ins, activity and "Seen by" records (item_views) are allowed to differ. The last line is ALL SAME or DIFFERENCES: ...
 rem DF_BACKUP_ROOT exists only for the automated tests. Leave it unset.
 cd /d "%~dp0.."
 set "DFT_LIVE=%CD%"
@@ -53,7 +53,7 @@ if not defined DFT_BK (
   goto failed
 )
 echo Compared with the backup "%DFT_BK%":
-node "%DFT_DBCHECK%" compare "%DFT_BK%\report.txt" "%DFT_AFTER%" --ignore notifications,settings,sessions,logins,activity
+node "%DFT_DBCHECK%" compare "%DFT_BK%\report.txt" "%DFT_AFTER%" --ignore notifications,settings,sessions,logins,activity,item_views
 set "DFT_CMP=%errorlevel%"
 echo.
 if not "%DFT_REP%"=="0" goto failed

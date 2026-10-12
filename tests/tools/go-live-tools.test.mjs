@@ -449,6 +449,14 @@ test('after the update: 1.2 starts on the data, then check-after-update says RES
   assert.ok(s.logs.some((l) => l.includes('Roots 1.2.0 is running.')), s.logs.join('\n'));
   assert.ok(s.logs.some((l) => l.includes(`One-time clean-up: ${readBefore} read notifications removed (unread kept)`)), s.logs.join('\n'));
   assert.ok(!fs.existsSync(noteFile()), 'the note was used and renamed');
+  // the owner opened a request and a paper before step 8: "Seen by" records (item_views, new in 1.2, so never in the 1.1
+  // backup) are not business data and are allowed to differ like notifications (A11 fix round 1, M1)
+  const rw = new DatabaseSync(path.join(LIVE, 'data', 'dentflow.db'));
+  try {
+    const owner = rw.prepare(`SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1`).get().id;
+    const seen = rw.prepare(`INSERT INTO item_views (entity_type, entity_id, user_id, first_at) VALUES (?,?,?,?)`);
+    seen.run('request', 1, owner, new Date().toISOString()); seen.run('file', 1, owner, new Date().toISOString());
+  } finally { rw.close(); }
 
   const r = await runBat(path.join(LIVE, 'tools', 'check-after-update.bat'), await envFor({ backupRoot: happyRoot }));
   assert.equal(r.code, 0, r.out);
@@ -457,6 +465,7 @@ test('after the update: 1.2 starts on the data, then check-after-update says RES
   const meaningful = r.out.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('Press any key'));
   assert.equal(meaningful.at(-1), 'ALL SAME', r.out);
   assert.ok(r.out.includes('IGNORED notifications') && r.out.includes('IGNORED settings'), r.out);
+  assert.ok(r.out.includes('IGNORED item_views') && !r.out.includes('DIFFERENT item_views'), 'item_views has rows and is still allowed to differ\n' + r.out);
 
   // with no backup to compare with, it says so and fails
   const none = await runBat(path.join(LIVE, 'tools', 'check-after-update.bat'), await envFor({ backupRoot: path.join(BASE, 'no-backups-here') }));

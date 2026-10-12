@@ -39,7 +39,10 @@ const TMP = path.resolve(os.tmpdir());
 const FORBIDDEN_PORTS = new Set(['8080', '8091']);
 const UPLOAD = 'rehearsal-plan.pdf', LOGO = 'logo-rehearsal.png';
 const VERBOSE = process.env.REHEARSAL_VERBOSE === '1';
-const IGNORED = ['notifications', 'settings', 'sessions', 'logins', 'activity'];
+const IGNORED = ['notifications', 'settings', 'sessions', 'logins', 'activity', 'item_views'];
+// item_views ("Seen by") is made by 1.2's first start; after R2 (the 1.1 backup's database put back) neither report has it,
+// so compare does not list it at all. Every other ignored table exists in 1.1 too.
+const NEW_IN_1_2 = new Set(['item_views']);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (line) => console.log(line);
@@ -185,7 +188,10 @@ async function checkAfterUpdate(stage) {
   assert.equal(r.code, 0, `${stage}: check-after-update exited ${r.code}:\n${r.out}`);
   assert.ok(lines.includes('RESULT: OK'), `${stage}: RESULT: OK\n${r.out}`);
   assert.equal(lines.at(-1), 'ALL SAME', `${stage}: ends with ALL SAME\n${r.out}`);
-  for (const t of IGNORED) assert.ok(lines.includes(`IGNORED ${t}`), `${stage}: ${t} is allowed to differ\n${r.out}`);
+  for (const t of IGNORED) {
+    const absent = NEW_IN_1_2.has(t) && !lines.some((l) => l.split(' ').includes(t));
+    assert.ok(lines.includes(`IGNORED ${t}`) || absent, `${stage}: ${t} is allowed to differ\n${r.out}`);
+  }
   return 'RESULT: OK, ALL SAME';
 }
 

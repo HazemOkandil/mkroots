@@ -4,7 +4,8 @@
 // the lines written into the test-copy start files), and the .sh files' lines that are not comments.
 // The technical names stay, so updates, the go-live tools and the 1.1 rollback keep working: folder and file names, dentflow.db,
 // the cookies (dfsession…), the X-DentFlow header, DF_* variables, df_* storage keys and dentflow-1.2.0.zip. ALLOW lists every
-// place the old word may still appear, with the reason; an entry that no longer matches anything fails too (no stale exemptions).
+// statement where the old word may still appear (file + line pattern + exact token), with the reason; an entry that no longer
+// matches anything fails too (no stale exemptions). The scan is case-insensitive and also catches "Dent Flow", "dent-flow".
 // Not scanned: reset-password.js (global constraint: it stays byte-for-byte unchanged), tools/dev (the builder's own scripts),
 // the docs (README, the Guide, UPDATE-HOW-TO, release notes: Task A10) and the tests.
 // Run: node --test tests/unit/app-name.test.mjs
@@ -18,7 +19,8 @@ import * as format from '../../public/js/format.js';
 const appTitle = (...a) => { assert.equal(typeof format.appTitle, 'function', 'format.js exports appTitle'); return format.appTitle(...a); };
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
-const OLD = /DentFlow/g;
+// Any spelling of the old name, in any case, with or without a space, hyphen or underscore (fix round 1, M3).
+const OLD = /dent[\s_-]*flow/gi;
 const rel = (f) => path.relative(ROOT, f).split(path.sep).join('/');
 const read = (r) => fs.readFileSync(path.join(ROOT, r), 'utf8');
 function walk(dir) { return fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(path.join(dir, e.name)) : [path.join(dir, e.name)])); }
@@ -76,34 +78,64 @@ function scanned() {
     'start.bat', 'install.bat', 'try-demo.bat', 'start.sh', 'install.sh', 'try-demo.sh'];
 }
 
-// Technical names that keep the old word on purpose. `in`: the files it may appear in. Each entry must still match.
+// Technical names that keep the old word on purpose (fix round 1, M3: tied to their statement, not to the whole file).
+// in: the files; line: the statement the source line must be; token: the technical name inside it (exact spelling, so a
+// "Dentflow" or "DENTFLOW" written for people is never covered). Each entry must still match something.
+const DEMO_MAIL = /[\w.-]*@dentflow\\?\.local|\bdentflow\.local\b/;
+const DATA_DB = /dentflow\.db(?:-wal|\.not-neutralised)?/;
 const ALLOW = [
-  { text: 'X-DentFlow', in: ['server.js', 'public/js/access.js', 'public/js/upload.js'], why: "the header that marks the server's own /api replies (spec 17.19); 1.1 and Stage 2 rely on it" },
-  { text: "'DentFlow-backup'", in: ['server.js'], why: 'the folder inside the Setup → Backup folder; earlier backups and the restore steps use this name' },
-  { text: 'C:\\DentFlow-backups', in: ['tools/backup-before-update.bat', 'tools/check-after-update.bat'], why: 'the go-live backup folder named in UPDATE-HOW-TO and the Guide' },
-  { text: 'C:\\DentFlow-test', in: ['tools/make-test-copy.bat'], why: "the test copy's folder named in UPDATE-HOW-TO and the Guide" },
-  { text: 'name=DentFlow', in: ['install.bat'], why: 'the Windows firewall rule that install.bat replaces; a new name would leave the old rule open beside it' },
-  { text: "'\\DentFlow.lnk'", in: ['install.bat'], why: 'the start-at-sign-in shortcut; a new name would start the server twice on computers set up before' },
-  { text: '%LOCALAPPDATA%\\MK Roots DentFlow', in: ['for-each-computer/add-dentflow-to-this-computer.bat'], why: 'the folder that holds the icon file on each computer' },
-  { text: 'MK Roots DentFlow.lnk', in: ['for-each-computer/add-dentflow-to-this-computer.bat'], why: 'the old desktop shortcut, removed when the new Roots one is added' },
-  { text: 'MK Roots DentFlow.url', in: ['for-each-computer/add-dentflow-to-this-computer.bat'], why: 'the old desktop shortcut (no Edge), removed when the new Roots one is added' },
+  // the header that marks the server's own /api replies (spec 17.19); 1.1 and Stage 2 rely on it
+  { in: ['server.js'], line: /res\.setHeader\('X-DentFlow', '1'\);/, token: /X-DentFlow/, why: 'sets the X-DentFlow header' },
+  { in: ['public/js/access.js'], line: /const ours = \(res\) => res\.headers\.get\('X-DentFlow'\) === '1';/, token: /X-DentFlow/, why: 'reads the X-DentFlow header' },
+  { in: ['public/js/upload.js'], line: /getResponseHeader\('X-DentFlow'\) === '1'|r\.headers\.get\('X-DentFlow'\) === '1'/, token: /X-DentFlow/, why: 'reads the X-DentFlow header' },
+  // file and folder names
+  { in: ['server.js'], line: /path\.join\(DATA_DIR, 'dentflow\.db'\)/, token: /dentflow\.db/, why: 'the database file' },
+  { in: ['server.js'], line: /const DATA_NOTE = path\.join\(DATA_DIR, 'dentflow-data\.txt'\);|\(dentflow-data\.txt is here\)|Could not write dentflow-data\.txt:/, token: /dentflow-data\.txt/, why: 'the data-folder marker file' },
+  { in: ['server.js'], line: /const target = path\.join\(dir, 'DentFlow-backup'\);/, token: /DentFlow-backup/, why: 'the folder inside the Setup → Backup folder; earlier backups and the restore steps use it' },
+  { in: ['server.js'], line: /path\.join\(target, 'database', `dentflow-\$\{stamp\}\.db`\)|\.filter\(\(f\) => \/\^dentflow-\.\*\\\.db\$\/\.test\(f\)\)/, token: /dentflow-/, why: 'the nightly backup database copies, dentflow-<stamp>.db' },
+  { in: ['server-setup/dbcheck.js'], line: /const DB_NAME = 'dentflow\.db';|path\.join\(dir, 'dentflow-data\.txt'\)|this folder contains dentflow-data\.txt|node dbcheck\.js (report|neutralise) +</, token: /dentflow(\.db|-data\.txt)/, why: 'database and marker file names in dbcheck' },
+  { in: ['public/js/setup.js'], line: /To restore, stop Roots, put the saved <b>\.db<\/b> file back as <b>data\\\\dentflow\.db<\/b>/, token: /dentflow\.db/, why: 'the restore steps name the database file' },
+  // environment switches (DENTFLOW_*), the demo and sample accounts (@dentflow.local), mail protocol names
+  { in: ['server.js'], line: /process\.env\.(DENTFLOW_TEST|DENTFLOW_ALLOW_AFTER_MOVE) === '1'/, token: /DENTFLOW_(TEST|ALLOW_AFTER_MOVE)/, why: 'environment switches' },
+  { in: ['tools/make-test-copy.bat'], line: /^>>"%DFT_F%" echo set "DENTFLOW_TEST=1"\r?$/, token: /DENTFLOW_TEST/, why: 'the test-copy start file sets the switch' },
+  { in: ['server.js'], line: /^\s*(const \w+ = )?mk\('[^']+', '[\w.]+@dentflow\.local', |^\s*'Coordinator', 'admin@dentflow\.local', hashPassword\(|console\.log\('  Email:     admin@dentflow\.local'\)|\(all @dentflow\.local\)|putSet\('email_domains', `\$\{DEFAULT_EMAIL_DOMAIN\},dentflow\.local`\)|\.filter\(\(r\) => !\/@dentflow\\\.local\$\/\.test\(r\.email\)|uid\('accounting@dentflow\.local'\) \|\| 1, poster = uid\('admin@dentflow\.local'\)/, token: DEMO_MAIL, why: 'the demo and first-start accounts are @dentflow.local' },
+  { in: ['install.bat'], line: /^echo  Sign in with  admin@dentflow\.local  \/  admin1234/, token: DEMO_MAIL, why: 'the first-start account' },
+  { in: ['install.sh'], line: /^echo " Sign in with admin@dentflow\.local \/ admin1234/, token: DEMO_MAIL, why: 'the first-start account' },
+  { in: ['try-demo.bat'], line: /^echo Open  http:\/\/127\.0\.0\.1:8090  and sign in as  ceo@dentflow\.local/, token: DEMO_MAIL, why: 'the demo account' },
+  { in: ['try-demo.sh'], line: /^echo "Open http:\/\/127\.0\.0\.1:8090 and sign in as ceo@dentflow\.local/, token: DEMO_MAIL, why: 'the demo account' },
+  { in: ['server.js'], line: /send\('EHLO dentflow'\);/, token: /EHLO dentflow/, why: 'the SMTP greeting name (never shown)' },
+  { in: ['server.js'], line: /`Message-ID: <\$\{crypto\.randomBytes\(12\)\.toString\('hex'\)\}@dentflow>`/, token: /@dentflow>/, why: 'the Message-ID domain (never shown)' },
+  { in: ['server.js'], line: /PUBLIC_ORIGIN: "\$\{s\}" is not a web address \(like https:\/\/dentflow\.example\.com\)/, token: /dentflow\.example\.com/, why: 'an example address in a console message for the IT person' },
+  { in: ['public/js/setup.js'], line: /Zoho mailbox Roots sends from \(e\.g\. dentflow@mk-roots\.com\)|name="smtp_user" [^\n]*placeholder="dentflow@mk-roots\.com"|name="smtp_from" [^\n]*placeholder="Roots &lt;dentflow@mk-roots\.com&gt;"/, token: /dentflow@mk-roots\.com/, why: 'the company mailbox address the app sends from (A10 note M4)' },
+  // the cloud server: service, user, folders (Stage 2 runbook and journalctl use these names)
+  { in: ['server-setup/install-on-cloud-server.sh'], line: /^APP=\/opt\/dentflow\/app; DATA=\/opt\/dentflow\/data; BACKUPS=\/opt\/dentflow\/backups;|^id dentflow >\/dev\/null 2>&1 \|\| useradd .*--home-dir \/opt\/dentflow .* dentflow$|^chown root:root \/opt\/dentflow$|^chmod 755 \/opt\/dentflow$|^chown -R dentflow:dentflow "\$DATA" "\$BACKUPS"$|^FRESH=0; \[ -f "\$DATA\/dentflow\.db" \]|^cat > \/etc\/systemd\/system\/dentflow\.service <<UNIT$|^(User|Group)=dentflow$|^systemctl (enable|restart) dentflow$|^if \[ ! -f "\$DATA\/dentflow\.db" \]; then echo "Roots did not start\. See: journalctl -u dentflow -n 50"|runuser -u dentflow -- env .* reset-password\.js admin@dentflow\.local|Caddyfile\.before-dentflow-\$\(date|^\s*echo "  First sign-in: +admin@dentflow\.local|sudo -u dentflow env DATA_DIR=\$DATA node reset-password\.js admin@dentflow\.local|^echo "  Logs: +journalctl -u dentflow -f"$/, token: /\/opt\/dentflow|dentflow:dentflow|dentflow\.service|dentflow\.db|before-dentflow-|admin@dentflow\.local|\bdentflow\b/, why: 'the Linux service, user and folders' },
+  // the go-live tools: the live folder, its database and the backup / test-copy folders named in UPDATE-HOW-TO and the Guide
+  { in: ['tools/backup-before-update.bat', 'tools/check-after-update.bat'], line: /^if not defined DF_BACKUP_ROOT set "DF_BACKUP_ROOT=C:\\DentFlow-backups"\r?$/, token: /C:\\DentFlow-backups/, why: 'the go-live backup folder' },
+  { in: ['tools/make-test-copy.bat'], line: /^if not defined DF_TEST_ROOT set "DF_TEST_ROOT=C:\\DentFlow-test"\r?$/, token: /C:\\DentFlow-test/, why: "the test copy's folder" },
+  { in: ['tools/make-test-copy.bat'], line: /^if not defined DFT_LIVE set "DFT_LIVE=C:\\Users\\MK\\Desktop\\dentflow"\r?$/, token: /dentflow/, why: 'the live folder (default)' },
+  { in: ['tools/check-after-update.bat'], line: /^set "DFT_AFTER=%TEMP%\\dentflow-after-update-%DFT_STAMP%\.txt"\r?$/, token: /dentflow-after-update-/, why: 'a temporary report file' },
+  { in: ['tools/backup-before-update.bat', 'tools/check-after-update.bat', 'tools/make-test-copy.bat', 'start.bat'], line: /data\\dentflow\.db|"%DFT_DIR%\\dentflow\.db"|@\('dentflow\.db','dentflow\.db-wal'\)|Join-Path \$data 'dentflow\.db'|"dentflow\.db\.not-neutralised"|renamed dentflow\.db\.not-neutralised/, token: DATA_DB, why: 'the database file in the go-live tools' },
+  // Windows: firewall rule, start-up shortcut, icon file and folder, the old desktop shortcut
+  { in: ['install.bat'], line: /netsh advfirewall firewall (delete|add|show) rule name=DentFlow/, token: /name=DentFlow/, why: 'the firewall rule install.bat replaces; a new name would leave the old rule open beside it' },
+  { in: ['install.bat'], line: /CreateShortcut\(\[Environment\]::GetFolderPath\('Startup'\)\+'\\DentFlow\.lnk'\)/, token: /\\DentFlow\.lnk/, why: 'the start-at-sign-in shortcut; a new name would start the server twice' },
+  { in: ['for-each-computer/add-dentflow-to-this-computer.bat'], line: /^set "DIR=%LOCALAPPDATA%\\MK Roots DentFlow"\r?$/, token: /MK Roots DentFlow/, why: 'the folder that holds the icon file' },
+  { in: ['for-each-computer/add-dentflow-to-this-computer.bat'], line: /^copy \/y "%~dp0dentflow\.ico" "%DIR%\\dentflow\.ico" >nul\r?$|IconLocation='%DIR%\\dentflow\.ico'|'IconFile=%DIR%\\dentflow\.ico'/, token: /dentflow\.ico/, why: 'the icon file' },
+  { in: ['for-each-computer/add-dentflow-to-this-computer.bat'], line: /foreach \(\$o in @\(\(\$d\+'\\MK Roots DentFlow\.lnk'\),\(\$d\+'\\MK Roots DentFlow\.url'\)\)\) \{ if \(Test-Path -LiteralPath \$o -PathType Leaf\) \{ Remove-Item -LiteralPath \$o \} \}/, token: /MK Roots DentFlow\.(lnk|url)/, why: 'the old desktop shortcut, removed once the new Roots one exists' },
 ];
 
 function hits() {
   const out = [], used = new Set();
   for (const r of scanned()) {
-    const text = visible(r), lines = read(r).split('\n');
-    const covered = [];
-    for (const a of ALLOW.filter((x) => x.in.includes(r))) {
-      for (let k = text.indexOf(a.text); k >= 0; k = text.indexOf(a.text, k + 1)) { covered.push([k, k + a.text.length]); used.add(a); }
-    }
+    const text = visible(r), lines = read(r).split('\n'), vlines = text.split('\n');
     for (const m of text.matchAll(OLD)) {
-      if (covered.some(([s, e]) => m.index >= s && m.index + m[0].length <= e)) continue;
-      const line = text.slice(0, m.index).split('\n').length;
-      out.push(`${r}:${line}: ${lines[line - 1].trim().slice(0, 160)}`);
+      const n = text.slice(0, m.index).split('\n').length, col = m.index - text.lastIndexOf('\n', m.index - 1) - 1;
+      const entry = ALLOW.find((a) => a.in.includes(r) && a.line.test(lines[n - 1])
+        && [...vlines[n - 1].matchAll(new RegExp(a.token.source, 'g'))].some((t) => col >= t.index && col + m[0].length <= t.index + t[0].length));
+      if (entry) { used.add(entry); continue; }
+      out.push(`${r}:${n}: ${lines[n - 1].trim().slice(0, 160)}`);
     }
   }
-  return { out, unused: ALLOW.filter((a) => !used.has(a)).map((a) => `${a.text} (${a.in.join(', ')})`) };
+  return { out, unused: ALLOW.filter((a) => !used.has(a)).map((a) => `${a.why} (${a.in.join(', ')}): ${a.line.source.slice(0, 80)}`) };
 }
 
 test('the comment stripper keeps strings, templates and regexes and drops only comments', () => {
@@ -120,9 +152,11 @@ test('the comment stripper keeps strings, templates and regexes and drops only c
   assert.match(v, /'https:\/\/x\.example\/DentFlow';\s+$/m);
   assert.equal(batWithoutRem('rem DentFlow\r\n  @REM DentFlow\r\necho DentFlow\r\n>>"%F%" echo rem DentFlow').match(/DentFlow/g).length, 2);
   assert.equal(shWithoutComments('# DentFlow\necho "DentFlow"').match(/DentFlow/g).length, 1);
+  for (const s of ['DentFlow', 'Dentflow', 'DENTFLOW', 'Dent Flow', 'dent-flow', 'dent_flow', 'dentflow.db']) assert.match(s, new RegExp(OLD.source, 'i'), s);
+  assert.doesNotMatch('Roots · MK Roots', new RegExp(OLD.source, 'i'));
 });
 
-test('no user-visible "DentFlow" in public/, server.js, server-setup or the start, install, demo and go-live scripts', () => {
+test('no user-visible "DentFlow" (any spelling or case) in public/, server.js, server-setup or the start, install, demo and go-live scripts', () => {
   const { out } = hits();
   assert.deepEqual(out, [], `still says DentFlow where people see it:\n${out.join('\n')}`);
 });

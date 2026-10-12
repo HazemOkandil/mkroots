@@ -632,7 +632,7 @@ The rehearsal passes when all of these are true:
    running when other windows close. The window must show "DentFlow 1.2.0 is running", "Time zone: Africa/Cairo", and
    "One-time clean-up: N read notifications removed (unread kept)", with no error text.
 8. Double-click `tools\check-after-update.bat`. It must show **RESULT: OK** and end with **ALL SAME**. Notifications,
-   settings, sessions, sign-ins and activity are allowed to differ. If it shows anything else, close DentFlow, don't let
+   settings, sessions, sign-ins, activity and "Seen by" records (item_views, acceptance round 1) are allowed to differ. If it shows anything else, close DentFlow, don't let
    staff in, and call the builder; together you choose R1 or R2 (13.4). Nothing has been entered since the backup, so R2
    loses no work tonight.
 9. Sign in on the new page. Compare the Trial balance, Overview and Activity with your screenshots. Open one project and one
@@ -1171,7 +1171,7 @@ The rest is always on and harmless on the laptop:
      and prints **BACKUP VERIFIED**. Otherwise it prints "BACKUP NOT VERIFIED – do not continue".
 - **`tools/check-after-update.bat`:** `dbcheck report data` (readOnly while running), printing its `RESULT:` line, then
   `compare` against the newest `C:\DentFlow-backups\before-1.2-*\report.txt` with
-  `--ignore notifications,settings,sessions,logins,activity`, printing ALL SAME or the differences.
+  `--ignore notifications,settings,sessions,logins,activity,item_views` (item_views added in acceptance round 1, A11 fix round 1), printing ALL SAME or the differences.
 - **`tools/make-test-copy.bat`** (runs in the extracted 1.2 folder):
   1. Asks for the live folder (default `C:\Users\MK\Desktop\dentflow`). It always builds a fresh `C:\DentFlow-test`; an existing
      one is first renamed `C:\DentFlow-test-<yyyy-mm-dd-hhmm>`.

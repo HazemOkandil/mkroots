@@ -26,9 +26,9 @@ copy /y "%~dp0dentflow.ico" "%DIR%\dentflow.ico" >nul
 set "EDGE=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
 if not exist "%EDGE%" set "EDGE=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
 if exist "%EDGE%" (
-  powershell -NoProfile -Command "$d=[Environment]::GetFolderPath('Desktop'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut($d+'\Roots.lnk'); $s.TargetPath='%EDGE%'; $s.Arguments='--app=%URL%'; $s.IconLocation='%DIR%\dentflow.ico'; $s.Description='Roots'; $s.Save(); Remove-Item -LiteralPath ($d+'\MK Roots DentFlow.lnk'),($d+'\MK Roots DentFlow.url') -ErrorAction SilentlyContinue"
+  powershell -NoProfile -Command "$d=[Environment]::GetFolderPath('Desktop'); $s=(New-Object -ComObject WScript.Shell).CreateShortcut($d+'\Roots.lnk'); $s.TargetPath='%EDGE%'; $s.Arguments='--app=%URL%'; $s.IconLocation='%DIR%\dentflow.ico'; $s.Description='Roots'; $s.Save(); if (-not (Test-Path -LiteralPath ($d+'\Roots.lnk') -PathType Leaf)) { exit 1 }; foreach ($o in @(($d+'\MK Roots DentFlow.lnk'),($d+'\MK Roots DentFlow.url'))) { if (Test-Path -LiteralPath $o -PathType Leaf) { Remove-Item -LiteralPath $o } }; exit 0"
 ) else (
-  powershell -NoProfile -Command "$d=[Environment]::GetFolderPath('Desktop'); Set-Content -Path ($d+'\Roots.url') -Value ('[InternetShortcut]'+[Environment]::NewLine+'URL=%URL%'+[Environment]::NewLine+'IconFile=%DIR%\dentflow.ico'+[Environment]::NewLine+'IconIndex=0'); Remove-Item -LiteralPath ($d+'\MK Roots DentFlow.lnk'),($d+'\MK Roots DentFlow.url') -ErrorAction SilentlyContinue"
+  powershell -NoProfile -Command "$d=[Environment]::GetFolderPath('Desktop'); Set-Content -Path ($d+'\Roots.url') -Value ('[InternetShortcut]'+[Environment]::NewLine+'URL=%URL%'+[Environment]::NewLine+'IconFile=%DIR%\dentflow.ico'+[Environment]::NewLine+'IconIndex=0'); if (-not (Test-Path -LiteralPath ($d+'\Roots.url') -PathType Leaf)) { exit 1 }; foreach ($o in @(($d+'\MK Roots DentFlow.lnk'),($d+'\MK Roots DentFlow.url'))) { if (Test-Path -LiteralPath $o -PathType Leaf) { Remove-Item -LiteralPath $o } }; exit 0"
 )
 echo.
 echo  Done. Look for "Roots" on the desktop.
