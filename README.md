@@ -1,10 +1,12 @@
-# DentFlow
+# Roots
 
-DentFlow is your company's own operations system: every department works inside its own space, nothing leaves the company network, and the coordinator and CEO see everything.
+Roots is your company's own operations system: every department works inside its own space, nothing leaves the company network, and the coordinator and CEO see everything.
 
 It runs on one ordinary computer in your office. Everyone else uses it from their browser or phone over the office Wi-Fi/LAN. It does not use Claude, Base44 or any cloud service, and it has no monthly cost.
 
-This is version **1.2.0**. What changed since 1.1 is listed in `docs/release/1.2.0-release-notes.md`. The sections below have the same numbers as the *DentFlow Guide* (.docx and .pdf), which explains the same things at more length.
+This is version **1.2.0**. What changed since 1.1 is listed in `docs/release/1.2.0-release-notes.md`. The sections below have the same numbers as the *Roots Guide* (the files `DentFlow Guide.docx` and `DentFlow Guide.pdf`), which explains the same things at more length.
+
+**The app used to be called DentFlow.** Everything people see now says Roots. File and folder names keep the old name on purpose, so updates, backups and the tools keep working: `dentflow.zip`, the `dentflow` folder (for example `C:\DentFlow`), `dentflow.db`, `C:\DentFlow-backups`, `C:\DentFlow-test`, `add-dentflow-to-this-computer.bat` and the Guide's file names.
 
 ---
 
@@ -19,11 +21,11 @@ This is version **1.2.0**. What changed since 1.1 is listed in `docs/release/1.2
 ### The one-click way (Windows 10/11)
 
 1. Extract `dentflow.zip` into a permanent folder, e.g. `C:\DentFlow`.
-2. Double-click **`install.bat`**. It installs or upgrades Node.js if needed (click *Yes* if Windows asks), sets DentFlow to start whenever you sign in to this computer, opens the firewall for your team, and starts the system. Your browser opens on the sign-in page.
+2. Double-click **`install.bat`**. It installs or upgrades Node.js if needed (click *Yes* if Windows asks), sets Roots to start whenever you sign in to this computer, opens the firewall for your team, and starts the system. Your browser opens on the sign-in page.
    - Opening the firewall needs administrator rights, so Windows asks *"Do you want to allow this app to make changes?"* — click **Yes** (on an account without admin rights, ask your IT person to type the admin password). The port is opened for **private** (office) networks only; if teammates still cannot connect, set this network to *Private* in Windows Settings → Network.
-3. After the first time, DentFlow starts by itself **when this Windows user signs in** (not before — see "Run automatically" below for a server nobody signs into). If it is ever closed, double-click `start.bat`.
+3. After the first time, Roots starts by itself **when this Windows user signs in** (not before — see "Run automatically" below for a server nobody signs into). If it is ever closed, double-click `start.bat`.
 
-**A brand-new installation is always started the first time with `install.bat`.** `start.bat` refuses to start when there is no database in the `data` folder, because on a computer that already used DentFlow a missing database means the data was lost or moved, and it must be restored from a backup instead of starting empty. The window then says so in plain words.
+**A brand-new installation is always started the first time with `install.bat`.** `start.bat` refuses to start when there is no database in the `data` folder, because on a computer that already used Roots a missing database means the data was lost or moved, and it must be restored from a backup instead of starting empty. The window then says so in plain words.
 
 Mac/Linux: run `sh install.sh` from a terminal in the folder (it installs or upgrades Node.js if needed).
 
@@ -34,26 +36,26 @@ If you prefer to do each step yourself, or `install.bat` cannot install Node.js 
 1. Copy the whole `dentflow` folder somewhere permanent on the server computer, for example `C:\DentFlow` or `Documents/DentFlow`.
 2. **The very first time only:** open a command prompt in that folder and type `node server.js`. This creates the database. (Or simply double-click `install.bat` once.)
 3. From then on, double-click **`start.bat`** (Windows) or run **`./start.sh`** (Mac/Linux, from a terminal).
-4. A black window opens. It says "DentFlow 1.2.0 is running" and the time zone, and shows two addresses:
+4. A black window opens. It says "Roots 1.2.0 is running" and the time zone, and shows two addresses:
    - `http://localhost:8080` — for use on the server computer itself
    - `http://192.168.x.x:8080` — **share this one with your team** (it is the server's address on your network)
-5. Keep that window open. Closing it stops the system for everyone. Closing the black window, or pressing Ctrl+C in it, saves the database fully before DentFlow stops.
+5. Keep that window open. Closing it stops the system for everyone. Closing the black window, or pressing Ctrl+C in it, saves the database fully before Roots stops.
 
 ### Run automatically (Windows)
 
-`install.bat` already does this for you: it puts a DentFlow shortcut in the Startup folder of the Windows user who ran it. To do it by hand:
+`install.bat` already does this for you: it puts a Roots shortcut in the Startup folder of the Windows user who ran it. To do it by hand:
 
 1. Press `Win + R`, type `shell:startup`, press Enter.
 2. Right-click `start.bat` → *Create shortcut*, and move that shortcut into the folder that opened.
 
-DentFlow then starts whenever **that user signs in** to the computer — not when the computer is switched on and sitting at the sign-in screen. For a server that nobody logs into, use Task Scheduler: *Create Basic Task → When the computer starts → Start a program →* browse to `start.bat`.
+Roots then starts whenever **that user signs in** to the computer — not when the computer is switched on and sitting at the sign-in screen. For a server that nobody logs into, use Task Scheduler: *Create Basic Task → When the computer starts → Start a program →* browse to `start.bat`.
 
 ### Reaching it from other computers
 
 If teammates cannot open the `http://192.168.x.x:8080` address:
 
 - Make sure they are on the same network (office Wi-Fi/LAN, not mobile data).
-- Allow DentFlow through the Windows firewall: `install.bat` does this (click *Yes* when Windows asks). Otherwise, when you first run `start.bat` Windows usually asks — click *Allow access* (private networks). If you missed it: *Windows Security → Firewall → Allow an app through firewall → Node.js*. Make sure Windows calls the office network *Private*, not *Public*.
+- Allow Roots through the Windows firewall: `install.bat` does this (click *Yes* when Windows asks). Otherwise, when you first run `start.bat` Windows usually asks — click *Allow access* (private networks). If you missed it: *Windows Security → Firewall → Allow an app through firewall → Node.js*. Make sure Windows calls the office network *Private*, not *Public*.
 - The address can change if the server gets a new IP from the router. Ask your IT person to give the server a fixed (static) IP, or reserve its address in the router.
 
 ### Changing the port
@@ -67,11 +69,11 @@ If port 8080 is taken, start with another port:
 
 ## 3. Trying it with sample data first
 
-Want to look around first? Double-click **`try-demo.bat`** (or `sh try-demo.sh`) instead of `start.bat`. It starts DentFlow with sample projects, a demo CEO, demo leads and members, in a separate `data-demo` folder, at **http://127.0.0.1:8090** — a different port, so it can run next to your real DentFlow on 8080. The demo only opens on the server computer itself, because its passwords are public. Your real data is untouched. Demo users all use the password `demo1234`, e.g. `design.lead@dentflow.local`, `designer@dentflow.local`, `site.lead@dentflow.local`, `site.engineer@dentflow.local`, `ceo@dentflow.local`.
+Want to look around first? Double-click **`try-demo.bat`** (or `sh try-demo.sh`) instead of `start.bat`. It starts Roots with sample projects, a demo CEO, demo leads and members, in a separate `data-demo` folder, at **http://127.0.0.1:8090** — a different port, so it can run next to your real Roots on 8080. The demo only opens on the server computer itself, because its passwords are public. Your real data is untouched. Demo users all use the password `demo1234`, e.g. `design.lead@dentflow.local`, `designer@dentflow.local`, `site.lead@dentflow.local`, `site.engineer@dentflow.local`, `ceo@dentflow.local`.
 
 ## 4. Setting it up for the company
 
-On first start DentFlow creates one coordinator (admin) account:
+On first start Roots creates one coordinator (admin) account:
 
 - Email: `admin@dentflow.local`
 - Password: `admin1234`
@@ -80,8 +82,9 @@ You will be asked to choose your own password immediately (you type it twice). T
 
 1. **Setup → Checklist items** — for each department, list the standard things they must submit on every project. Design already has: 2D Layout, 3D Model, Mood Board, MEP Submission. Ask each department for their own list (site survey, device test report, delivery note, installation checklist…) and add them here. These become the verified checklist inside every project of that department.
 2. **Setup → People** — add everyone. Each person gets a role and a department, and an optional phone number. They sign in with their email and a temporary password you give them, and must choose their own password before anything else works. The temporary password stays on screen, with a **Copy** button, until you close the window.
-3. **Setup → Departments & tools** — rename departments or add new ones if your structure is different. Make your changes, then press the page's one **Save**: every department is saved together, or, if one has a problem, none is saved and that one is highlighted. If you try to leave with unsaved changes, DentFlow asks first.
-4. **Setup → Branding** — type your company name and tagline, and upload your logo (PNG with a transparent background looks best). Without a logo, DentFlow shows the MK Roots monogram.
+   - **Company email only.** Every account must use a company address ending in **@mk-roots.com**. Any other address is refused with "Use a company email address (@mk-roots.com)." Accounts made earlier with another address are listed at the top of Setup → People under **"These accounts can't sign in until their email is changed"**, each with a **Change email** button. Such a person cannot sign in, and is signed out at their next click. Coordinator (admin) accounts can always sign in, so nobody is ever locked out. The allowed endings are set in **Setup → Email → Company email domains**.
+3. **Setup → Departments & tools** — rename departments or add new ones if your structure is different. Make your changes, then press the page's one **Save**: every department is saved together, or, if one has a problem, none is saved and that one is highlighted. If you try to leave with unsaved changes, Roots asks first.
+4. **Setup → Branding** — type your company name and tagline, and upload your logo (PNG with a transparent background looks best). Without a logo, Roots shows the MK Roots monogram.
 5. **Setup → Backup** — choose a backup folder and an hour (section 7).
 6. Open a department and create its first projects (project name, doctor, details). In Design, Site Engineers and Installation Engineers you also choose **Clinic fit-out** or **Lab / case job** (see "Lab / case jobs" in section 5). Staff never type project names themselves; they pick from projects you (or their lead) created.
 
@@ -92,9 +95,11 @@ You will be asked to choose your own password immediately (you type it twice). T
 | **Coordinator (admin)** | Everything, including the Overview, activity feed, login activity and file-access alerts | Everything: people, departments and their tools, email, backups, archiving and restoring projects |
 | **CEO** | Every department (the Overview only if you allow it in Setup → Access) | Verify, set timelines, share documents, set project budgets, mark projects Delivered, archive and restore projects |
 | **Department lead** | Only their own department | Create projects in it, **verify or return** submissions, mark its projects Delivered, answer requests sent to the department, resolve problems |
-| **Member** | Only their own department | Sign onto projects, submit work (confirmed with their signature), update progress, upload papers, send requests, report problems |
+| **Member** | Only their own department | Sign onto projects, submit work (confirmed with their typed signature), update progress, upload papers, send requests, report problems |
 
 Departments are isolated: a designer cannot open the Site department, its projects, its papers or its requests. The only way work crosses departments is a **request**, which the receiving department's lead (or a person you tagged) has to accept. A link to another department's project shows as plain text; an old notification that points to one says "This project belongs to another department" and leaves you where you are.
+
+**Departments without a lead**: their members get the urgent alerts for requests and problems sent to the department, and can answer them (Accept, Decline, Mark done, Resolve). **Verifying stays with the lead, the coordinator or the CEO**: in a department without a lead, the coordinator and CEO verify its work and get its "waiting for verification" alerts.
 
 ### Departments and their tools
 
@@ -105,19 +110,21 @@ The seven departments are Design, Site Engineers, Installation Engineers, Market
 | Projects | Project cards; the team signs on to each one |
 | Submissions | The verified checklist inside each project |
 | Levels & timelines | Progress % per stage, with dates set by the coordinator |
-| Papers | Upload PDFs, photos and site papers |
+| Papers | Project papers: upload PDFs, photos and site papers (shown under **Papers**) |
 | Requests | Ask other departments for things, with urgency |
 | Problems | Report and escalate blockers |
 | Calls & visits | Log phone calls, visits and papers received; search and edit them |
-| Documents | Vendor lists and files the coordinator shares |
-| Team | Who is in the department, with work email and phone |
+| Shared documents | Department and company documents from the coordinator and CEO, such as vendor lists (shown under **Papers**) |
+| Team | Who is in the department, with work email and phone; shown once two people work there |
 | Accounting | Chart of accounts, journal entries with verification, trial balance and profit & loss (the Accounting department) |
 | Content | Marketing's project pipeline, photo and video library, trading devices and podcast (the Marketing department) |
 | Photo requests | The photos and videos Marketing asks the team to take on its projects (Design, Site, Installation) |
 
-People only ever see their own department's tools. A tool that is switched off is switched off everywhere: for example, a department without the Projects tool cannot create projects, and one without Documents does not see shared documents. The coordinator and CEO keep their access.
+People only ever see their own department's tools. A tool that is switched off is switched off everywhere: for example, a department without the Projects tool cannot create projects, and one without Shared documents does not see shared documents. The coordinator and CEO keep their access.
 
-The numbers next to department names in the menu mean one thing only: **open problems** (in red).
+**Team** is shown only in a department where at least two people work (the two-person rule). With one person (today Admin & Reception, for example) there is nobody to list, so the tab is hidden; it comes back by itself when a second person joins. The coordinator and CEO still manage people in Setup → People.
+
+The plain red number next to a department in the menu is its **open problems**. A red number **in a circle** is something else: **urgent alerts** waiting for you there (section 5, "Urgent alerts").
 
 ### Where each person lands
 
@@ -139,7 +146,7 @@ A department you add later opens on its first tool; its projects open on Levels 
 
 ### The sign-in page
 
-Everyone signs in on the MK Roots page: the large MK monogram, "Sign in to DentFlow", **Company email**, **Password** (with Show/Hide) and one gold **Sign in** button. The live date and clock are at the bottom right. If you forget your password, ask your coordinator.
+Everyone signs in on the MK Roots page: the large MK monogram, "Sign in to Roots", **Company email**, **Password** (with Show/Hide) and one gold **Sign in** button. The live date and clock are at the bottom right. Only company addresses (@mk-roots.com) can sign in. If you forget your password, ask your coordinator.
 
 Pressing any key shows the form at once. The moving light on the K pauses while you type. On a phone the monogram sits above the form.
 
@@ -147,19 +154,21 @@ Pressing any key shows the form at once. The moving light on the K pauses while 
 
 **Every project** has: an overview (details, doctor, phase Brief → In progress → Review → Delivered, and the signatures of everyone working on it), a Checklist, Levels, Papers, Problems and Requests.
 
-- **Signing onto a project.** A member opens the project and draws their signature once. The coordinator, CEO and lead are notified. The signature shows on the project card so you can see at a glance who is on it.
-- **Checklist (submissions).** A member submits a checklist item (e.g. 3D Model) with details and an optional file. If they already signed onto the project, the form shows their signature and a **Confirm with my signature** button (there is also a "Draw a new signature instead" link). If they have not signed on, they draw their signature as before. The item then shows *waiting for verification*. It only becomes verified when the lead, coordinator or CEO **verifies** it after checking the real work. A lead can instead **return** it with a note, and the member submits again. Nobody can verify their own submission — that includes the coordinator and the CEO — so the Verify button is not shown on your own work. The card, the project and the tab all use the same words, for example "3 of 4 checklist items verified · 1 waiting for verification".
-- **Phases and Delivered.** The step bar always shows the four phases; steps you are not allowed to change cannot be clicked. Only the department's lead, the coordinator or the CEO can mark a project Delivered, and only they can move it back out of Delivered. Before it is marked Delivered, DentFlow lists any checklist items that are not verified yet; it warns, but never blocks.
+- **Signing onto a project.** A member opens the project and signs once by **typing their full name** in the box "Type your full name to sign". Under the box Roots shows the name on their account ("Your name on Roots: Nour Hassan"), and a preview shows the name in handwriting with a small stamp line: name · email · date and time. The typed name must be the account's own name (capitals, extra spaces and accents do not matter); anything else gets "Type your name exactly as it is on your account: <name>." and nothing is sent. The drawing pad is gone. The coordinator, CEO and lead are notified. The signature shows on the project card, and every signature has **"Signed by <name>"** under it, so you can see at a glance who is on it.
+- **Checklist (submissions).** A member submits a checklist item (e.g. 3D Model) with details and an optional file. If they already signed onto the project, the form shows their signature and a **Confirm with my signature** button (there is also a "Type a new signature instead" link). If they have not signed on, they type their name to sign, as above. The item then shows *waiting for verification*. It only becomes verified when the lead, coordinator or CEO **verifies** it after checking the real work. A lead can instead **return** it with a note, and the member submits again. Nobody can verify their own submission — that includes the coordinator and the CEO — so the Verify button is not shown on your own work. The card, the project and the tab all use the same words, for example "3 of 4 checklist items verified · 1 waiting for verification".
+- **Phases and Delivered.** The step bar always shows the four phases; steps you are not allowed to change cannot be clicked. Only the department's lead, the coordinator or the CEO can mark a project Delivered, and only they can move it back out of Delivered. Before it is marked Delivered, Roots lists any checklist items that are not verified yet; it warns, but never blocks.
 - **Levels (Site and similar).** The coordinator or CEO adds the levels of a project with a start and end date. Engineers move the slider; when they let go, a bar asks **"Save 60%?"** with **Save** and **Undo**. Nothing is saved, and nobody is notified, until you press **Save**. If you leave without saving, the slider goes back and a short "Not saved" note says so. Each level shows a timeline bar and turns red when it passes its end date unfinished.
-- **Papers.** Members upload PDFs, photos, permits and site papers to a project. The lead, coordinator and CEO are notified.
-- **Documents.** The coordinator or CEO shares vendor lists and resources with one department or with everyone. **Every view and every download is recorded** in the activity feed with the person's name and time.
-- **Requests.** Any department asks another for something, optionally tagging a specific person and setting urgency (Low → Critical). The receiving lead and tagged person are notified. **Accept** records who accepted and when. **Mark done** takes an optional note and an optional file, which the requesting department can open. **Decline** takes a reason. The card shows who accepted and who finished, and the requester is told.
-- **Problems.** Anyone reports a problem on a project or department with an urgency meter and a word ("High"), optionally escalating it to another department. The coordinator, CEO and the leads involved are notified until it is resolved.
+- **Papers** (one place for papers and shared documents; it used to be two, Papers and Documents). Inside a project, the **Papers** tab holds that project's papers. In a department, the **Papers** tab has three filters: **Project papers** (the department's own papers; papers not tied to a project are listed here too), **Department documents** and **Company documents** (shared by the coordinator or CEO). The coordinator and CEO also have **Papers** in the menu, with the same filters across every department. Members upload with **Upload paper** on Project papers, and the lead, coordinator and CEO are notified. Only the coordinator or CEO can **Share a document**, with one department or with everyone. **Every view and every download is recorded** in the activity feed with the person's name and time. Old links and bookmarks to Documents open Papers.
+- **Requests.** Any department asks another for something, optionally tagging a specific person and setting urgency (Low → Critical). The receiving lead and tagged person get an **urgent alert**. **Accept** records who accepted and when. **Mark done** takes an optional note and an optional file, which the requesting department can open. **Decline** takes a reason. The card shows who accepted and who finished, and the requester is told. A request still open **12 hours** after it was sent gets **one** urgent reminder, "No answer for 12 hours: <title>", to the receiving lead (or its members when it has no lead), the tagged person and the coordinator. If the coordinator or CEO reopens a request, the receiving side is alerted again ("Request reopened: …") and the 12 hours start again. Requests are never deleted.
+- **Problems.** Anyone reports a problem on a project or department with an urgency meter and a word ("High"), optionally escalating it to another department. The leads involved get an urgent alert; the coordinator and CEO are notified. A reopened problem says "Problem reopened: …".
+- **Seen by.** Under a request, problem, submission or paper you may see **"Seen by Nour, Karim · 2 h ago"** (with "+3 more" or "Show times" to see everyone with their time). It is shown only to the person who sent or uploaded it, the leads of the departments involved, the coordinator and the CEO; nobody else gets the list. An item counts as seen when it has been on someone's screen for about a second, or they opened it; a paper counts when it is viewed or downloaded. The sender or uploader is not listed, and you never see your own name.
 - **Archived projects.** The coordinator or CEO archives a project from **Project details → Edit → Archive**. It disappears from the lists and takes no new work: no signing, no submissions, no uploads, no phase changes. Everything on it can still be read and downloaded, and it shows an "Archived" banner. To bring one back, the coordinator or CEO opens the department's **Projects** tab, presses **Show archived**, opens the project and presses **Restore**.
-- **Team.** The Team tab shows each person's work email (click to write) and phone, if entered.
+- **Team.** The Team tab shows each person's work email (click to write) and phone, if entered. It is shown only when at least two people work in the department.
 - **Calls & visits** (Admin & Reception). Search by contact, phone, subject or notes, across the whole history. The person who logged an entry, their lead, the coordinator or the CEO can edit it; edited entries show "edited".
-- **Notifications.** The bell shows everything addressed to you. The panel opens on **Unread**, with **All** next to it. Clicking one marks only that one as read; **Mark all read** is a button. Opening the panel no longer marks everything as read. New staff start with a clean list.
-- **New updates.** When something new arrives, the page refreshes itself. If you are typing in a form, a small "New updates · Refresh" note appears instead, so nothing you typed is lost. After DentFlow is updated, pages that were left open show the same note; press **Refresh**. Nobody needs to force a reload.
+- **Notifications.** Every change that someone else cares about now sends them a notification (a new project, a phase or level change, a paper, a removed file, a request answered, an account change, and so on), but only to people who can open what it points to. The bell shows everything addressed to you. The panel opens on **Unread**, with **All** next to it. Clicking one marks only that one as read; **Mark all read** is a button. Opening the panel no longer marks everything as read. New staff start with a clean list. **Read notifications are cleared 24 hours after they were read** (unread ones stay until read; at most 300 are kept per person). This clean-up starts only after the go-live backup's one-time clean-up (section 11).
+- **Urgent alerts.** Some notifications are urgent: a request to your department or to you, a problem on your department's project or escalated to your department, a submission waiting for your verification, a journal entry waiting for you to post it, the return of your own submission, and the 12-hour request reminder. An urgent alert shows as a **red banner** at the top of every page ("Urgent: <title>", or "2 urgent alerts · newest: <title>" with **Open** and **Show all**) until you open that item, or until someone handles it. It also puts a **red number in a circle** next to the department in the menu (a red dot on the phone menu button), plays a **short sound** (after your first click on the page), and is **emailed** to you when email is set up and your email alerts are on, whatever categories are ticked. To stop the sound, untick **Sound for urgent alerts** in **My account**.
+- **New updates.** When something new arrives, the page refreshes itself. If you are typing in a form, a small "New updates · Refresh" note appears instead, so nothing you typed is lost. After Roots is updated, pages that were left open show the same note; press **Refresh**. Nobody needs to force a reload.
+- **The warm light.** Behind the pages (and in Finance) a soft, warm light moves very slowly, like sun through a window. It never covers text and pauses when the tab is hidden. On a phone it is calmer, and on a computer set to reduce motion it stands still. Anyone who prefers a still background unticks **Background animation** in **My account**.
 - **Activity feed** (coordinator; also the CEO if you tick *Also let the CEO see them* in Setup → Access). Who did what, when. Tick *Document access only* to see just who opened or downloaded which document.
 
 **Big files.** Papers can be up to 200 MB and videos up to 1 GB. Files over 50 MB are sent in pieces, with one progress bar. If the connection drops, the upload says "Paused, resuming…" and carries on where it stopped instead of starting again. A file that is too big is refused before anything is sent.
@@ -175,23 +184,23 @@ The lead, coordinator or CEO can change the choice later with **Project details 
 
 ### Accounting (Phase 1 of the ERP module)
 
-The Accounting screens (Journal, Chart of accounts, Trial balance, Profit & loss, and the Finance tab on every project) are in **Arabic, right-to-left** — matching how the accountant actually works. Messages, pop-ups and dates are fully Arabic too, and arrows point the right way. Dates are written 06/10/2026 (day/month/year) in both languages. Every other part of DentFlow stays in English. Numbers are written with Western digits (123), which is standard for Egyptian business software; tell me if you'd rather have Eastern Arabic numerals (١٢٣).
+The Accounting screens (Journal, Chart of accounts, Trial balance, Profit & loss, and the Finance tab on every project) are in **Arabic, right-to-left** — matching how the accountant actually works. Messages, pop-ups and dates are fully Arabic too, and arrows point the right way. Dates are written 06/10/2026 (day/month/year) in both languages. Every other part of Roots stays in English. Numbers are written with Western digits (123), which is standard for Egyptian business software; tell me if you'd rather have Eastern Arabic numerals (١٢٣).
 
-The Accounting department has an **Accounting** tool with four screens: **Journal**, **Chart of accounts**, **Trial balance** and **Profit & loss**. The chart of accounts is loaded exactly from the accountant's specification (numbers, Arabic names and nature unchanged). Every DentFlow project is automatically a cost center, plus one fixed cost center for the Medical Devices sector.
+The Accounting department has an **Accounting** tool with four screens: **Journal**, **Chart of accounts**, **Trial balance** and **Profit & loss**. The chart of accounts is loaded exactly from the accountant's specification (numbers, Arabic names and nature unchanged). Every Roots project is automatically a cost center, plus one fixed cost center for the Medical Devices sector.
 
 - Accountants write journal entries; the entry must balance, can only use detail accounts, and accounts marked for a sector or project must name one. The system refuses anything else, including absurd amounts and impossible dates.
 - In the entry form, choose the cost center from the list (you can type to search it; the Medical Devices sector is first). A name that was typed but not chosen from the list is refused.
-- An entry is a **draft** until the accounting lead, the coordinator or the CEO **verifies and posts** it — nobody can post their own, not even the coordinator or CEO. "Verify & post" is not shown on entries you wrote or last edited; "Return" stays. Only posted entries count in reports. Posted entries are voided, never edited; a draft is deleted or returned instead.
-- An account in the chart of accounts that already has posted entries cannot be deactivated; DentFlow refuses.
+- An entry is a **draft** until the accounting lead, the coordinator or the CEO **verifies and posts** it — nobody can post their own, not even the coordinator or CEO. "Verify & post" is not shown on entries you wrote or last edited; "Return" stays. An entry waiting to be posted is an **urgent alert** for the accounting lead (for the coordinator and CEO when Accounting has no lead). Only posted entries count in reports. Posted entries are voided, never edited; a draft is deleted or returned instead.
+- An account in the chart of accounts that already has posted entries cannot be deactivated; Roots refuses.
 - Every project drawer has a **Finance** tab showing revenue, costs and net for that project from posted entries only.
 - Phases 2–4 (purchasing, sales cycle documents, serial numbers, maintenance alerts) build on this — see *MK Roots - ERP Accounting Breakdown.docx*.
 
-### Finance board (an app inside DentFlow)
+### Finance board (an app inside Roots)
 
-Coordinator, CEO and the Accounting department get a **Finance** link in the menu, and a banner on the Accounting tab that reads "Finance board: income, expenses, cash, budgets and project margins". It opens its own full-screen board built from the **posted** ledger, in the same calm DentFlow look as every other screen.
+Coordinator, CEO and the Accounting department get a **Finance** link in the menu, and a banner on the Accounting tab that reads "Finance board: income, expenses, cash, budgets and project margins". It opens its own full-screen board built from the **posted** ledger, in the same calm Roots look as every other screen.
 
 - **Overview:** net result with a main chart (income vs expenses; bars or a line; last 7 days, 4 weeks, 12 weeks or 12 months; whole company, the Medical Devices sector, or any single project), income / expenses / cash with the change against the previous period, account balances (bank, cash box, customers owe you, you owe suppliers), project budgets, where income comes from and where money goes, gross margin, ledger activity, a "needs attention" list, and recent entries. Hover a bar for exact figures.
-- **Project board:** every DentFlow project as a cost center with revenue, costs, margin, deposits held and what the client still owes, newest activity first. The coordinator, CEO or accounting lead sets a budget; the bar shows costs against it and a marker shows **site progress** from DentFlow, so you can see when spending runs ahead of the work. "Jump to a project" lists the project names.
+- **Project board:** every Roots project as a cost center with revenue, costs, margin, deposits held and what the client still owes, newest activity first. The coordinator, CEO or accounting lead sets a budget; the bar shows costs against it and a marker shows **site progress** from Roots, so you can see when spending runs ahead of the work. "Jump to a project" lists the project names.
 - **Journal, chart of accounts, trial balance, profit & loss** are the same working screens, inside the finance board.
 - **Arabic or English:** switch at the bottom of the menu; the accountant starts in Arabic. Chart dates read correctly in Arabic (22/7).
 - Only posted (verified) entries count. Drafts never move a number.
@@ -204,7 +213,7 @@ The Marketing department's **Content** tool has three parts:
 
 - **Project pipeline** — every project from Design, Site and Installation appears automatically with a **capture plan**: the photos Marketing wants, who must take them, and whether they are done. Cards show site progress, content progress, shots waiting for review, missed *before* photos, and whether the doctor has given **permission to publish**. A lab / case job is marked "Lab / case job".
 - **Trading · devices** — the devices Marketing promotes, with photos and videos each. Stock is typed in by hand until the ERP purchasing module is connected.
-- **Podcast** — episodes with a status (idea → scheduled → recorded → editing → published) and their recordings.
+- **Podcast** — episodes with a status (idea → scheduled → recorded → editing → published) and their recordings. An episode can carry the address where it can be heard ("Link to listen (optional)", an http:// or https:// address); it then shows a **Listen** link that opens in a new tab.
 
 How the follow-up works: when a clinic fit-out project is created, Design, Site and Installation get **Photo requests** (a tab, and a Photos tab inside the project). Photo requests are grouped by project and level, can be filtered by project, and show a small picture of the photo you sent. When the coordinator adds a level with dates to a Site project, *before*, *during* and *after* shots are requested for it. If work starts on a level while its *before* photo is missing, Marketing and the site team are alerted straight away; when a level reaches 100% the *after* photo is requested; when a project is Delivered, a walkthrough video is added for Marketing. Engineers upload from their phone; Marketing **approves or asks for a reshoot** with a note.
 
@@ -221,22 +230,22 @@ Everything is inside the **`data`** folder next to `server.js`:
 - `data/dentflow.db` — the database (projects, submissions, signatures, requests, users…), together with `dentflow.db-wal` and `dentflow.db-shm` next to it. Recent work often sits in the `-wal` file, so these files always belong together: never copy dentflow.db on its own.
 - `data/uploads/` — every uploaded file
 - `data/branding/` — your logo
-- `data/upload-partials/` — big files (over 50 MB) that are still on their way up, in pieces. Unfinished uploads are cleared by DentFlow itself after 24 hours. Never back this folder up and never copy it to another computer.
-- `data/dentflow-data.txt` — a small note DentFlow writes so it knows this folder holds real data. Do not delete it. If the note is there but the database is missing or empty (for example, only part of the folder was copied), DentFlow refuses to start instead of quietly starting an empty system with the default password. The note is written at the first start of 1.2, so this check only protects after the first start of 1.2.
+- `data/upload-partials/` — big files (over 50 MB) that are still on their way up, in pieces. Unfinished uploads are cleared by Roots itself after 24 hours. Never back this folder up and never copy it to another computer.
+- `data/dentflow-data.txt` — a small note Roots writes so it knows this folder holds real data. Do not delete it. If the note is there but the database is missing or empty (for example, only part of the folder was copied), Roots refuses to start instead of quietly starting an empty system with the default password. The note is written at the first start of 1.2, so this check only protects after the first start of 1.2.
 
 Nothing is sent outside your network. Passwords are stored hashed (scrypt), never in plain text.
 
 ## 7. Backup and restore
 
-- **The easy way: Setup → Backup.** Choose a folder (a OneDrive, Google Drive or Dropbox folder, an external drive or a network drive) and an hour. Every night DentFlow saves a complete, safe copy of the database and copies every new uploaded file, keeping the number of days you choose. **Run backup now** starts one at once; the page shows the result ("database saved, N new file(s) copied") when it is finished. If a nightly backup fails, the coordinator gets a notification.
-- **By hand:** close DentFlow first (click the black window, press Ctrl+C, answer Y), then copy the whole `data` folder (you may leave out `upload-partials`).
-- **Never copy dentflow.db on its own**, and never copy it while DentFlow runs: recent work lives in the `-wal` file next to it. Use Setup → Backup or the tools in section 11; they handle this for you.
+- **The easy way: Setup → Backup.** Choose a folder (a OneDrive, Google Drive or Dropbox folder, an external drive or a network drive) and an hour. Every night Roots saves a complete, safe copy of the database and copies every new uploaded file, keeping the number of days you choose. **Run backup now** starts one at once; the page shows the result ("database saved, N new file(s) copied") when it is finished. If a nightly backup fails, the coordinator gets a notification.
+- **By hand:** close Roots first (click the black window, press Ctrl+C, answer Y), then copy the whole `data` folder (you may leave out `upload-partials`).
+- **Never copy dentflow.db on its own**, and never copy it while Roots runs: recent work lives in the `-wal` file next to it. Use Setup → Backup or the tools in section 11; they handle this for you.
 
-To restore, close DentFlow, put the folder back, and start DentFlow. The Guide (section 7) has the step-by-step restore for both kinds of backup.
+To restore, close Roots, put the folder back, and start Roots. The Guide (section 7) has the step-by-step restore for both kinds of backup.
 
-## 7b. Where DentFlow should run
+## 7b. Where Roots should run
 
-DentFlow is one server that everyone opens in a browser. The server must be **on and reachable all day**. That rules out a laptop that travels. Two options:
+Roots is one server that everyone opens in a browser. The server must be **on and reachable all day**. That rules out a laptop that travels. Two options:
 
 - **Cloud server (recommended for MK Roots).** Always on, datacenter power, reachable from the office, from sites and from the coordinator's laptop anywhere. A small server costs roughly €6–20 a month depending on provider and plan (prices changed twice in 2026 — check before ordering). Setup script and steps: `server-setup/README.txt`.
 - **An office PC that never leaves and never turns off.** Free, but it stops for everyone during power or internet cuts, and reaching it from outside needs a VPN.
@@ -245,30 +254,30 @@ Either way, turn on **Setup → Backup** so a full copy is saved every night to 
 
 ### Putting it on every computer
 
-Nothing is installed on staff computers. Put the address in `for-each-computer/address.txt`, copy that folder to a USB stick, and on each computer double-click `add-dentflow-to-this-computer.bat` — it adds an **MK Roots DentFlow** icon that opens like a program. Phones: open the address, then *Add to Home screen*. (Computers and phones that already had the icon keep the old picture until the icon is added again.)
+Nothing is installed on staff computers. Put the address in `for-each-computer/address.txt`, copy that folder to a USB stick, and on each computer double-click `add-dentflow-to-this-computer.bat` (the file keeps its old name) — it adds a **Roots** icon that opens like a program, and removes the old "MK Roots DentFlow" icon from the desktop. Phones: open the address, then *Add to Home screen*. Computers and phones that already had the icon keep the old name and picture until the icon is added again: run the .bat file again on each PC, and add the phone icon again.
 
 ### Email (Zoho Mail)
 
-MK Roots' company mail is **Zoho Mail**. To let DentFlow send emails, open **Setup → Email** and fill in:
+MK Roots' company mail is **Zoho Mail**. To let Roots send emails, open **Setup → Email** and fill in:
 
 - **Outgoing server (SMTP):** `smtp.zoho.com`
 - **Port:** `587`
 - **Security:** choose **STARTTLS — port 587**
-- **Mailbox address:** the full Zoho address DentFlow sends from, for example `dentflow@mk-roots.com`
+- **Mailbox address:** the full Zoho address Roots sends from, for example `dentflow@mk-roots.com` (a mailbox name may keep the old word; that is fine)
 - **That mailbox's password:** the Zoho password of that mailbox. If the mailbox uses Zoho's two-step sign-in, create an *application-specific password* in Zoho and paste that here instead.
-- **Send as:** for example `MK Roots DentFlow <dentflow@mk-roots.com>`
+- **Send as:** for example `Roots <dentflow@mk-roots.com>`. A Send as saved earlier, such as `MK Roots DentFlow <…>`, stays exactly as it was saved; change it here if you want mail to come from "Roots".
 
-Press **Save**, then **Send a test email**. Set **Company email domain** (e.g. `mk-roots.com`) so every new account must use a company address. The mailbox password is separate from anyone's DentFlow password: changing one never changes the other.
+Press **Save**, then **Send a test email**. **Company email domains** (default `mk-roots.com`; several can be listed, separated by commas) decides which addresses can be used for accounts and can sign in; saving it tells you how many accounts can't sign in. Password emails and alert emails only ever go to these addresses. Urgent alerts are always emailed to people who have email on, whatever is ticked here. The mailbox password is separate from anyone's Roots password: changing one never changes the other.
 
 ### Login activity and file alerts
 
 **Login activity** shows every sign-in, sign-out and wrong password with device and address, and who is signed in right now (you can sign any device out). After 8 wrong passwords in 15 minutes an account is locked for 15 minutes and you are alerted. The sign-in page gives the same answer whether or not an email has an account. In **My account**, a password change asks for the new password twice, and after **5 wrong current passwords** in 15 minutes it waits 15 minutes; these show in Login activity as "wrong current password (My account)". Every time anyone opens or downloads any file, you get a notification (and an email, if you tick *File access* in Setup → Email).
 
-Files that could run code inside a browser (web pages such as `.html`, and `.svg` drawings) are never opened in DentFlow: clicking them **downloads** the file instead of previewing it. Photos, PDFs and videos preview as usual.
+Files that could run code inside a browser (web pages such as `.html`, and `.svg` drawings) are never opened in Roots: clicking them **downloads** the file instead of previewing it. Photos, PDFs and videos preview as usual.
 
 ### Fonts and internet
 
-The screens use the IBM Plex Sans and IBM Plex Sans Arabic typefaces, which are built into DentFlow, so no internet is needed: everything looks the same with or without internet. DentFlow loads nothing from Google or any other website.
+The screens use the IBM Plex Sans and IBM Plex Sans Arabic typefaces, which are built into Roots, so no internet is needed: everything looks the same with or without internet. Roots loads nothing from Google or any other website.
 
 ## 8. Looking after it
 
@@ -276,38 +285,41 @@ Check every day that last night's backup ran (Setup → Backup shows "Last backu
 
 ### Forgot the coordinator password?
 
-On the server computer, open a terminal/command prompt in the DentFlow folder and run:
+On the server computer, open a terminal/command prompt in the Roots folder and run:
 
 ```
 node reset-password.js admin@dentflow.local NewPassword123
 ```
 
-Works for any user's email. They will be asked to choose a new password at sign-in.
+Works for any user's email. They will be asked to choose a new password at sign-in. (On a Node.js older than 22.13 this one file still says "DentFlow needs Node.js…": it keeps the old name on purpose.)
 
 ## 9. Troubleshooting
 
-- **"Port 8080 is already in use"** — DentFlow is probably already running in another window. Close one, or change the port (section 2, "Changing the port").
+- **"Port 8080 is already in use"** — Roots is probably already running in another window. Close one, or change the port (section 2, "Changing the port").
 - **The window closes immediately** — Node.js is not installed, or an old version. Double-click `install.bat` (it installs or upgrades it), or install the LTS from https://nodejs.org (22.13 or newer), then run `start.bat` again. The window now tells you which of the two it is.
-- **"There is no DentFlow database in the data folder here"** — on a brand-new installation, double-click `install.bat` once. If DentFlow was already in use on this computer, do not continue: restore the `data` folder from your backup, or call the builder.
-- **"DentFlow will not start: this data folder should hold DentFlow's data…"** — part of the `data` folder is missing. Restore the whole folder from your backup.
-- **A file will not upload** — papers are limited to 200 MB and videos to 1 GB each. DentFlow says so before sending.
-- **A page looks old after an update** — press **Refresh** on the "New updates" note. On phones, close DentFlow and open it again.
+- **"There is no Roots database in the data folder here"** — on a brand-new installation, double-click `install.bat` once. If Roots was already in use on this computer, do not continue: restore the `data` folder from your backup, or call the builder.
+- **"Roots will not start: this data folder should hold the Roots data…"** — part of the `data` folder is missing. Restore the whole folder from your backup.
+- **"Use a company email address (@mk-roots.com)." when someone signs in** — that account's email is not a company address. Change it in Setup → People (the accounts are listed at the top).
+- **A file will not upload** — papers are limited to 200 MB and videos to 1 GB each. Roots says so before sending.
+- **A page looks old after an update** — press **Refresh** on the "New updates" note. On phones, close Roots and open it again.
 - **A project disappeared** — it was probably archived. The coordinator or CEO can bring it back: department → Projects → **Show archived** → open it → **Restore**.
-- **I want to start over** — stop DentFlow, rename the `data` folder (for example to `data-old`), then double-click `install.bat`. A fresh admin account is created.
+- **I want to start over** — stop Roots, rename the `data` folder (for example to `data-old`), then double-click `install.bat`. A fresh admin account is created.
 
 ## 10. Security and access from outside
 
 **Access from outside the office** (home, site visits): the simplest safe options are your company VPN, or a tunnel service such as Cloudflare Tunnel or Tailscale pointed at port 8080. Do not open port 8080 directly on the internet router. Turn off the accounts of people who leave the same day (Setup → People → Edit).
 
-## 11. Updating DentFlow, the test copy and the safety tools
+## 11. Updating Roots, the test copy and the safety tools
 
-The `tools` folder holds three double-click helpers for update day. Run them as the same Windows user who runs DentFlow. Step by step instructions are in `UPDATE-HOW-TO.txt`.
+The `tools` folder holds three double-click helpers for update day. Run them as the same Windows user who runs Roots. Step by step instructions are in `UPDATE-HOW-TO.txt`.
 
-- **`tools\backup-before-update.bat`** — run it in your live DentFlow folder **with DentFlow closed**. It refuses while DentFlow is open. It saves the database (checked), your uploads, your logo and the current program files to `C:\DentFlow-backups\before-1.2-<date-time>\` and ends with **BACKUP VERIFIED** only when every check passed. If it shows anything else, do not update.
+- **`tools\backup-before-update.bat`** — run it in your live Roots folder **with Roots closed**. It refuses while Roots is open. It saves the database (checked), your uploads, your logo and the current program files to `C:\DentFlow-backups\before-1.2-<date-time>\` and ends with **BACKUP VERIFIED** only when every check passed. If it shows anything else, do not update.
 - **`tools\check-after-update.bat`** — run it after the update. It checks the data (**RESULT: OK**) and compares it with the backup. On update evening it must end with **ALL SAME**.
-- **`tools\make-test-copy.bat`** — run it from the extracted new package (for example `Downloads\dentflow-1.2`). Your live DentFlow can keep running. It makes `C:\DentFlow-test`, a private copy of your real data with email and backups switched off, plus `start-test-1.2.bat` and `start-test-1.1.bat`. Open the test copy at **http://127.0.0.1:8091**. Every page says **TEST COPY**, and nothing you do there reaches staff, email or backups.
+- **`tools\make-test-copy.bat`** — run it from the extracted new package (for example `Downloads\dentflow-1.2`). Your live Roots can keep running. It makes `C:\DentFlow-test`, a private copy of your real data with email and backups switched off, plus `start-test-1.2.bat` and `start-test-1.1.bat`. Open the test copy at **http://127.0.0.1:8091**. Every page says **TEST COPY**, and nothing you do there reaches staff, email or backups.
 
-**If you must go back to the old version** after an update, follow the section "IF YOU MUST GO BACK TO THE OLD VERSION" in `UPDATE-HOW-TO.txt` (also in the Guide, section 11). In short: close DentFlow, copy the kept old program files (`code-1.1` in the backup folder) back over the DentFlow folder, start it, and run `tools\check-after-update.bat`. Your data stays as it is. Restoring the database itself is only done together with the builder.
+**Before letting staff in after the 1.2 update**, go through "BEFORE YOU LET STAFF IN (1.2)" in `UPDATE-HOW-TO.txt`: company email addresses, old open requests, the computer's clock, the Send as name and the desktop icons.
+
+**If you must go back to the old version** after an update, follow the section "IF YOU MUST GO BACK TO THE OLD VERSION" in `UPDATE-HOW-TO.txt` (also in the Guide, section 11). In short: close Roots, copy the kept old program files (`code-1.1` in the backup folder) back over the Roots folder, start it, and run `tools\check-after-update.bat`. Your data stays as it is. Restoring the database itself is only done together with the builder.
 
 ---
 
@@ -317,9 +329,9 @@ The `tools` folder holds three double-click helpers for update day. Run them as 
 - Files: `server.js` (API + static hosting), `public/` (front-end, fonts and icons self-hosted), `reset-password.js`, `server-setup/` (`dbcheck.js`, `check-assets.js`, cloud installer), `tools/` (go-live helpers), `data/` (SQLite DB in WAL mode + uploads).
 - `data/upload-partials/` holds unfinished resumable uploads (50 MiB pieces); anything older than 24 h is swept. Exclude it from backups and never copy it between machines. The built-in backup already leaves it out.
 - `start.bat` sets `REQUIRE_EXISTING_DB=1`, so it refuses a missing database; first start of a new install is `install.bat` (or `node server.js`). The data guard (`data/dentflow-data.txt`) is written at the first start of 1.2, so it only protects after the first start of 1.2.
-- Windows autostart = a shortcut to `start.bat` in the installing user's Startup folder (runs at that user's sign-in). Firewall = inbound rule "DentFlow", TCP `PORT`, private profile, added elevated by `install.bat`.
+- Windows autostart = a shortcut to `start.bat` in the installing user's Startup folder (runs at that user's sign-in). Firewall = inbound rule "DentFlow" (the old name, kept so the rule is replaced and never doubled), TCP `PORT`, private profile, added elevated by `install.bat`.
 - Auth: cookie sessions (HttpOnly, SameSite=Lax, 14 days), scrypt password hashes. Serve behind a reverse proxy (nginx/Caddy) with TLS if exposed beyond the LAN.
-- Every write goes through role checks server-side; the front-end only hides what the API refuses anyway. Writes from another website are refused (`Origin` and `Sec-Fetch-Site` checks). A report-only Content-Security-Policy is sent; reports appear as a line in the DentFlow window.
+- Every write goes through role checks server-side; the front-end only hides what the API refuses anyway. Writes from another website are refused (`Origin` and `Sec-Fetch-Site` checks). A report-only Content-Security-Policy is sent; reports appear as a line in the Roots window.
 - Clean shutdown on Ctrl+C or closing the window: the WAL is checkpointed before exit.
 
 **Environment switches.** None of these are set on the office laptop; the defaults are right there.
@@ -331,10 +343,11 @@ The `tools` folder holds three double-click helpers for update day. Run them as 
 | `DATA_DIR` | `./data` | Where the database, uploads and partial uploads live. |
 | `TRUST_PROXY` | empty | Empty: the client address is the socket address. `1`: behind one reverse proxy, use the **last** `X-Forwarded-For` entry (and `X-Forwarded-Host` for the origin check). `cloudflare`: use `CF-Connecting-IP` only. Any other value is ignored with a warning. |
 | `COOKIE_SECURE` | off | `1`: the session cookie is `Secure` and named `__Host-dfsession` (needs HTTPS). |
-| `PUBLIC_ORIGIN` | empty | Comma-separated list of the addresses DentFlow is opened at (e.g. `https://dentflow.example.com`). When set, a write's `Origin` must be in the list; when empty, it must match the request's host. |
+| `PUBLIC_ORIGIN` | empty | Comma-separated list of the addresses Roots is opened at (e.g. `https://dentflow.example.com`). When set, a write's `Origin` must be in the list; when empty, it must match the request's host. |
 | `MAX_UPLOAD_MB` | `200` | Size limit in MB for papers, documents and submissions (minimum 10). A missing or invalid value keeps the default. |
 | `MAX_MEDIA_MB` | `1024` | Size limit in MB for marketing photos, videos and audio (minimum 50). |
 | `BACKUP_CHECK_MS` | `300000` | How often (ms) the nightly-backup timer looks at the clock; kept between 100 ms and 1 h. For tests only. |
+| `SWEEP_MS` | `3600000` | How often (ms) the clean-up runs (notifications read more than 24 h ago, more than 300 per person, expired sessions, sign-ins older than 180 days) and open requests are checked for the 12 h reminder; kept between 100 ms and 1 h. For tests only. |
 | `PIECE_IDLE_MS` | `60000` | A resumable upload piece that receives no bytes for this long (ms) is cut off so it can resume; kept between 1 s and 10 min. For tests only. |
 | `REQUIRE_EXISTING_DB` | off | `1`: refuse to start if `dentflow.db` is missing or has no users table. `start.bat`, `start.sh` and the test-copy start files set it. |
 | `SESSION_COOKIE` | `dfsession` | Name of the session cookie (the demo uses `dfsession_demo`, the test copy `dfsession_test`). |

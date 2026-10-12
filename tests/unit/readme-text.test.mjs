@@ -31,15 +31,17 @@ test('README: the carried items (install.bat for a new install, upload-partials,
   has(r, 'README.md', 'install.bat', 'upload-partials', 'only protects after the first start of 1.2');
   const it = r.slice(r.indexOf('## For your IT person'));
   assert.ok(it.length > 100, 'README has a "For your IT person" section');
-  has(it, 'README.md "For your IT person"', 'TRUST_PROXY', 'COOKIE_SECURE', 'PUBLIC_ORIGIN', 'MAX_UPLOAD_MB', 'MAX_MEDIA_MB', 'BACKUP_CHECK_MS', 'PIECE_IDLE_MS', 'REQUIRE_EXISTING_DB');
+  has(it, 'README.md "For your IT person"', 'TRUST_PROXY', 'COOKIE_SECURE', 'PUBLIC_ORIGIN', 'MAX_UPLOAD_MB', 'MAX_MEDIA_MB', 'BACKUP_CHECK_MS', 'PIECE_IDLE_MS', 'REQUIRE_EXISTING_DB',
+    '| `SWEEP_MS` | `3600000` |', 'DENTFLOW_TEST', 'DENTFLOW_ALLOW_AFTER_MOVE'); // A10: the A3 clean-up switch; the technical env names keep the old word
   const s = read('server-setup/README.txt');
-  has(s, 'server-setup/README.txt', 'TRUST_PROXY', 'COOKIE_SECURE', 'PUBLIC_ORIGIN', 'MAX_UPLOAD_MB', 'MAX_MEDIA_MB', 'BACKUP_CHECK_MS', 'PIECE_IDLE_MS', 'upload-partials');
+  has(s, 'server-setup/README.txt', 'TRUST_PROXY', 'COOKIE_SECURE', 'PUBLIC_ORIGIN', 'MAX_UPLOAD_MB', 'MAX_MEDIA_MB', 'BACKUP_CHECK_MS', 'SWEEP_MS', 'PIECE_IDLE_MS', 'upload-partials',
+    'DENTFLOW_TEST', 'Company email domains');
   lacks(s, 'server-setup/README.txt', 'Library size on the server');
 });
 
 test('UPDATE-HOW-TO: backup tool first, no Ctrl+F5, phones, never dentflow.db alone, the update-day runbook', () => {
   const u = read('UPDATE-HOW-TO.txt');
-  has(u, 'UPDATE-HOW-TO.txt', 'backup-before-update.bat', 'close DentFlow and open it again', 'Never copy dentflow.db on its own',
+  has(u, 'UPDATE-HOW-TO.txt', 'backup-before-update.bat', 'close Roots and open it again', 'Never copy dentflow.db on its own',
     'BACKUP VERIFIED', 'only the last window', 'same Windows user', '-shm may change', 'neutralise', 'ALL SAME', 'install.bat');
   lacks(u, 'UPDATE-HOW-TO.txt', 'Ctrl+F5');
 });
@@ -75,32 +77,44 @@ test('browser checklist: every 12.2 row and the make-test-copy prompt check', ()
 });
 
 // The Guide's own text: word/document.xml read out of the .docx (a zip) with node:zlib, no packages.
-function guideXml() {
+function guidePart(part) {
   const z = fs.readFileSync(file('DentFlow Guide.docx'));
   const eocd = z.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
   let p = z.readUInt32LE(eocd + 16); const n = z.readUInt16LE(eocd + 10);
   for (let i = 0; i < n; i++) {
     const method = z.readUInt16LE(p + 10), size = z.readUInt32LE(p + 20), nl = z.readUInt16LE(p + 28), xl = z.readUInt16LE(p + 30), cl = z.readUInt16LE(p + 32), off = z.readUInt32LE(p + 42);
     const name = z.toString('utf8', p + 46, p + 46 + nl);
-    if (name === 'word/document.xml') {
+    if (name === part) {
       const start = off + 30 + z.readUInt16LE(off + 26) + z.readUInt16LE(off + 28), data = z.subarray(start, start + size);
       return (method === 8 ? zlib.inflateRawSync(data) : data).toString('utf8');
     }
     p += 46 + nl + xl + cl;
   }
-  throw new Error('word/document.xml not found in DentFlow Guide.docx');
+  throw new Error(`${part} not found in DentFlow Guide.docx`);
 }
+const guideXml = () => guidePart('word/document.xml');
+// A10: Word (which now saves the Guide) may give the built-in heading style any id ("Heading1", or a number such as "2"); its name is always
+// "heading 1", so the id is looked up in word/styles.xml.
+const heading1Id = () => {
+  for (const m of guidePart('word/styles.xml').matchAll(/<w:style\b[^>]*w:styleId="([^"]+)"[^>]*>([\s\S]*?)<\/w:style>/g)) if (/<w:name w:val="heading 1"\/>/i.test(m[2])) return m[1];
+  return 'Heading1';
+};
 const guideText = () => guideXml().replace(/<w:p[ >]/g, '\n$&').replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'");
 const squash = (s) => s.replace(/\s+/g, ' ');
 
+// A10: the line the backup tool prints when the app is still open, quoted from the tool itself (tools\backup-before-update.bat says Roots since A11)
+const STILL_RUNNING = 'Roots is still running. Close it first (Ctrl+C, Y), then run this again.';
 test('going back to the old version: UPDATE-HOW-TO has the R1 steps, the Guide has them too, README points to them', () => {
+  assert.ok(read('tools/backup-before-update.bat').includes('echo ' + STILL_RUNNING), 'the docs quote what the tool really prints');
   const u = squash(read('UPDATE-HOW-TO.txt'));
   has(u, 'UPDATE-HOW-TO.txt', 'IF YOU MUST GO BACK TO THE OLD VERSION', 'before-1.2-<date-time>\\code-1.1', 'Replace the files in the destination',
     'Double-click start.bat in File Explorer', 'It must show RESULT: OK', 'Differences from the backup are normal here', 'together with the builder',
-    'DentFlow is still running. Close it first (Ctrl+C, Y), then run this again.');
+    STILL_RUNNING, 'it calls itself DentFlow again');
+  lacks(u, 'UPDATE-HOW-TO.txt', 'DentFlow is still running');
   const g = squash(guideText());
   has(g, 'DentFlow Guide.docx', 'If you must go back to the old version', 'code-1.1', 'Replace the files in the destination', 'together with the builder',
-    'DentFlow is still running. Close it first (Ctrl+C, Y), then run this again.');
+    STILL_RUNNING);
+  lacks(g, 'DentFlow Guide.docx', 'DentFlow is still running');
   const r = read('README.md');
   has(r, 'README.md', 'If you must go back to the old version', 'IF YOU MUST GO BACK TO THE OLD VERSION', 'code-1.1');
 });
@@ -117,7 +131,8 @@ test('archived projects can be restored, the tool list is complete, and the Fina
 
 test('README and the Guide use the same section numbers (the Guide adds 12, the quick reference card)', () => {
   const readme = [...read('README.md').matchAll(/^## (\d+b?)\. /gm)].map((m) => m[1]);
-  const guide = [...guideXml().matchAll(/<w:pStyle w:val="Heading1"\/>[\s\S]*?<w:t[^>]*>(\d+b?)\. /g)].map((m) => m[1]);
+  const h1 = heading1Id().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const guide = [...guideXml().matchAll(new RegExp(`<w:pStyle w:val="${h1}"\\/>[\\s\\S]*?<w:t[^>]*>(\\d+b?)\\. `, 'g'))].map((m) => m[1]);
   assert.deepEqual(readme, ['1', '2', '3', '4', '5', '6', '7', '7b', '8', '9', '10', '11']);
   assert.deepEqual(guide, [...readme, '12']);
 });
@@ -125,6 +140,75 @@ test('README and the Guide use the same section numbers (the Guide adds 12, the 
 test('release notes and checklist: the builder-only list is labelled, restore is a change, the A6 row says press Back', () => {
   has(read('docs/release/1.2.0-release-notes.md'), 'release notes', 'Technical list for the builder', 'Archived projects can be restored');
   has(read('docs/release/1.2.0-browser-checklist.md'), 'browser checklist', 'archive-restore.check.mjs', "press the browser's **Back** button", 'Show archived');
+});
+
+// ---- A10: the acceptance round (spec C1–C12) in the documents
+// The app is called Roots (C12). The old word may stay only in the technical names people meet (files, folders, the firewall rule,
+// the header, env switches), in the sentence that says so, in quotes of the old 1.1 window and of reset-password.js, and in the old
+// "MK Roots DentFlow" icon and Send as names the go-live list talks about.
+const OLD_OK = ['C:\\DentFlow-backups', 'C:\\DentFlow-test', 'DentFlow-backup', 'C:\\DentFlow', 'Documents/DentFlow', 'DentFlow Guide', 'X-DentFlow',
+  'inbound rule "DentFlow"', 'MK Roots DentFlow', 'used to be called DentFlow', 'calls itself DentFlow', 'still says DentFlow', 'says DentFlow there',
+  '"DentFlow needs Node.js', 'DENTFLOW_TEST', 'DENTFLOW_ALLOW_AFTER_MOVE', 'It was DentFlow', 'it was DentFlow', 'called DentFlow'];
+// The capitalised name (and DENTFLOW, "Dent Flow") is the one people read; lower-case dentflow is always a file, folder, address or service.
+const oldWordsLeft = (doc) => { let t = squash(doc); for (const k of OLD_OK) t = t.split(k).join(''); return t.match(/.{0,40}(Dent\s*[Ff]low|DENT\s*FLOW).{0,40}/g) || []; };
+
+test('C12: README, UPDATE-HOW-TO, server-setup/README.txt and the Guide call the app Roots; the old word only in technical names', () => {
+  for (const [rel, doc] of [['README.md', read('README.md')], ['UPDATE-HOW-TO.txt', read('UPDATE-HOW-TO.txt')], ['server-setup/README.txt', read('server-setup/README.txt')], ['DentFlow Guide.docx', guideText()]]) {
+    assert.deepEqual(oldWordsLeft(doc), [], `${rel}: user-visible DentFlow left`);
+  }
+  const r = read('README.md');
+  assert.ok(r.startsWith('# Roots\n'), 'README title');
+  has(r, 'README.md', '"Sign in to Roots"', 'The app used to be called DentFlow', '`dentflow.zip`', '`dentflow.db`', 'a **Roots** icon');
+  const g = squash(guideText());
+  assert.match(g.trim(), /^Roots Guide /, 'the Guide\'s title inside is "Roots Guide" (its file name stays DentFlow Guide.docx)');
+  has(g, 'DentFlow Guide.docx', 'Sign in to Roots', 'Roots 1.2.0 is running.', 'used to be called DentFlow');
+  has(read('docs/release/1.2.0-release-notes.md'), 'release notes', 'The app is now called Roots', 'DentFlow Guide.docx', '"Roots Guide"');
+});
+
+test('README and the Guide describe the acceptance-round features in plain words', () => {
+  const r = squash(read('README.md')), g = squash(guideText()).replace(/[‘’]/g, "'"); // the Guide uses the curly apostrophe
+  for (const [doc, name] of [[r, 'README.md'], [g, 'DentFlow Guide.docx']]) {
+    has(doc, name,
+      '@mk-roots.com', "These accounts can't sign in until their email is changed", 'Company email domains', // C5
+      'Urgent: ', 'Sound for urgent alerts', 'No answer for 12 hours', '24 hours after they were read', // C7, C4
+      'Request reopened: ', 'without a lead', 'Seen by', // C7 catalogue, R3/R4, C8
+      'Team', 'two people', 'Listen', // C3, C9
+      'Project papers', 'Department documents', 'Company documents', // C10
+      'Type your full name to sign', 'Your name on Roots', 'Type your name exactly as it is on your account', 'Signed by', // C1
+      'warm light', 'Background animation'); // C6
+    lacks(doc, name, 'draws their signature', 'Draw a new signature instead');
+  }
+  has(r, 'README.md', '| Shared documents |', 'shown once two people work there');
+});
+
+test('the go-live checklist lines: UPDATE-HOW-TO update-day section and the test report section 6', () => {
+  const u = squash(read('UPDATE-HOW-TO.txt'));
+  has(u, 'UPDATE-HOW-TO.txt', 'BEFORE YOU LET STAFF IN (1.2)', "These accounts can't sign in until their email is changed", 'signed out at their next click',
+    'apostrophe', 'every request that is still open 12 hours after it was sent gets one urgent reminder', 'Warn the leads', 'clock, date and time zone',
+    'MK Roots DentFlow <...>', 'Roots <...>', 'add-dentflow-to-this-computer.bat again', 'reset-password.js still says "DentFlow needs Node.js..."',
+    '"Seen by" records are allowed to differ', 'may not open');
+  // the check-after-update tool really leaves the "Seen by" records out (A11 review M1), as UPDATE-HOW-TO says
+  assert.match(read('tools/check-after-update.bat'), /--ignore [a-z_,]*\bitem_views\b/);
+  const t = squash(read('docs/release/1.2.0-test-report.md'));
+  has(t, 'test report', '6.7 Go-live checklist additions', 'can\'t sign in', 'signed out at their next click', 'apostrophe', 'open 12 hours',
+    'clock, date and time zone', 'MK Roots DentFlow <…>', 'add-dentflow-to-this-computer.bat', 'DentFlow needs Node.js', '6.6 The acceptance-round changes');
+});
+
+test('release notes: the acceptance-round behaviour changes, wordings, owner-review items and rollback notes', () => {
+  const n = squash(read('docs/release/1.2.0-release-notes.md'));
+  has(n, 'release notes', 'Request reopened: …', 'Problem reopened: …', '`email_domain`', 'deliberately not carried over',
+    'No answer for 12 hours', 'Company email domains', 'Seen by', 'Project papers', 'Type your full name to sign', 'Background animation', 'Listen',
+    // owner review at acceptance (A5 M2, A4 ruling, A8 M6, R3/R4)
+    '"Seen by" leaves out the sender or uploader', 'Journal entries awaiting verification are urgent alerts for the accounting leads too',
+    'The Papers filter is called "Project papers"', 'Departments without a lead:',
+    // rollback
+    '1.1 calls itself **DentFlow** again', 'may not open in 1.1', 'typed signature names');
+});
+
+test('browser checklist: the acceptance-round rows name their checks', () => {
+  has(read('docs/release/1.2.0-browser-checklist.md'), 'browser checklist', 'C12 Roots', 'C5 Company email', 'C7 Urgent alerts', 'C8 Seen by', 'C3 Team',
+    'C9 Podcast link', 'C10 Papers', 'C1 Typed signature', 'C6 Warm light', 'major-alerts.check.mjs', 'papers.check.mjs', 'typed-signature.check.mjs',
+    'background.check.mjs', 'app-name.test.mjs', 'under the bell panel or the phone menu');
 });
 
 // The PDF is exported from the .docx after the README is final: newer than the .docx, and newer than the README's last commit
