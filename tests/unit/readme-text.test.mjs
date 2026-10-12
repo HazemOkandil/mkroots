@@ -211,6 +211,62 @@ test('browser checklist: the acceptance-round rows name their checks', () => {
     'background.check.mjs', 'app-name.test.mjs', 'under the bell panel or the phone menu');
 });
 
+// ---- the final review of the acceptance round (F2, F13–F19, F21–F24)
+const F5 = 'everyone closes Roots or presses F5 once'; // ruling F2: the first morning after the update
+test('final review F2: every document tells staff to close Roots or press F5 once the first morning; none promises the note on 1.1 pages', () => {
+  const docs = [['README.md', squash(read('README.md'))], ['UPDATE-HOW-TO.txt', squash(read('UPDATE-HOW-TO.txt'))], ['server-setup/README.txt', squash(read('server-setup/README.txt'))],
+    ['release notes', squash(read('docs/release/1.2.0-release-notes.md'))], ['test report', squash(read('docs/release/1.2.0-test-report.md'))], ['DentFlow Guide.docx', squash(guideText()).replace(/[‘’]/g, "'")]];
+  for (const [name, doc] of docs) {
+    has(doc, name, F5, 'Roots was updated. Press F5 to reload this page, then sign again.');
+    lacks(doc, name, 'Nobody needs to force a reload', 'Staff do nothing special', 'Staff press Refresh on the', /Pages left open during an update show "New updates/);
+  }
+  // in UPDATE-HOW-TO it is step 10 and a "BEFORE YOU LET STAFF IN" item
+  const u = read('UPDATE-HOW-TO.txt'), before = u.slice(u.indexOf('BEFORE YOU LET STAFF IN (1.2)\n'), u.indexOf('UPDATE DAY: GOOD TO KNOW'));
+  assert.match(squash(u), /10\. The first morning after the update, everyone closes Roots or presses F5 once/);
+  has(squash(before), 'BEFORE YOU LET STAFF IN', 'close Roots or press F5 once');
+  has(squash(read('docs/release/1.2.0-test-report.md')), 'test report', 'tell everyone that the first morning after the update they close Roots or press F5 once');
+});
+
+test('final review: the people, the 300 cap, the new sign-in address, the icon address and the day-before pointer (README, UPDATE-HOW-TO, Guide)', () => {
+  const r = squash(read('README.md')), u = squash(read('UPDATE-HOW-TO.txt')), g = squash(guideText()).replace(/[‘’]/g, "'");
+  for (const [doc, name] of [[r, 'README.md'], [g, 'DentFlow Guide.docx']]) {
+    has(doc, name, 'The coordinator still manages people in Setup → People.', // F19
+      'if someone has more than 300, the oldest are removed, read ones first', 'an urgent alert is never removed while its item still waits', // F15, F20
+      'It leaves the urgent alerts', // F2: Mark all read
+      'address.txt', 'On your network'); // F17
+    lacks(doc, name, 'coordinator and CEO still manage people', 'at most 300 are kept per person');
+  }
+  has(u, 'UPDATE-HOW-TO.txt', 'Tell each person whose address you changed', 'and the same password', // F16
+    'Only do this when the address is right', 'for-each-computer\\address.txt', 'On your network', // F17
+    'any email address can sign in again', 'clears by itself the urgent alerts'); // F21 rollback notes
+  has(g, 'DentFlow Guide.docx', 'Tell each person whose address you changed', 'Only do this when the address is right', 'any email address sign in',
+    'First, the day before: do the two “The day before” items', // F23
+    'Save anyway'); // F22
+  // F23: the pointer is the first line of "Update day, step by step"
+  const steps = g.slice(g.indexOf('Update day, step by step'));
+  assert.match(steps, /^Update day, step by step First, the day before:/);
+  const t = squash(read('docs/release/1.2.0-test-report.md'));
+  has(t, 'test report', 'Tell each person whose address you changed', 'address.txt', 'not on the demo', '(@mk-roots.com or @dentflow.local)'); // F16, F17, F18
+  lacks(t, 'test report', '(any other address is refused)');
+});
+
+test('final review F13, F14: the release notes match the typed signatures, the Shared documents switch and the urgent menu count', () => {
+  const n = squash(read('docs/release/1.2.0-release-notes.md'));
+  has(n, 'release notes', 'Plain menu numbers are open problems; a red number in a circle is urgent alerts', 'the stored signature or a newly typed one was used',
+    'without Shared documents it sees no shared documents', 'New typed signatures use the normal light text colour, not gold', 'Mark all read leaves urgent alerts',
+    '1.1 lets any email address sign in', 'marks read the urgent alerts whose item was dealt with on 1.1');
+  lacks(n, 'release notes', 'Menu numbers mean open problems only', 'a fresh drawing', 'without Documents it sees', 'signatures are drawn in gold ink');
+});
+
+test('final review F24: the Guide\'s own title (and so the PDF\'s) is "Roots Guide 1.2.0"', () => {
+  assert.match(guidePart('docProps/core.xml'), /<dc:title>Roots Guide 1\.2\.0<\/dc:title>/);
+  const pdf = fs.readFileSync(file('DentFlow Guide.pdf')).toString('latin1');
+  const utf16 = (s) => 'FEFF' + [...s].map((c) => c.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')).join('');
+  const titled = (s) => pdf.includes(`/Title(${s})`) || pdf.includes(`/Title (${s})`) || pdf.toUpperCase().includes(`/TITLE<${utf16(s)}>`) || pdf.toUpperCase().includes(`/TITLE <${utf16(s)}>`);
+  assert.ok(titled('Roots Guide 1.2.0'), 'the PDF info dictionary is titled "Roots Guide 1.2.0"');
+  assert.ok(!titled('DentFlow Guide 1.2.0'), 'and not "DentFlow Guide 1.2.0"');
+});
+
 // The PDF is exported from the .docx after the README is final: newer than the .docx, and newer than the README's last commit
 // (or, while README.md has uncommitted changes, newer than the file itself).
 function gitBin() {

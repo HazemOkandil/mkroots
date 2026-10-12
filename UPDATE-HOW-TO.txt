@@ -35,9 +35,12 @@ Before you start
    to differ; the tool leaves them out by itself.)
    If it shows anything else, close Roots, don't let staff in, and call the builder.
 9. Go through "BEFORE YOU LET STAFF IN (1.2)" below.
-10. Staff do nothing special. Pages that were left open show "New updates · Refresh":
-   they press Refresh. Nobody needs to force a reload. On phones and home-screen icons:
-   close Roots and open it again.
+10. The first morning after the update, everyone closes Roots or presses F5 once, on every
+   computer. A page left open from the old version keeps the old screens: it cannot show the
+   "New updates" note, and signing or submitting on it stops with "Roots was updated. Press F5
+   to reload this page, then sign again."
+   On phones and home-screen icons: close Roots and open it again.
+   From 1.2 on, after later updates, pages left open show "New updates · Refresh" by themselves.
 
 Never copy dentflow.db on its own, and never while Roots runs. Recent work lives in the
 dentflow.db-wal file next to it. Use Setup > Backup or tools\backup-before-update.bat; they handle this for you.
@@ -54,18 +57,29 @@ The day before:
   ones get theirs about 1 hour after Roots starts. Warn the leads.
 - Check that no staff mailbox address contains an apostrophe (like o'neil@mk-roots.com).
   Roots refuses such an address.
+- Tell everyone: the first morning after the update, close Roots or press F5 once (step 10).
 On update evening, after step 8:
 - Sign in as the coordinator and open Setup > People. Fix every account listed under
   "These accounts can't sign in until their email is changed": only @mk-roots.com
   addresses can sign in now. Someone already signed in on such an account is signed out at
   their next click. (Coordinator accounts can always sign in.)
+- Tell each person whose address you changed: from now on they sign in with the new
+  @mk-roots.com address and the same password. (On a phone, they type the new address
+  instead of picking the old one the phone remembers.)
 - Check that this computer's clock, date and time zone are right. The clean-up of read
   notifications and the 12-hour reminders go by the clock.
 - Setup > Email: a "Send as" saved earlier, such as "MK Roots DentFlow <...>", stays exactly
   as it was saved. Change it to "Roots <...>" if you want mail to come from Roots.
-- Desktop icons and phone home-screen icons keep the old name until they are added again:
-  on each PC double-click for-each-computer\add-dentflow-to-this-computer.bat again (it
-  makes a "Roots" icon and removes the old one); on phones add the icon again.
+- Desktop icons and phone home-screen icons keep the old name until they are added again.
+  Only do this when the address is right; the old icons keep working until then.
+  First check the address: the black Roots window shows it on the line "On your network"
+  (for example http://192.168.1.25:8080). Open for-each-computer\address.txt in your Roots
+  folder with Notepad; it must hold exactly that address (step 6 may have put the one from
+  the package there). Correct it and save if not. Then copy this for-each-computer folder
+  (not an old copy) to the USB stick, and on each PC double-click
+  for-each-computer\add-dentflow-to-this-computer.bat again (it makes a "Roots" icon and
+  removes the old one). Check that the new icon opens Roots before you go to the next PC.
+  On phones add the icon again.
 - Good to know: reset-password.js still says "DentFlow needs Node.js..." on a very old
   Node.js. That one file keeps the old name on purpose.
 
@@ -116,7 +130,11 @@ What to expect on the old version: it calls itself DentFlow again; the new scree
 (urgent alerts, Seen by, the one Papers place, typed signatures, the warm light); read
 notifications that were cleared stay cleared; everyone signs every submission again; lab /
 case jobs are treated like clinic fit-outs; a notification made by 1.2 that points to a
-paper may not open. All of this comes back when 1.2 is installed again.
+paper may not open; any email address can sign in again (only 1.2 keeps to company
+addresses, so fix such accounts again in Setup > People when 1.2 is back). All of this
+comes back when 1.2 is installed again. When it starts again, 1.2 clears by itself the
+urgent alerts about work that was dealt with on the old version; urgent alerts about work
+that still waits show again until they are opened.
 
 Restoring the database itself from the backup (going back to exactly the state before the
 update) loses everything entered since the update. It is only needed if the database itself

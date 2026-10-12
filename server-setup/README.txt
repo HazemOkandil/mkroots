@@ -59,6 +59,10 @@ sudo bash server-setup/install-on-cloud-server.sh flow.mk-roots.com
 It replaces the program files, keeps /opt/dentflow/data untouched (passwords are NOT
 reset when data already exists) and restarts the service. It also rewrites the service
 file and the Caddyfile, so re-apply any change you made to them by hand (e.g. MAX_MEDIA_MB).
+After the update from 1.1 to 1.2, everyone closes Roots or presses F5 once, the first morning:
+a page left open from 1.1 cannot show the "New updates" note, and signing on it answers
+"Roots was updated. Press F5 to reload this page, then sign again." From 1.2 on, the note
+appears by itself.
 
 Marketing videos and disk space
 -------------------------------
@@ -78,7 +82,8 @@ Email
 The company mail is Zoho Mail: Setup > Email, server smtp.zoho.com, port 587, Security "STARTTLS - port 587".
 (Many cloud providers, Hetzner included, block ports 25 and 465; 587 with STARTTLS works.)
 Only company addresses (Setup > Email > Company email domains, default mk-roots.com) can be used for
-accounts and sign in; coordinator accounts always can.
+accounts and sign in; coordinator accounts always can. Before a shorter list is saved, Setup says how many
+accounts it would sign out and asks first.
 
 Switches (environment variables)
 --------------------------------
