@@ -19,6 +19,7 @@ Western digits, plain words.
 | C8 | **"Seen by"** on requests, problems, submissions and papers/files: shown to the sender, the leads of the departments involved, the coordinator and the CEO. |
 | C9 | Marketing can add the **link of a podcast episode**. |
 | C10 | **Documents and Papers merge** into one section called **Papers**. |
+| C12 | (2026-10-12) The app is renamed **Roots** (was DentFlow) everywhere people see it. Technical names (folders, file names, cookies, headers, env vars, package file name) stay. |
 | C11 | Visibility is unchanged: a department sees its own work and what is requested of it; the coordinator and CEO see everything. Every new feature above follows this. |
 
 ## C1 Typed signature
