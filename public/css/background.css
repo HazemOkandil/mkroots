@@ -1,0 +1,82 @@
+/* DentFlow background, acceptance round 1 C6: the owner's pick, option B "Warm light" (preview: design/app-bg/b.html, bg-b.css).
+   Two soft light fields behind the signed-in app (never the sign-in page, Finance's own full page, a dialog or a drawer):
+   - a broad umber glow low on the left, like light bounced off a warm floor;
+   - the light of a six-pane window falling across the top right, its mullions just readable.
+   background.js adds the layer while the app shell is on screen and sets two classes on <html>:
+     bg-anim   - the light may move (added once motion is wanted; with the switch turned off it freezes where it is)
+     bg-paused - frozen right now ("Background animation" off in My account, or the tab is hidden)
+   Without bg-anim (the switch off at load, or prefers-reduced-motion) it is a still picture, never nothing. The reduced-motion reset in
+   components.css also stops it, so nothing here carries !important.
+   The layer is fixed at z-index -1 in the page's own stacking context: the body's background is painted on the canvas below it, and the rail,
+   the top bar, panels and cards (all solid) are painted above it, so the light shows only in the gaps. No stacking context is added to the app.
+   Only transform and opacity move. The soft edges are gradients and masks painted once, never a blur (the one allowed gradient, see
+   tests/unit/design-rules.test.mjs). Contrast: even where both fields peak on the same spot the page reaches only #3A2E21, so muted text
+   (#A39A8C) stays at 4.7:1 or better; usually the two never meet and it stays above 5:1. The window light is warm (near the gold), so it is
+   kept at 12% strength at most. */
+
+.app-bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; contain: strict; --warm: 214, 172, 112; --umber: 150, 98, 48; }
+
+/* the broad field */
+.app-bg .bg-field {
+  position: absolute;
+  width: 120vmax;
+  height: 120vmax;
+  left: calc(var(--rail) + 18vw - 60vmax);
+  top: calc(92vh - 60vmax);
+  background: radial-gradient(closest-side,
+    rgba(var(--umber), .13) 0%, rgba(var(--umber), .1) 22%, rgba(var(--umber), .062) 45%,
+    rgba(var(--umber), .03) 66%, rgba(var(--umber), .01) 84%, rgba(var(--umber), 0) 100%);
+  will-change: transform, opacity;
+}
+
+/* the window: a slanted patch of six soft panes (a still skew on the frame; the light inside moves) */
+.app-bg .bg-window {
+  position: absolute;
+  width: 70vmax;
+  height: 48vmax;
+  right: -14vmax;
+  top: -3vmax;
+  transform: rotate(-8deg) skewX(-24deg);
+}
+.app-bg .bg-panes {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-rows: repeat(2, 1fr);
+  gap: .8vmax /* off-scale: the mullions between the panes, sized with the window */;
+  will-change: transform, opacity;
+}
+.app-bg .bg-panes > i {
+  display: block;
+  background: rgba(var(--warm), var(--a, .1));
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 36%, #000 64%, transparent), linear-gradient(180deg, transparent, #000 32%, #000 68%, transparent);
+  -webkit-mask-composite: source-in;
+          mask-image: linear-gradient(90deg, transparent, #000 36%, #000 64%, transparent), linear-gradient(180deg, transparent, #000 32%, #000 68%, transparent);
+          mask-composite: intersect;
+}
+/* the light is strongest nearest the window (top right) and falls off away from it */
+.app-bg .bg-panes > i:nth-child(1) { --a: .075; }
+.app-bg .bg-panes > i:nth-child(2) { --a: .1; }
+.app-bg .bg-panes > i:nth-child(3) { --a: .12; }
+.app-bg .bg-panes > i:nth-child(4) { --a: .05; }
+.app-bg .bg-panes > i:nth-child(5) { --a: .068; }
+.app-bg .bg-panes > i:nth-child(6) { --a: .085; }
+
+/* motion: the window light creeps across as the sun moves (96 s, 120 s); both fields breathe on unrelated cycles (27 s, 19 s) */
+html.bg-anim .app-bg .bg-field { animation: bg-drift-field 96s ease-in-out infinite alternate, bg-breathe-field 27s ease-in-out infinite alternate; }
+html.bg-anim .app-bg .bg-panes { animation: bg-drift-window 120s ease-in-out infinite alternate, bg-breathe-window 19s ease-in-out infinite alternate; }
+html.bg-paused .app-bg .bg-field, html.bg-paused .app-bg .bg-panes { animation-play-state: paused; }
+@keyframes bg-drift-field { from { transform: translate3d(-4vw, 3vh, 0); } to { transform: translate3d(5vw, -4vh, 0); } }
+@keyframes bg-drift-window { from { transform: translate3d(5vmax, -2vmax, 0); } to { transform: translate3d(-7vmax, 3vmax, 0); } }
+@keyframes bg-breathe-field { from { opacity: .62; } to { opacity: 1; } }
+@keyframes bg-breathe-window { 0% { opacity: 1; } 55% { opacity: .7; } 100% { opacity: .9; } }
+
+@media (max-width: 960px) {
+  .app-bg .bg-field { left: calc(18vw - 60vmax); } /* the menu is folded away */
+}
+/* phones: half as busy - the window light only, larger and a little brighter at its heart */
+@media (max-width: 760px) {
+  .app-bg .bg-field { display: none; }
+  .app-bg .bg-window { width: 150vw; height: 105vw; right: -40vw; top: -10vw; }
+}

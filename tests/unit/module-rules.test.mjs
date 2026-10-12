@@ -9,9 +9,10 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PUB = path.join(ROOT, 'public'), JS = path.join(PUB, 'js');
-// The area modules (F7). signin.js (decorative, loaded with a guarded dynamic import) and access.js (wired through HOOKS from main.js) are not areas.
+// The area modules (F7). signin.js (decorative, loaded with a guarded dynamic import), access.js and background.js (C6; both wired through
+// HOOKS from main.js) are not areas.
 const AREA = ['shell', 'notifications', 'overview', 'dept', 'projects', 'requests', 'accounting', 'finance', 'marketing', 'setup', 'upload'].map((m) => `./${m}.js`);
-const NOT_FROM_CORE = [...AREA, './signin.js', './access.js'];
+const NOT_FROM_CORE = [...AREA, './signin.js', './access.js', './background.js'];
 
 const jsFiles = () => fs.readdirSync(JS).filter((f) => f.endsWith('.js'));
 const read = (f) => fs.readFileSync(path.join(JS, f), 'utf8');

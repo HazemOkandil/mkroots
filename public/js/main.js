@@ -13,6 +13,7 @@ import './marketing.js';
 import './setup.js';
 import './upload.js';
 import './access.js'; // sign-in loss: registers HOOKS.isCloudExpiry / handleExpiry / clearExpiry (not an area module)
+import './background.js'; // C6: the warm light behind the signed-in app; registers HOOKS.bgMotion (not an area module)
 
 await boot();
 startPolling();

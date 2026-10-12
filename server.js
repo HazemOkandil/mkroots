@@ -425,7 +425,7 @@ const project = (id) => q.get(`SELECT * FROM projects WHERE id=?`, id) || notFou
 // A6: an archived project accepts no new work. Reading, removing own work and restoring stay on project().
 const assertLive = (p) => { if (p.archived) throw new HttpError(409, 'This project is archived. Ask the coordinator to restore it first.'); return p; };
 const liveProject = (id) => assertLive(project(id));
-const publicUser = (u) => u && ({ id: u.id, name: u.name, email: u.email, role: u.role, department_id: u.department_id, active: u.active, must_change_password: u.must_change_password, email_notify: u.email_notify, phone: u.phone || '', sound_alerts: u.sound_alerts === 0 ? 0 : 1 }); // sound_alerts NULL means on
+const publicUser = (u) => u && ({ id: u.id, name: u.name, email: u.email, role: u.role, department_id: u.department_id, active: u.active, must_change_password: u.must_change_password, email_notify: u.email_notify, phone: u.phone || '', sound_alerts: u.sound_alerts === 0 ? 0 : 1, bg_motion: u.bg_motion === 0 ? 0 : 1 }); // sound_alerts and bg_motion: NULL means on
 
 // ---------------------------------------------------------------- migrations (safe on every start)
 const hasCol = (t, c) => q.all(`PRAGMA table_info(${t})`).some((r) => r.name === c);
@@ -443,6 +443,8 @@ addCol('requests', 'done_file_id', 'INTEGER REFERENCES files(id) ON DELETE SET N
 // submission the row is about, so opening that item marks it read. users.sound_alerts: NULL (on) or 0/1, "Sound for urgent alerts" in My account.
 addCol('notifications', 'major', 'INTEGER'); addCol('notifications', 'entity_type', 'TEXT'); addCol('notifications', 'entity_id', 'INTEGER');
 addCol('users', 'sound_alerts', 'INTEGER');
+// Acceptance round 1, C6: users.bg_motion = NULL (on) or 0/1, "Background animation" in My account (off: the background stays a still picture).
+addCol('users', 'bg_motion', 'INTEGER');
 // Acceptance round 1, C1: signature_name = the name typed to sign (NULL for drawn 1.1 and demo signatures). The PNG stays in `signature`.
 addCol('project_members', 'signature_name', 'TEXT'); addCol('submissions', 'signature_name', 'TEXT');
 // signature_name_at = the signed_at the typed name was given with. 1.1 (after a rollback) re-signs without knowing these columns: it changes
@@ -842,6 +844,7 @@ route('PATCH', '/api/me', (ctx) => {
   if (ctx.body.email_notify !== undefined) q.run(`UPDATE users SET email_notify=? WHERE id=?`, ctx.body.email_notify ? 1 : 0, ctx.user.id);
   if (ctx.body.phone !== undefined) q.run(`UPDATE users SET phone=? WHERE id=?`, str(ctx.body.phone, 40), ctx.user.id);
   if (ctx.body.sound_alerts !== undefined) q.run(`UPDATE users SET sound_alerts=? WHERE id=?`, ctx.body.sound_alerts ? 1 : 0, ctx.user.id); // C7: "Sound for urgent alerts"
+  if (ctx.body.bg_motion !== undefined) q.run(`UPDATE users SET bg_motion=? WHERE id=?`, ctx.body.bg_motion ? 1 : 0, ctx.user.id); // C6: "Background animation"
   return { ok: true };
 });
 route('POST', '/api/me/password', async (ctx) => {

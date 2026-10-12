@@ -362,7 +362,9 @@ test('Papers rows line up; the Add device dialog has labels above fields and its
 });
 
 // ------------------------------------------------------------------------------------------------ motion
-const DURATIONS = `[...document.querySelectorAll('body, body *')].flatMap((e) => { const cs = getComputedStyle(e); return [['t', cs.transitionDuration], ['a', cs.animationName === 'none' ? '0s' : cs.animationDuration]].flatMap(([k, v]) => v.split(',').map((x) => [k, parseFloat(x) * (x.trim().endsWith('ms') ? 0.001 : 1), e.tagName.toLowerCase() + '.' + String(e.className)])); })`;
+// The owner's background (C6, Task A9: 96 s and 120 s drifts behind the panels) is the one approved exception besides the sign-in artwork;
+// background.check.mjs checks its motion (paused when hidden, still with reduced motion or the switch off), so its layer is left out here.
+const DURATIONS = `[...document.querySelectorAll('body, body *')].filter((e) => !e.closest('.app-bg')).flatMap((e) => { const cs = getComputedStyle(e); return [['t', cs.transitionDuration], ['a', cs.animationName === 'none' ? '0s' : cs.animationDuration]].flatMap(([k, v]) => v.split(',').map((x) => [k, parseFloat(x) * (x.trim().endsWith('ms') ? 0.001 : 1), e.tagName.toLowerCase() + '.' + String(e.className)])); })`;
 test('motion: 150-200 ms only; the drawer animates when it opens, not on a tab change; reduced motion turns it all off', async () => {
   const page = await openApp(demo, 'admin');
   try {

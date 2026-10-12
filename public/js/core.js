@@ -14,7 +14,8 @@ export const HOOKS = {}; // leaveFinance() (finance.js), afterRender() (shell.js
 // isCloudExpiry(res, err), handleExpiry(kind), clearExpiry() (access.js: sign-in loss, see sessionEnded),
 // majorAlerts(root) (notifications.js, C7: called after every drawing of the page or the drawer with what was drawn, and with null when
 // nobody is signed in; it watches the rows now drawn, which count as opened once really looked at (ruling R5), and keeps the banner and menu count current),
-// watchOpened(el, type, id) (notifications.js, R5: the shared "opened" helper), seenRedrawn(root) (requests.js, C8: focus back on an open "Seen by" button)
+// watchOpened(el, type, id) (notifications.js, R5: the shared "opened" helper), seenRedrawn(root) (requests.js, C8: focus back on an open "Seen by" button),
+// bgMotion() (background.js, C6: the "Background animation" switch changed; the light moves or stands still at once)
 
 // ---------------------------------------------------------------- utilities
 export const $ = (s, r = document) => r.querySelector(s);

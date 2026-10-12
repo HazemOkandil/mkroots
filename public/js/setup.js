@@ -1,5 +1,5 @@
 /* DentFlow Setup (people, checklist items, departments and tools, email, backup, access, branding) and My account. */
-import { S, VIEWS, ACT, FORM, api, modal, confirmModal, confirmLeave, discardEdits, formDirty, toast, errToast, reload, renderView, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
+import { S, VIEWS, ACT, FORM, HOOKS, api, modal, confirmModal, confirmLeave, discardEdits, formDirty, toast, errToast, reload, renderView, after, refreshMe, loadBranding, isAdmin, deptOf, MODULE_INFO } from './core.js';
 import { esc, ago, ROLE, icon } from './format.js';
 import { deptOptions } from './dept.js';
 import { dropzone } from './upload.js';
@@ -156,7 +156,8 @@ Object.assign(ACT, {
   'new-user': () => modal(userForm(null)),
   'my-account': () => modal(`<h2>My account</h2><p class="lead">${esc(S.me.name)} · ${esc(S.me.email)}</p>
     <form data-form="my-prefs" class="mb-16 row wrap gap-24"><label class="check"><input type="checkbox" name="email_notify" ${S.me.email_notify ? 'checked' : ''}> Email me my notifications</label>
-      <label class="check"><input type="checkbox" name="sound_alerts" ${S.me.sound_alerts === 0 ? '' : 'checked'}> Sound for urgent alerts</label></form>
+      <label class="check"><input type="checkbox" name="sound_alerts" ${S.me.sound_alerts === 0 ? '' : 'checked'}> Sound for urgent alerts</label>
+      <label class="check"><input type="checkbox" name="bg_motion" ${S.me.bg_motion === 0 ? '' : 'checked'}> Background animation</label></form>
     <form data-form="my-phone" class="mb-16"><label class="field"><span>Phone (shown to your team)</span><input class="input" name="phone" type="tel" maxlength="40" value="${esc(S.me.phone || '')}" placeholder="+20 …" autocomplete="tel"></label><div class="form-error"></div><div class="form-actions"><button class="btn sm" type="submit">Save phone</button></div></form>
     <form data-form="change-password"><h3 class="mb-12">Change password</h3>${PW_FIELDS}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button><button class="btn primary" type="submit">Save password</button></div></form>`),
   // Remove, Restore and Add department redraw the page, so unsaved department changes are asked about first (the leave question)
@@ -189,11 +190,13 @@ Object.assign(ACT, {
 Object.assign(FORM, {
   'change-password': async (f, d) => { if (d.next !== d.next2) throw new Error('The two passwords are not the same.'); await api.post('/api/me/password', { current: d.current, next: d.next }); after('Password changed', () => {}); },
   'my-phone': async (f, d) => { const v = String(d.phone || '').trim().slice(0, 40); await api.patch('/api/me', { phone: v }); S.me.phone = v; toast(v ? 'Phone saved' : 'Phone removed'); },
-  // My account switches save at once; only the one that changed is sent (C7 added "Sound for urgent alerts" beside the email switch)
+  // My account switches save at once; only the one that changed is sent (C7 added "Sound for urgent alerts" beside the email switch, C6
+  // "Background animation": off leaves the background as a still picture, at once and on every later visit)
   'my-prefs': async (f) => {
-    const mail = f.querySelector('[name=email_notify]').checked ? 1 : 0, sound = f.querySelector('[name=sound_alerts]').checked ? 1 : 0;
+    const mail = f.querySelector('[name=email_notify]').checked ? 1 : 0, sound = f.querySelector('[name=sound_alerts]').checked ? 1 : 0, motion = f.querySelector('[name=bg_motion]').checked ? 1 : 0;
     if (mail !== (S.me.email_notify ? 1 : 0)) { await api.patch('/api/me', { email_notify: mail }); S.me.email_notify = mail; toast(mail ? 'Emails on' : 'Emails off'); }
     if (sound !== (S.me.sound_alerts === 0 ? 0 : 1)) { await api.patch('/api/me', { sound_alerts: sound }); S.me.sound_alerts = sound; toast(sound ? 'Sound on for urgent alerts' : 'Sound off for urgent alerts'); }
+    if (motion !== (S.me.bg_motion === 0 ? 0 : 1)) { await api.patch('/api/me', { bg_motion: motion }); S.me.bg_motion = motion; HOOKS.bgMotion?.(); toast(motion ? 'Background animation on' : 'Background animation off'); }
   },
   'settings-email': async (f, d) => { d.smtp_strict = f.querySelector('[name=smtp_strict]').checked ? '0' : '1'; if (!d.smtp_pass) delete d.smtp_pass; await api.patch('/api/settings', d); toast('Saved'); reload(); },
   'settings-email2': async (f, d) => { const types = ['requests', 'problems', 'submissions', 'file_access', 'updates'].filter((k) => f.querySelector(`[name=type_${k}]`).checked); const r = await api.patch('/api/settings', { email_domains: d.email_domains, public_url: d.public_url, email_types: types.join(',') });
@@ -231,7 +234,7 @@ Object.assign(FORM, {
 document.addEventListener('change', (ev) => {
   const t = ev.target;
   // My account: the email switch saves at once (a delegated listener; no inline handler, so a strict CSP allows it)
-  if (t.matches('form[data-form="my-prefs"] input[name="email_notify"], form[data-form="my-prefs"] input[name="sound_alerts"]')) t.form.requestSubmit();
+  if (t.matches('form[data-form="my-prefs"] input[name="email_notify"], form[data-form="my-prefs"] input[name="sound_alerts"], form[data-form="my-prefs"] input[name="bg_motion"]')) t.form.requestSubmit();
   // a coordinator or the CEO needs no department
   if (t.matches('form select[name=role]')) { const wrap = t.closest('form').querySelector('[data-dept-field]'); if (wrap) wrap.classList.toggle('hide', t.value === 'admin' || t.value === 'ceo'); }
 });

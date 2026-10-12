@@ -13,7 +13,7 @@ import { icon } from '../../public/js/format.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PUB = path.join(ROOT, 'public'), CSS = path.join(PUB, 'css');
 const EXEMPT = new Set(['signin.css']);
-const SPLIT = ['tokens.css', 'components.css', 'shell.css', 'projects.css', 'accounting.css', 'finance.css', 'marketing.css', 'setup.css'];
+const SPLIT = ['tokens.css', 'components.css', 'shell.css', 'projects.css', 'accounting.css', 'finance.css', 'marketing.css', 'setup.css', 'background.css'];
 
 const readCss = (f) => fs.readFileSync(path.join(CSS, f), 'utf8');
 const cssNames = fs.existsSync(CSS) ? fs.readdirSync(CSS).filter((f) => f.endsWith('.css')) : [];
@@ -143,15 +143,70 @@ test('spacing on the scale', () => {
   assert.equal(onScale('0 var(--sp-16) 4px'), true); assert.equal(onScale('10px 18px'), false); assert.equal(onScale('-4px auto'), true);
 });
 
+// C6 (acceptance round 1, Task A9): the background the owner picked, option B "Warm light", is the one exception to "no gradients". Its soft
+// edges are a radial gradient (the broad field) and the linear-gradient masks of the six window panes, painted once and never blurred. The
+// allow-list is as narrow as it can be: only in background.css, only in a background or mask-image declaration, and only in a rule whose every
+// selector styles a part of the .app-bg layer. A gradient anywhere else, in background.css or in any other file, still fails.
+const BG_FILE = 'background.css';
+const BG_GRADIENT_PROPS = /^(?:background|background-image|mask-image|-webkit-mask-image)$/;
+const bgLayerSel = (s) => /^\.app-bg(?:$|[\s.:[])/.test(s);
+function withoutBgGradients(f, css) {
+  if (f !== BG_FILE) return css;
+  return rulesOf(css).map(({ sels, body }) => {
+    const keep = sels.length && sels.every(bgLayerSel) ? body.split(';').filter((d) => !(BG_GRADIENT_PROPS.test(d.split(':')[0].trim()) && /gradient\(/.test(d))).join(';') : body;
+    return `${sels.join(', ')} {${keep}}`;
+  }).join('\n');
+}
+
 test('no gradients, glow, serif, uppercase eyebrows, data: urls', () => {
   assert.ok(files.length >= 7, files.map((x) => x[0]).join(', '));
-  for (const [f, css] of files) {
+  for (const [f, raw] of files) {
+    const css = withoutBgGradients(f, raw);
     const hit = (re) => { const m = re.exec(css); return m ? css.slice(Math.max(0, m.index - 60), m.index + 60) : null; };
     assert.equal(hit(/gradient\(|text-transform:\s*uppercase|Playfair|Cormorant|serif"|url\(\s*["']?data:/i), null, f);
     // (the brief's /box-shadow:\s*(?!none|0 0 0 \d+px)/ lets \s* match nothing and so flags every allowed value; the space goes inside the look-ahead)
     assert.equal(hit(/box-shadow:(?!\s*(?:none|0 0 0 \d+px))/), null, f);
     assert.equal(hit(/text-shadow:(?!\s*none)|drop-shadow\(/), null, f);
   }
+});
+
+// C6 (Task A9): the background layer itself. Faint (gold-like light only at low strength), muted text still AA where both lights peak on the
+// same spot (the preview measured 4.7:1), only transform and opacity animated, no blur or backdrop-filter, never in the way of a click.
+test('C6 background: faint, AA for muted text at the brightest spot, transform and opacity only, no blur', () => {
+  const css = files.find(([f]) => f === BG_FILE)?.[1];
+  assert.ok(css, `public/css/${BG_FILE} exists and is checked`);
+  const clean = css.replace(/\/\*[\s\S]*?\*\//g, ' ');
+  const rgbVar = (name) => { const m = new RegExp(`--${name}:\\s*(\\d+),\\s*(\\d+),\\s*(\\d+);`).exec(clean); assert.ok(m, `--${name} is an "r, g, b" triplet`); return [+m[1], +m[2], +m[3]]; };
+  const warm = rgbVar('warm'), umber = rgbVar('umber');
+  // every strength the two lights are painted with: rgba(var(--warm|--umber), a) and the panes' --a
+  const alphas = (name) => [...clean.matchAll(new RegExp(`rgba\\(var\\(--${name}\\),\\s*(?:var\\(--a,\\s*)?([\\d.]+)`, 'g'))].map((m) => +m[1]);
+  const paneA = [...clean.matchAll(/--a:\s*([\d.]+)/g)].map((m) => +m[1]);
+  const warmMax = Math.max(...alphas('warm'), ...paneA), umberMax = Math.max(...alphas('umber'));
+  assert.ok(alphas('warm').length >= 1 && paneA.length === 6 && alphas('umber').length >= 5, `found warm ${alphas('warm')} panes ${paneA} umber ${alphas('umber')}`);
+  // the window light is gold-like (within 30 of #C9A46C): allowed only at very low strength
+  assert.ok(Math.hypot(...warm.map((x, i) => x - GOLDS[0][i])) <= 30, 'the window light is the warm, gold-like one');
+  assert.ok(warmMax <= 0.12, `the window light is at most 12% strong (${warmMax})`);
+  assert.ok(umberMax <= 0.13, `the umber field is at most 13% strong (${umberMax})`);
+  // worst case: both lights at full strength on the same pixel of the page
+  const peak = over(`rgba(${warm.join(', ')}, ${warmMax})`, `rgb(${over(`rgba(${umber.join(', ')}, ${umberMax})`, TOKENS.page).slice(0, 3).map((x) => x.toFixed(3)).join(', ')})`);
+  const c = contrast(TOKENS.muted, peak);
+  assert.ok(c >= 4.7, `muted text on the brightest background pixel: ${c.toFixed(2)}:1 (the preview measured 4.7:1)`);
+  assert.ok(contrast(TOKENS.text, peak) >= 7, 'body text is far above that');
+  // only transform and opacity move; nothing blurs; the reduced-motion reset in components.css is not overridden (no !important)
+  const frames = [...clean.matchAll(/@keyframes\s+([\w-]+)\s*\{((?:[^{}]*\{[^{}]*\})*)\s*\}/g)];
+  assert.ok(frames.length >= 4, `found ${frames.length} keyframes`);
+  for (const [, name, body] of frames) for (const [p] of declsOf(body)) assert.match(p, /^(transform|opacity)$/, `@keyframes ${name} animates ${p}`);
+  assert.doesNotMatch(clean, /backdrop-filter|(?:^|[\s;{])filter\s*:|blur\(/, 'no blur and no backdrop-filter');
+  assert.doesNotMatch(clean, /!important/, 'prefers-reduced-motion (components.css) still stops it');
+  assert.match(clean, /\.app-bg\s*\{[^}]*pointer-events:\s*none/, 'never in the way of a click');
+  assert.match(clean, /\.app-bg\s*\{[^}]*position:\s*fixed/);
+  // the two drifts and the two breaths of the preview: 96 s and 120 s, 27 s and 19 s
+  for (const s of ['96s', '120s', '27s', '19s']) assert.match(clean, new RegExp(`animation:[^;]*\\b${s}\\b`), `a ${s} cycle`);
+  // the allow-list above lets nothing else through
+  assert.match(withoutBgGradients(BG_FILE, '.x { background: linear-gradient(red, blue); }'), /gradient\(/, 'a gradient outside the layer is still caught');
+  assert.match(withoutBgGradients(BG_FILE, '.app-bg .field { color: red; border-image: linear-gradient(red, blue) 1; }'), /gradient\(/, 'another property is still caught');
+  assert.doesNotMatch(withoutBgGradients(BG_FILE, '.app-bg .field { background: radial-gradient(red, blue); }'), /gradient\(/);
+  assert.match(withoutBgGradients('shell.css', '.app-bg .field { background: radial-gradient(red, blue); }'), /gradient\(/, 'only in background.css');
 });
 
 test('F32: no --serif token, no var(--serif), Playfair or Cormorant anywhere in public/', () => {
