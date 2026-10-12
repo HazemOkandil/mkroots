@@ -1,14 +1,14 @@
 /* DentFlow background, acceptance round 1 C6: the owner's pick, option B "Warm light" (preview: design/app-bg/b.html, bg-b.css).
-   Two soft light fields behind the signed-in app (never the sign-in page, Finance's own full page, a dialog or a drawer):
+   Two soft light fields behind the signed-in app, Finance's own full page included (never the sign-in page, nor inside a dialog or a drawer):
    - a broad umber glow low on the left, like light bounced off a warm floor;
    - the light of a six-pane window falling across the top right, its mullions just readable.
-   background.js adds the layer while the app shell is on screen and sets two classes on <html>:
+   background.js adds the layer while the app shell or the Finance page is on screen and sets two classes on <html>:
      bg-anim   - the light may move (added once motion is wanted; with the switch turned off it freezes where it is)
      bg-paused - frozen right now ("Background animation" off in My account, or the tab is hidden)
    Without bg-anim (the switch off at load, or prefers-reduced-motion) it is a still picture, never nothing. The reduced-motion reset in
    components.css also stops it, so nothing here carries !important.
    The layer is fixed at z-index -1 in the page's own stacking context: the body's background is painted on the canvas below it, and the rail,
-   the top bar, panels and cards (all solid) are painted above it, so the light shows only in the gaps. No stacking context is added to the app.
+   the top bar, panels and cards (all solid; in Finance its side menu and .fp panels) are painted above it, so the light shows only in the gaps. No stacking context is added to the app.
    Only transform and opacity move. The soft edges are gradients and masks painted once, never a blur (the one allowed gradient, see
    tests/unit/design-rules.test.mjs). Contrast: even where both fields peak on the same spot the page reaches only #3A2E21, so muted text
    (#A39A8C) stays at 4.7:1 or better; usually the two never meet and it stays above 5:1. The window light is warm (near the gold), so it is

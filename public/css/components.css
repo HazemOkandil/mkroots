@@ -177,8 +177,10 @@ td.muted { color: var(--muted); }
 .tabs-arrow { display: none; }
 @media (min-width: 961px) { .tabs { flex-wrap: wrap; overflow-x: visible; } }
 @media (max-width: 960px) {
-  .tabs-bar.overflows > .tabs { padding: 0 var(--sp-32); scroll-padding: 0 var(--sp-32); }
-  .tabs-bar.overflows > .tabs-arrow { display: grid; place-items: center; position: absolute; top: 0; bottom: 1px; width: 32px; padding: 0; z-index: 1; border: 0; border-radius: 0; background: var(--page); color: var(--text); transition: color var(--dur-fast); }
+  /* the strip is clipped to the space between the two arrows, so a label never slides under one; the arrows themselves are see-through (the
+     page and the background light show, no solid squares) and draw the strip's hairline that the clip takes away (C6 fix round 1, M1) */
+  .tabs-bar.overflows > .tabs { padding: 0 var(--sp-32); scroll-padding: 0 var(--sp-32); clip-path: inset(0 var(--sp-32)); }
+  .tabs-bar.overflows > .tabs-arrow { display: grid; place-items: center; position: absolute; top: 0; bottom: 0; width: 32px; padding: 0; z-index: 1; border: 0; border-bottom: 1px solid var(--hairline); border-radius: 0; background: transparent; color: var(--text); transition: color var(--dur-fast); }
   .drawer .tabs-bar.overflows > .tabs-arrow { background: var(--panel); }
   .tabs-arrow.prev { left: 0; } .tabs-arrow.next { right: 0; }
   [dir="rtl"] .tabs-arrow.prev { left: auto; right: 0; } [dir="rtl"] .tabs-arrow.next { right: auto; left: 0; }

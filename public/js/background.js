@@ -1,7 +1,8 @@
 /* DentFlow background, acceptance round 1 C6: the owner's option B, "Warm light" (styles in /css/background.css).
    One layer, made once and kept for the whole visit, so a page change never restarts the light. It is on the page only while the signed-in
-   app shell is (#app > .shell): never on the sign-in or choose-a-password page, nor on Finance's own full page. #app is redrawn as a whole on
-   every page change, so one MutationObserver on its direct children (not its subtree) follows every way in and out, sign-out included.
+   app is: the app shell (#app > .shell) or Finance's own full page (#app > .fin, the same look; fix round 1, I1), never the sign-in or
+   choose-a-password page. #app is redrawn as a whole on every page change, so one MutationObserver on its direct children (not its subtree)
+   follows every way in and out, sign-out included; going to and from Finance keeps the same layer, so the light carries on there too.
    Motion, as two classes on <html> (no style="" anywhere, so a strict CSP allows it):
      bg-anim   - the light may move. Added once motion is wanted, never removed: switching it off freezes the light where it is.
      bg-paused - frozen right now: "Background animation" is off in My account (users.bg_motion = 0), or the tab is hidden.
@@ -29,7 +30,7 @@ function applyMotion() {
 
 function sync() {
   const app = document.getElementById('app');
-  const shown = !!(S.me && app && app.querySelector(':scope > .shell'));
+  const shown = !!(S.me && app && app.querySelector(':scope > .shell, :scope > .fin'));
   if (shown && !(layer && layer.isConnected)) { layer = layer || build(); document.body.appendChild(layer); }
   else if (!shown && layer && layer.isConnected) layer.remove();
   applyMotion();

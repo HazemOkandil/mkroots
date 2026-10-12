@@ -33,6 +33,32 @@ const LAYER = `(() => { const l = document.querySelectorAll('.app-bg'); const e 
   return { count: l.length, connected: e.isConnected, parent: e.parentElement === document.body, aria: e.getAttribute('aria-hidden'), pe: cs.pointerEvents, pos: cs.position, z: cs.zIndex, display: cs.display,
     inside: !!e.closest('#app, #modal-root, #drawer-root'), style: e.hasAttribute('style') || !!e.querySelector('[style]'),
     field: getComputedStyle(e.querySelector('.bg-field')).display, window: getComputedStyle(e.querySelector('.bg-window')).display, panes: e.querySelectorAll('.bg-panes > i').length }; })()`;
+// Every piece of text in the page that is not on a solid surface (a panel, card, button, input …) sits over the light. Its contrast is taken
+// against the brightest the light can ever make the page: both fields at full strength on the same pixel (umber 13 % over the page, then the
+// warm window 12 % over that: #3A2E21 on the standard page), with any see-through tints of its own boxes laid on top. AA: 4.5:1, or 3:1 for
+// large text (24 px, or 18.66 px bold). Disabled controls and hidden parts are left out, as WCAG does.
+const TEXT_OVER_LIGHT = `(() => {
+  const rgba = (c) => { const m = /rgba?\\(([^)]+)\\)/.exec(c); if (!m) return [0, 0, 0, 0]; const p = m[1].split(',').map((x) => parseFloat(x)); return [p[0], p[1], p[2], p.length > 3 ? p[3] : 1]; };
+  const over = (t, b) => [0, 1, 2].map((i) => t[i] * t[3] + b[i] * (1 - t[3])).concat(1);
+  const lin = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; };
+  const lum = (c) => 0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2]);
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const page = rgba(getComputedStyle(document.body).backgroundColor);
+  const peak = over([214, 172, 112, 0.12], over([150, 98, 48, 0.13], page));
+  const out = []; let n = 0;
+  for (const el of document.querySelectorAll('#app *')) {
+    if (![...el.childNodes].some((t) => t.nodeType === 3 && t.data.trim())) continue;
+    const r = el.getBoundingClientRect(); if (!r.width || !r.height || el.closest('[aria-hidden="true"], :disabled, [hidden]')) continue;
+    const cs = getComputedStyle(el); if (cs.visibility !== 'visible' || +cs.opacity === 0) continue;
+    const chain = []; let solid = false;
+    for (let a = el; a && a !== document.body; a = a.parentElement) { const bg = rgba(getComputedStyle(a).backgroundColor); if (bg[3] >= 1) { solid = true; break; } if (bg[3] > 0) chain.unshift(bg); }
+    if (solid) continue;
+    let base = peak; for (const bg of chain) base = over(bg, base);
+    const fg = over(rgba(cs.color), base), size = parseFloat(cs.fontSize), large = size >= 24 || (size >= 18.66 && +cs.fontWeight >= 600);
+    const c = ratio(fg, base); n++;
+    if (c < (large ? 3 : 4.5)) out.push(el.tagName.toLowerCase() + '.' + String(el.className) + ' "' + el.textContent.trim().slice(0, 30) + '" ' + cs.color + ' ' + c.toFixed(2));
+  }
+  return { checked: n, low: out, peak: peak.slice(0, 3).map(Math.round) }; })()`;
 const hide = `Object.defineProperty(document, 'hidden', { configurable: true, get: () => true }); document.dispatchEvent(new Event('visibilitychange')); true`;
 const show = `delete document.hidden; document.dispatchEvent(new Event('visibilitychange')); true`;
 
@@ -63,7 +89,7 @@ async function tracePaints(p, during) {
   return n;
 }
 
-test('behind the signed-in app only: not on the sign-in page, not in Finance, not in dialogs; aria-hidden, no clicks, panels solid', { timeout: 120000 }, async () => {
+test('behind the signed-in app only (Finance included): not on the sign-in page, not in dialogs; aria-hidden, no clicks, panels solid', { timeout: 120000 }, async () => {
   const page = await edge.newPage({ width: 1440, height: 900 }); await page.block(FONTS);
   try {
     await page.goto(demo.base + '/');
@@ -118,18 +144,57 @@ test('behind the signed-in app only: not on the sign-in page, not in Finance, no
     await page.waitFor(`location.hash === '#/papers' && !document.querySelector('.drawer')`, 8000);
     const after = await page.eval(`${BG_ANIMS}.map((a) => a.t)`);
     assert.ok(after.length === 4 && after.every((t, i) => t >= before[i]), `carried on: ${before} -> ${after}`);
-    // Finance is its own full page: no background there; back in the app it returns
+    // Finance (its own full page, the same look) has the light too (fix round 1, I1), and it carries on into and out of Finance
+    const intoFin = await page.eval(`${BG_ANIMS}.map((a) => a.t)`);
     await page.eval(`location.hash = '#/finance'`);
     await page.waitFor(`!!document.querySelector('#app .fin')`, 10000);
-    assert.equal((await page.eval(LAYER)).count, 0, 'not on the Finance page');
-    assert.equal(await page.eval(`${BG_ANIMS}.length`), 0);
+    assert.equal((await page.eval(LAYER)).count, 1, 'on the Finance page too');
+    const inFin = await page.eval(`${BG_ANIMS}.map((a) => a.t)`);
+    assert.ok(inFin.length === 4 && inFin.every((t, i) => t >= intoFin[i]), `carried on into Finance: ${intoFin} -> ${inFin}`);
     await page.eval(`location.hash = '#/overview'`);
     await page.waitFor(`!!document.querySelector('#app .shell') && !!document.querySelector('.app-bg')`, 10000);
+    const outFin = await page.eval(`${BG_ANIMS}.map((a) => a.t)`);
+    assert.ok(outFin.length === 4 && outFin.every((t, i) => t >= inFin[i]), `and out of it: ${inFin} -> ${outFin}`);
+    // every piece of text over the light passes AA even where the light is at its brightest
+    await page.settle();
+    const ov = await page.eval(TEXT_OVER_LIGHT);
+    assert.ok(ov.checked >= 10, `checked ${ov.checked} texts`); assert.deepEqual(ov.low, [], 'Overview text over the light');
     // signed out: gone again
     await signOut(page);
     await sleep(300);
     assert.deepEqual(await page.eval(LAYER), { count: 0 }, 'gone after sign-out');
     assert.equal(await page.eval(`${BG_ANIMS}.length`), 0);
+    assert.deepEqual(realErrors(page), []);
+  } finally { await page.close(); }
+});
+
+// fix round 1, I1 (controller ruling): Finance gets the light as well, in both languages; its figures and the accounting tables that sit
+// straight on the page keep AA over the brightest light; the side menu and the panels stay solid.
+test('Finance has the light too, in English and Arabic, and its figures stay AA', { timeout: 120000 }, async () => {
+  const page = await edge.newPage({ width: 1440, height: 900 }); await page.block(FONTS);
+  try {
+    await page.goto(demo.base + '/'); await signIn(page, demo, 'acc');
+    await page.waitFor(`!!document.querySelector('#app .shell, #app .fin')`, 10000);
+    for (const lang of ['en', 'ar']) {
+      for (const sub of ['overview', 'projects', 'journal', 'pnl']) {
+        await page.eval(`location.hash = '#/finance/${sub}'`);
+        await page.waitFor(`!!document.querySelector('#app .fin [data-act=fin-lang][data-v=${lang}]')`, 10000);
+        if (await page.eval(`document.querySelector('#app .fin').getAttribute('lang') !== '${lang}'`)) await page.click(`[data-act=fin-lang][data-v=${lang}]`);
+        await page.waitFor(`document.querySelector('#app .fin')?.getAttribute('lang') === '${lang}' && !document.querySelector('#app .fsk')`, 10000);
+        await page.settle(); await sleep(300);
+        const l = await page.eval(LAYER);
+        assert.equal(l.count, 1, `${sub} ${lang}: the light is there`); assert.equal(l.field, 'block'); assert.equal(l.window, 'block');
+        assert.equal(await running(page), 4, `${sub} ${lang}: moving`);
+        const solid = await page.eval(`[...document.querySelectorAll('.fin-side, .fin .fp')].map((e) => getComputedStyle(e).backgroundColor)`);
+        for (const c of solid) assert.match(c, /^rgb\(\d+, \d+, \d+\)$/, `${sub} ${lang}: the side menu and panels are solid (${solid})`);
+        assert.equal(await page.eval(`['.fin', '.fin-main'].every((s) => getComputedStyle(document.querySelector(s)).backgroundColor === 'rgba(0, 0, 0, 0)')`), true, 'the gaps let it show');
+        const t = await page.eval(TEXT_OVER_LIGHT);
+        assert.ok(t.checked >= 1, `${sub} ${lang}: checked ${t.checked} texts (the title at least)`);
+        assert.deepEqual(t.low, [], `${sub} ${lang}: text over the light (peak rgb(${t.peak}))`);
+        assert.equal(await noHorizontalScroll(page), true, `${sub} ${lang}`);
+        if (sub === 'overview' || sub === 'journal') await page.screenshot(path.join(OUT, `finance-${sub}-${lang}-1440x900.png`));
+      }
+    }
     assert.deepEqual(realErrors(page), []);
   } finally { await page.close(); }
 });
@@ -223,6 +288,41 @@ test('My account: "Background animation" off gives a still picture that stays af
   } finally { await page.close(); }
 });
 
+// fix round 1, M4: a second click inside one round trip, and a refused save. Both clicks land in the same task (box.click() twice), so the
+// second always comes before the first answer. The switch, the stored value and the light must agree at the end, with one request per click.
+test('My account switches: a quick double click and a refused save leave the switch, the account and the light in step', { timeout: 90000 }, async () => {
+  const uid = (await (await as(demo, 'slead')).req('GET', '/api/me')).json.user.id;
+  const stored = (k) => withDb(demo.dataDir, (db) => db.prepare(`SELECT ${k} FROM users WHERE id=?`).get(uid)[k]);
+  const page = await open('slead');
+  try {
+    await page.click('[data-act=my-account]');
+    const box = (k) => `#modal-root form[data-form="my-prefs"] [name=${k}]`;
+    await page.waitFor(`!!document.querySelector('${box('bg_motion')}')`);
+    const patches = () => page.requests.filter((r) => r.method === 'PATCH' && /\/api\/me$/.test(r.url)).length;
+    for (const [k, read] of [['bg_motion', (v) => v], ['sound_alerts', (v) => v], ['email_notify', (v) => v]]) {
+      const before = patches(), start = await page.eval(`document.querySelector('${box(k)}').checked`);
+      await page.eval(`(() => { const b = document.querySelector('${box(k)}'); b.click(); b.click(); return true; })()`);
+      await page.settle(); await sleep(300);
+      const end = await page.eval(`document.querySelector('${box(k)}').checked`);
+      assert.equal(end, start, `${k}: two clicks put the box back`);
+      assert.equal(read(stored(k)) === 0 ? false : true, end, `${k}: the stored value (${stored(k)}) matches the box`);
+      assert.equal(await page.eval(`import('/js/core.js').then((c) => !!c.S.me.${k})`), end, `${k}: the page's own copy matches`);
+      assert.ok(patches() - before <= 2, `${k}: ${patches() - before} requests`);
+    }
+    assert.equal(await running(page), 4, 'the light still moves');
+    // a refused save: the box, the account copy and the light go back
+    await page.eval(`(() => { const f = window.fetch; window.fetch = (u, o) => (o && o.method === 'PATCH' && /\\/api\\/me$/.test(String(u)))
+      ? Promise.resolve(new Response(JSON.stringify({ error: 'Could not save.' }), { status: 500, headers: { 'content-type': 'application/json' } })) : f.call(window, u, o); return true; })()`);
+    await page.click(box('bg_motion'));
+    await page.waitFor(`[...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.includes('Could not save.'))`, 5000);
+    assert.equal(await page.eval(`document.querySelector('${box('bg_motion')}').checked`), true, 'the box is back on');
+    assert.equal(await page.eval(`import('/js/core.js').then((c) => c.S.me.bg_motion)`), 1);
+    assert.equal(stored('bg_motion') === 0, false, 'nothing stored');
+    await sleep(200);
+    assert.equal(await running(page), 4, 'the light moves again');
+  } finally { await page.close(); }
+});
+
 test('phones (390 px): only the window light, no sideways scroll', { timeout: 60000 }, async () => {
   const page = await open('dlead', { width: 390, height: 844, mobile: true });
   try {
@@ -231,7 +331,21 @@ test('phones (390 px): only the window light, no sideways scroll', { timeout: 60
     const anims = await page.eval(BG_ANIMS);
     assert.ok(anims.length === 2 && anims.every((a) => a.el === 'bg-panes' && a.state === 'running'), `half as busy: ${JSON.stringify(anims)}`);
     assert.equal(await noHorizontalScroll(page), true);
-    await page.screenshot(path.join(OUT, 'phone-390x844.png'));
+    // fix round 1, M1: the page's tab-strip arrows let the light through (no solid squares); the strip is clipped so no label slides under
+    // them, and each arrow draws the strip's hairline that the clip takes away. Tabs are never faded.
+    const ARROWS = `(() => { const bar = document.querySelector('#app .tabs-bar.overflows'); if (!bar) return null; const tabs = bar.querySelector(':scope > .tabs');
+      return { arrows: [...bar.querySelectorAll(':scope > .tabs-arrow')].map((x) => { const cs = getComputedStyle(x), r = x.getBoundingClientRect(), s = tabs.getBoundingClientRect(); return [cs.backgroundColor, cs.borderBottomWidth, cs.borderBottomColor, Math.round(r.bottom - s.bottom)]; }),
+        clip: getComputedStyle(tabs).clipPath, faded: [...tabs.querySelectorAll('.tab')].some((t) => +getComputedStyle(t).opacity < 1) }; })()`;
+    for (const [w, h] of [[390, 844], [360, 640]]) {
+      if (w !== 390) { await page.setViewport(w, h, true); await sleep(400); }
+      const a = await page.eval(ARROWS);
+      assert.ok(a, `${w}: the tab strip scrolls sideways`);
+      assert.deepEqual(a.arrows, [['rgba(0, 0, 0, 0)', '1px', 'rgb(44, 41, 37)', 0], ['rgba(0, 0, 0, 0)', '1px', 'rgb(44, 41, 37)', 0]], `${w}: see-through arrows with the hairline`);
+      assert.equal(a.clip, 'inset(0px 32px)'); assert.equal(a.faded, false, 'tabs are never faded');
+      assert.equal(await noHorizontalScroll(page), true, `${w}`);
+      await page.screenshot(path.join(OUT, `phone-${w}x${h}.png`));
+    }
+    await page.setViewport(390, 844, true); await sleep(300);
     await page.setViewport(1440, 900, false); await sleep(300);
     assert.equal(await noHorizontalScroll(page), true, '1440 px too');
     assert.equal((await page.eval(LAYER)).field, 'block');

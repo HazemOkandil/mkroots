@@ -147,14 +147,18 @@ test('spacing on the scale', () => {
 // edges are a radial gradient (the broad field) and the linear-gradient masks of the six window panes, painted once and never blurred. The
 // allow-list is as narrow as it can be: only in background.css, only in a background or mask-image declaration, and only in a rule whose every
 // selector styles a part of the .app-bg layer. A gradient anywhere else, in background.css or in any other file, still fails.
+// Fix round 1 (M2): no "+" or "~" (a sibling of the layer is real UI), and a rule whose leading text holds ";" or "@" (an @-statement or a
+// stray semicolon glued in front, which would hide a selector) gets no exception. The decision is made on the raw leading text.
 const BG_FILE = 'background.css';
 const BG_GRADIENT_PROPS = /^(?:background|background-image|mask-image|-webkit-mask-image)$/;
-const bgLayerSel = (s) => /^\.app-bg(?:$|[\s.:[])/.test(s);
+const bgLayerSel = (s) => /^\.app-bg(?:$|[\s.:[>])/.test(s) && !/[+~]/.test(s);
 function withoutBgGradients(f, css) {
   if (f !== BG_FILE) return css;
-  return rulesOf(css).map(({ sels, body }) => {
-    const keep = sels.length && sels.every(bgLayerSel) ? body.split(';').filter((d) => !(BG_GRADIENT_PROPS.test(d.split(':')[0].trim()) && /gradient\(/.test(d))).join(';') : body;
-    return `${sels.join(', ')} {${keep}}`;
+  return [...css.replace(/\/\*[\s\S]*?\*\//g, ' ').matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, prelude, body]) => {
+    const sels = prelude.split(',').map((s) => s.trim()).filter(Boolean);
+    const layerOnly = !/[;@]/.test(prelude) && sels.length && sels.every(bgLayerSel);
+    const keep = layerOnly ? body.split(';').filter((d) => !(BG_GRADIENT_PROPS.test(d.split(':')[0].trim()) && /gradient\(/.test(d))).join(';') : body;
+    return `${prelude} {${keep}}`;
   }).join('\n');
 }
 
@@ -207,6 +211,17 @@ test('C6 background: faint, AA for muted text at the brightest spot, transform a
   assert.match(withoutBgGradients(BG_FILE, '.app-bg .field { color: red; border-image: linear-gradient(red, blue) 1; }'), /gradient\(/, 'another property is still caught');
   assert.doesNotMatch(withoutBgGradients(BG_FILE, '.app-bg .field { background: radial-gradient(red, blue); }'), /gradient\(/);
   assert.match(withoutBgGradients('shell.css', '.app-bg .field { background: radial-gradient(red, blue); }'), /gradient\(/, 'only in background.css');
+  // fix round 1, M2 (the review's probes): a sibling of the layer is real UI, and a rule glued to an @-statement or a stray ";" hides a selector
+  assert.match(withoutBgGradients(BG_FILE, '.app-bg ~ #app .card { background: linear-gradient(red, blue); }'), /gradient\(/, '"~" is still caught');
+  assert.match(withoutBgGradients(BG_FILE, '.app-bg + .toast { background-image: linear-gradient(red, blue); }'), /gradient\(/, '"+" is still caught');
+  assert.match(withoutBgGradients(BG_FILE, '@layer base; .card, .app-bg .x { background: linear-gradient(red, blue); }'), /gradient\(/, 'an @-statement in front is still caught');
+  assert.match(withoutBgGradients(BG_FILE, '.a { color: red }; .app-bg .x { background: linear-gradient(red, blue); }'), /gradient\(/, 'a stray ";" in front is still caught');
+  assert.match(withoutBgGradients(BG_FILE, '.app-bg-foo .x { background: linear-gradient(red, blue); }'), /gradient\(/, 'a look-alike class is still caught');
+  assert.match(withoutBgGradients(BG_FILE, 'body .app-bg { background: linear-gradient(red, blue); }'), /gradient\(/, 'the layer must lead the selector');
+  assert.doesNotMatch(withoutBgGradients(BG_FILE, '@media (max-width: 760px) { .app-bg > .x { mask-image: linear-gradient(red, blue); } }'), /gradient\(/, 'a media query around the layer is fine');
+  // the layer's class is made only by background.js and styled only by background.css
+  for (const f of fs.readdirSync(path.join(PUB, 'js'))) if (f !== 'background.js') assert.doesNotMatch(fs.readFileSync(path.join(PUB, 'js', f), 'utf8'), /app-bg/, `${f} names the background layer`);
+  for (const [f, c] of files) if (f !== BG_FILE) assert.doesNotMatch(c, /app-bg/, `${f} styles the background layer`);
 });
 
 test('F32: no --serif token, no var(--serif), Playfair or Cormorant anywhere in public/', () => {
@@ -235,11 +250,12 @@ function goldAllowed(sel) {
 const onGoldAllowed = (sel) => /^\.btn\.primary(?::(?:hover|active|focus|focus-visible|disabled))*$/.test(subjectOf(sel));
 const GOLDS = ['#C9A46C', '#D3B07A', '#B8935C'].map((h) => rgba(h));
 // a literal colour within 30 (RGB distance; the amber of "waiting" is 36 away and stays allowed) of one of the three golds: #C9A46C, rgb(201,164,108), rgba(203,166,110,.5), #cba66e …
+// and (fix round 1, M3) a custom property holding a bare "r, g, b" triplet, used as rgb(var(--x)) or rgba(var(--x), a): --x: 201, 164, 108
 function nearGold(text) {
   const hits = [];
-  for (const m of text.matchAll(/#([0-9a-f]{6}|[0-9a-f]{3})\b|rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/gi)) {
+  for (const m of text.matchAll(/#([0-9a-f]{6}|[0-9a-f]{3})\b|rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})|--[\w-]+:\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\b/gi)) {
     let c;
-    if (m[1]) { const h = m[1].length === 3 ? m[1].split('').map((x) => x + x).join('') : m[1]; c = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)); } else c = [+m[2], +m[3], +m[4]];
+    if (m[1]) { const h = m[1].length === 3 ? m[1].split('').map((x) => x + x).join('') : m[1]; c = [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)); } else if (m[2] !== undefined) c = [+m[2], +m[3], +m[4]]; else c = [+m[5], +m[6], +m[7]];
     if (GOLDS.some((g) => Math.hypot(g[0] - c[0], g[1] - c[1], g[2] - c[2]) <= 30)) hits.push(m[0]);
   }
   return hits;
@@ -254,7 +270,9 @@ test('the gold rule: var(--gold*) only on the main button, the active tab or men
       if (/var\(--gold/.test(body)) for (const sel of sels) { uses++; assert.ok(goldAllowed(sel), `${f}: "${sel}" uses gold`); }
       if (/var\(--on-gold\)/.test(body)) for (const sel of sels) { onGold++; assert.ok(onGoldAllowed(sel), `${f}: "${sel}" uses --on-gold, the text colour of the gold button`); }
     }
-    assert.deepEqual(nearGold(css.replace(/\/\*[\s\S]*?\*\//g, ' ')), [], `${f}: gold (or a near-gold) written as a literal colour`);
+    // the one exemption: the window light of the C6 background (--warm in background.css), capped at 12 % by the C6 test
+    const scanned = css.replace(/\/\*[\s\S]*?\*\//g, ' ');
+    assert.deepEqual(nearGold(f === BG_FILE ? scanned.replace(/--warm:\s*\d{1,3},\s*\d{1,3},\s*\d{1,3};/, '') : scanned), [], `${f}: gold (or a near-gold) written as a literal colour`);
   }
   assert.ok(uses >= 6, `found ${uses} allowed gold selectors`); assert.ok(onGold >= 1, 'the main button uses --on-gold');
   // tokens.css: the only literal golds are the three gold tokens and the "In progress" status, which keeps its own token
@@ -268,6 +286,9 @@ test('the gold rule: var(--gold*) only on the main button, the active tab or men
   for (const s of ['.btn.primary', '.btn.primary:hover', '.tab.active', '.drawer .tab.active', '.nav.active', '.input:focus', ':focus-visible', '.card:focus-visible', '.brand .mk']) assert.equal(goldAllowed(s), true, s);
   assert.equal(onGoldAllowed('.badge'), false); assert.equal(onGoldAllowed('.btn.primary'), true);
   assert.deepEqual(nearGold('a { color: rgba(201, 164, 108, .3); b: #cba66e; c: #c9a46c; d: #A39A8C; e: rgb(27,26,24) }'), ['rgba(201, 164, 108', '#cba66e', '#c9a46c']);
+  // fix round 1, M3: a bare "r, g, b" custom property (used as rgb(var(--x)) or rgba(var(--x), a)) is a colour too
+  assert.deepEqual(nearGold('.x { --x: 201, 164, 108; --y:203,166,110; --z: 163, 154, 140; color: rgb(var(--x)); }'), ['--x: 201, 164, 108', '--y:203,166,110']);
+  assert.deepEqual(nearGold(files.find(([f]) => f === BG_FILE)[1]), ['--warm: 214, 172, 112'], 'the scan sees the window light; only --warm in background.css is exempt (the C6 test caps it at 12 %)');
 });
 
 // Task 18 fix: --st-progress-fg is the gold itself (#C9A46C), kept as its own token for the "In progress" status. It may only

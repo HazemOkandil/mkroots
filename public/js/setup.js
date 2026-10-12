@@ -187,16 +187,29 @@ Object.assign(ACT, {
     if (how !== 'manual') { box.querySelector('.copy-hint').textContent = ''; toast('Password copied'); }
   },
 });
+// My account switches: [name, toast when on, toast when off]; email_notify is 1/0, the other two NULL (on) or 0/1
+const PREFS = [['email_notify', 'Emails on', 'Emails off'], ['sound_alerts', 'Sound on for urgent alerts', 'Sound off for urgent alerts'], ['bg_motion', 'Background animation on', 'Background animation off']];
+const prefOf = (k) => (k === 'email_notify' ? (S.me.email_notify ? 1 : 0) : (S.me[k] === 0 ? 0 : 1));
+const PREF_QUEUE = { last: Promise.resolve() }; // switch saves, one at a time in click order
 Object.assign(FORM, {
   'change-password': async (f, d) => { if (d.next !== d.next2) throw new Error('The two passwords are not the same.'); await api.post('/api/me/password', { current: d.current, next: d.next }); after('Password changed', () => {}); },
   'my-phone': async (f, d) => { const v = String(d.phone || '').trim().slice(0, 40); await api.patch('/api/me', { phone: v }); S.me.phone = v; toast(v ? 'Phone saved' : 'Phone removed'); },
   // My account switches save at once; only the one that changed is sent (C7 added "Sound for urgent alerts" beside the email switch, C6
-  // "Background animation": off leaves the background as a still picture, at once and on every later visit)
+  // "Background animation": off leaves the background as a still picture, at once and on every later visit).
+  // Fix round 1 (M4): the page's own copy (S.me) and the light follow the click at once, before the request, so a second click inside one round
+  // trip compares with the new value; the requests go out one after another in click order (PREF_QUEUE), so the last click is what is stored;
+  // a refused save puts the switch, S.me and the light back (unless a later click has already changed them again).
   'my-prefs': async (f) => {
-    const mail = f.querySelector('[name=email_notify]').checked ? 1 : 0, sound = f.querySelector('[name=sound_alerts]').checked ? 1 : 0, motion = f.querySelector('[name=bg_motion]').checked ? 1 : 0;
-    if (mail !== (S.me.email_notify ? 1 : 0)) { await api.patch('/api/me', { email_notify: mail }); S.me.email_notify = mail; toast(mail ? 'Emails on' : 'Emails off'); }
-    if (sound !== (S.me.sound_alerts === 0 ? 0 : 1)) { await api.patch('/api/me', { sound_alerts: sound }); S.me.sound_alerts = sound; toast(sound ? 'Sound on for urgent alerts' : 'Sound off for urgent alerts'); }
-    if (motion !== (S.me.bg_motion === 0 ? 0 : 1)) { await api.patch('/api/me', { bg_motion: motion }); S.me.bg_motion = motion; HOOKS.bgMotion?.(); toast(motion ? 'Background animation on' : 'Background animation off'); }
+    for (const [k, on, off] of PREFS) {
+      const box = f.querySelector(`[name=${k}]`); if (!box) continue;
+      const v = box.checked ? 1 : 0, was = prefOf(k);
+      if (v === was) continue;
+      S.me[k] = v; if (k === 'bg_motion') HOOKS.bgMotion?.();
+      const send = PREF_QUEUE.last.then(() => api.patch('/api/me', { [k]: v }));
+      PREF_QUEUE.last = send.catch(() => {});
+      try { await send; toast(v ? on : off); }
+      catch (e) { if (prefOf(k) === v) { S.me[k] = was; if (box.isConnected) box.checked = !!was; if (k === 'bg_motion') HOOKS.bgMotion?.(); } throw e; }
+    }
   },
   'settings-email': async (f, d) => { d.smtp_strict = f.querySelector('[name=smtp_strict]').checked ? '0' : '1'; if (!d.smtp_pass) delete d.smtp_pass; await api.patch('/api/settings', d); toast('Saved'); reload(); },
   'settings-email2': async (f, d) => { const types = ['requests', 'problems', 'submissions', 'file_access', 'updates'].filter((k) => f.querySelector(`[name=type_${k}]`).checked); const r = await api.patch('/api/settings', { email_domains: d.email_domains, public_url: d.public_url, email_types: types.join(',') });
