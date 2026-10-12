@@ -73,13 +73,12 @@ test('password changed while the sign-in waits for its hash: refused, no session
 // ---- My account password change (fix round 1): the change is written only if the account still has the hash that was checked, so a
 // coordinator's reset made during the check is never silently replaced. Same set-up: 4 wrong current passwords already, so while the
 // real change is being checked one more wrong guess gets 429 at once (4 stored + 1 in flight = 5).
-const RESET = (id) => { const salt = randomBytes(16).toString('hex'), h = salt + ':' + scryptSync('Reset!2026xyz', salt, 64).toString('hex');
-  withDb(d.dataDir, (db) => { db.prepare('UPDATE users SET password=?, must_change_password=1 WHERE id=?').run(h, id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(id); }); return h; };
-async function changeMidHash() {
+const resetHash = () => { const salt = randomBytes(16).toString('hex'); return salt + ':' + scryptSync('Reset!2026xyz', salt, 64).toString('hex'); };
+async function changeMidHash(queue = 30) {
   const v = await newUser(d, admin, { role: 'member', department_id: designId });
   for (let i = 0; i < 4; i++) assert.equal((await v.client.req('POST', '/api/me/password', { current: 'wrong-' + i, next: 'Whatever!2026a' })).status, 400);
   const n = ++seq;
-  const clog = Array.from({ length: 30 }, (_, i) => new Client(d.base).login(`queue-${n}-${i}@nowhere.local`, 'x'));
+  const clog = Array.from({ length: queue }, (_, i) => new Client(d.base).login(`queue-${n}-${i}@nowhere.local`, 'x'));
   await sleep(150);
   const pending = v.client.req('POST', '/api/me/password', { current: USER_PW, next: 'Mine!2026new' });
   await sleep(100);
@@ -96,14 +95,30 @@ test('My account control: a change with nothing happening meanwhile is saved', a
   assert.equal((await new Client(d.base).login(v.email, 'Mine!2026new')).status, 200);
 });
 
+// A10 (A3 watch: this got 200 once in a full run): the outcome no longer depends on how fast the machine is. The reset's hash is made before
+// the race (it used to be made inside it, which costs a hash in the middle of the window), the queue in front of the check is twice as long,
+// and after the reset is written a second wrong guess must still get 429 (4 stored + 1 in flight = 5): proof that the check was STILL running
+// when the reset landed, so its write must find the reset and refuse. The "choose a new one" flag and the session clean-up of a real reset
+// follow that proof (with the flag set first, the second guess would be a first-sign-in change). Should a very slow moment let the check
+// finish first, that round proves nothing; it is set aside and tried again with a new account (at most 3 rounds).
 test('My account: a coordinator reset made while the current password is checked is kept; the change gets 409', async () => {
-  const { v, pending, clog } = await changeMidHash();
-  const reset = RESET(v.id);
-  const r = await pending; await Promise.all(clog);
-  assert.equal(r.status, 409, r.text);
-  assert.equal(r.json.error, 'Your password was changed by someone else just now. Sign in again.');
-  assert.deepEqual(pwOf(v.id), { password: reset, m: 1 }, 'the reset password and its "choose a new one" flag stay');
-  assert.equal((await new Client(d.base).login(v.email, 'Mine!2026new')).status, 401, 'the requested password was not saved');
+  const rounds = [];
+  for (let round = 1; round <= 3; round++) {
+    const reset = resetHash();
+    const { v, pending, clog } = await changeMidHash(60);
+    withDb(d.dataDir, (db) => db.prepare('UPDATE users SET password=? WHERE id=?').run(reset, v.id));
+    const still = await v.client.req('POST', '/api/me/password', { current: 'probe-2', next: 'Whatever!2026a' });
+    withDb(d.dataDir, (db) => { db.prepare('UPDATE users SET must_change_password=1 WHERE id=?').run(v.id); db.prepare('DELETE FROM sessions WHERE user_id=?').run(v.id); });
+    const r = await pending; await Promise.all(clog);
+    rounds.push(`round ${round}: second guess ${still.status}, change ${r.status}`);
+    if (still.status !== 429) continue; // the check had already finished: no proof either way
+    assert.equal(r.status, 409, r.text);
+    assert.equal(r.json.error, 'Your password was changed by someone else just now. Sign in again.');
+    assert.deepEqual(pwOf(v.id), { password: reset, m: 1 }, 'the reset password and its "choose a new one" flag stay');
+    assert.equal((await new Client(d.base).login(v.email, 'Mine!2026new')).status, 401, 'the requested password was not saved');
+    return;
+  }
+  assert.fail('the reset never landed while the check was running: ' + rounds.join('; '));
 });
 
 test('My account: deactivated while the change is checked: nothing is written', async () => {
