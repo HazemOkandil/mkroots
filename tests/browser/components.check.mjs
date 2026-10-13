@@ -448,6 +448,8 @@ test('Review Focus 1: Arabic and mixed names run right-to-left inside their own 
     try {
       await lp.click('.bell');
       await lp.waitFor(`[...document.querySelectorAll('#notif-panel .notif')].some((n) => n.textContent.includes(${J(AR_PROJECT)}))`, 10000);
+      // the panel opens with a 150 ms grow-in (scale .98 to 1): measure once it has finished, or the sizes are a scaled snapshot
+      await lp.waitFor(`!document.querySelector('#notif-panel').getAnimations({ subtree: true }).some((a) => a.playState === 'running')`, 3000);
       const NOTIF = (pred) => `(() => { const n = [...document.querySelectorAll('#notif-panel .notif')].find(${pred}); const t = n.querySelector('.t'), a = n.querySelector('.ago'), nr = n.getBoundingClientRect();
         return { auto: !!t.closest('[dir=auto], bdi'), dir: getComputedStyle(t).direction, notifDir: getComputedStyle(n).direction, agoX: a.getBoundingClientRect().left - nr.left, w: nr.width }; })()`;
       const arN = await lp.eval(NOTIF(`(n) => n.textContent.includes(${J(AR_PROJECT)})`)), enN = await lp.eval(NOTIF(`(n) => !/[\\u0600-\\u06FF]/.test(n.textContent)`));

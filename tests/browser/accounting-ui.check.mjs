@@ -295,6 +295,9 @@ test('the open list stays open when its scrollbar or padding is pressed (M1); th
     await openFinance(page, 'en', 'journal');
     await page.click('[data-act=new-entry]');
     await page.waitFor(FORM_READY());
+    // the dialog grows in for 150 ms (a transform); the fixed list is placed against the screen only once that has finished, so it is
+    // opened and measured after it (opened during it, the list moves when the transform ends and the presses below can miss it)
+    await page.waitFor(`!document.querySelector('#modal-root .modal').getAnimations().some((a) => a.playState === 'running')`, 3000);
     await page.eval(`${picker(0)}.querySelector('[role=combobox]').focus()`);
     await page.press('ArrowDown');
     const box = await page.eval(`(() => { const l = ${picker(0)}.querySelector('[role=listbox]'), r = l.getBoundingClientRect(); return { right: r.right, left: r.left, top: r.top, h: r.height, scrolls: l.scrollHeight > l.clientHeight }; })()`);
