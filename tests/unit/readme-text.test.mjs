@@ -240,7 +240,7 @@ test('final review: the people, the 300 cap, the new sign-in address, the icon a
     'Only do this when the address is right', 'for-each-computer\\address.txt', 'On your network', // F17
     'any email address can sign in again', 'clears by itself the urgent alerts'); // F21 rollback notes
   has(g, 'DentFlow Guide.docx', 'Tell each person whose address you changed', 'Only do this when the address is right', 'any email address sign in',
-    'First, the day before: do the two “The day before” items', // F23
+    'First, the day before: do the three “The day before” items', // F23 (re-review 6: there are three of them)
     'Save anyway'); // F22
   // F23: the pointer is the first line of "Update day, step by step"
   const steps = g.slice(g.indexOf('Update day, step by step'));
