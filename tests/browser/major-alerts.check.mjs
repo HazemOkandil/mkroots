@@ -610,3 +610,98 @@ test('F8: a row hidden under the sticky top bar and the banner does not count; o
     await page.waitFor(`!(document.querySelector('#major-alert')?.textContent || '').includes('F8 under the header')`, 4000);
   } finally { await page.close(); }
 });
+
+// ---------------------------------------------------------------- scoped re-review minors (after the final review)
+// 1: Archive inside the Edit dialog acts on the project the dialog was opened for; with another project behind it, it does nothing.
+test('re-review 1: Archive in the Edit dialog never archives the project that opened behind the dialog', { timeout: 120000 }, async () => {
+  const lead = await as(demo, 'dlead');
+  const pA = (await createProject(lead, { name: 'RR1 archive A', department_id: DESIGN })).json.id;
+  const pB = (await createProject(lead, { name: 'RR1 archive B', department_id: DESIGN })).json.id;
+  const page = await open('ceo');
+  try {
+    await page.eval(`location.hash = '#/project/${pA}'`);
+    await page.waitFor(`document.querySelector('#drawer-title')?.textContent === 'RR1 archive A'`, 8000);
+    await page.click('[data-act=edit-project]');
+    await page.waitFor(`!!document.querySelector('#modal-root [data-act=archive-project]')`, 5000);
+    await page.eval(`location.hash = '#/project/${pB}'`);
+    await page.waitFor(`document.querySelector('#drawer-title')?.textContent === 'RR1 archive B'`, 8000);
+    await page.eval(`(() => { document.querySelector('#modal-root [data-act=archive-project]').click(); return true; })()`);
+    await page.waitFor(`!!document.querySelector('#modal-root #confirm-ok')`, 5000);
+    await page.eval(`(() => { document.querySelector('#modal-root #confirm-ok').click(); return true; })()`);
+    await page.waitFor(toastSays(/Nothing was saved: another project opened behind this window/), 5000);
+    const archived = (pid) => withDb(demo.dataDir, (db) => db.prepare('SELECT archived FROM projects WHERE id=?').get(pid).archived);
+    assert.ok(!archived(pB), 'the project behind the dialog is not archived');
+    assert.ok(!archived(pA), 'nor the one the dialog was for (nothing was saved)');
+  } finally { await page.close(); }
+});
+
+// 2: a banner that arrives while the page is at the very top does not push what is on screen down either.
+test('re-review 2: at the top of the page, a new banner leaves the rows where they were', { timeout: 120000 }, async () => {
+  await longDesignList();
+  const page = await open('dlead', { width: 1440, height: 700 });
+  try {
+    await page.eval(`location.hash = '#/dept/${DESIGN}/requests'`);
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/requests' && document.querySelectorAll('#app [data-entity^="request:"]').length > 3`, 8000);
+    await page.settle(); await sleep(1500);
+    assert.equal(await page.eval('scrollY'), 0);
+    assert.equal(await page.eval(`!!document.querySelector('#major-alert')`), false, 'no banner yet');
+    const top = () => page.eval(`Math.round(document.querySelectorAll('#app [data-entity^="request:"]')[3].getBoundingClientRect().top)`);
+    const before = await top();
+    const prob = await (await as(demo, 'dmem')).req('POST', '/api/escalations', { title: 'RR2 arriving at the top', department_id: DESIGN, urgency: 4 });
+    assert.equal(prob.status, 200, prob.text);
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('RR2 arriving at the top')`, 8000);
+    await page.settle(); await sleep(300);
+    assert.equal(await top(), before, 'the row did not move down when the banner came');
+  } finally { quietAll(ids.dlead); await page.close(); }
+});
+
+// 3: an Open held back by a dialog is dropped when that dialog moved the page itself (here: Create project opens the new project).
+test('re-review 3: a held Open is dropped when the dialog itself moved to another page', { timeout: 120000 }, async () => {
+  quietAll(ids.dlead);
+  const page = await open('dlead');
+  try {
+    await page.eval(`location.hash = '#/dept/${DESIGN}/projects'`);
+    await page.waitFor(`!!document.querySelector('[data-act=new-project]')`, 8000); await page.settle();
+    await page.click('[data-act=new-project]');
+    await page.waitFor(`!!document.querySelector('#modal-root form[data-form=add-project]') && document.activeElement?.closest?.('#modal-root form') !== null`, 5000);
+    await page.type('#modal-root form[data-form=add-project] [name=name]', 'RR3 new project');
+    await page.eval(`(() => { const r = document.querySelector('#modal-root [name=job_type][value=clinic]'); if (r) r.checked = true; return true; })()`);
+    await ask('RR3 urgent while typing');
+    await page.waitFor(`(document.querySelector('#major-alert')?.textContent || '').includes('RR3 urgent while typing')`, 8000);
+    await page.click('#major-alert [data-act=major-open]');
+    await page.waitFor(toastSays(/opens when you close this window/i), 3000);
+    await page.click('#modal-root form[data-form=add-project] [type=submit]');
+    await page.waitFor(`location.hash.startsWith('#/project/') && document.querySelector('#drawer-title')?.textContent === 'RR3 new project'`, 8000);
+    await sleep(1500);
+    assert.ok((await page.eval('location.hash')).startsWith('#/project/'), 'still on the new project: ' + await page.eval('location.hash'));
+    assert.equal(await page.eval(`document.querySelector('#drawer-title')?.textContent`), 'RR3 new project');
+  } finally { quietAll(ids.dlead); await page.close(); }
+});
+
+// 4: the page redrawn by itself after an access change is an automatic refresh too (F7): its rows wait for the person.
+test('re-review 4: rows redrawn after an access change count only once the person is back', { timeout: 120000 }, async () => {
+  quietAll(ids.dlead);
+  const page = await open('dlead');
+  try {
+    await page.eval(`location.hash = '#/dept/${DESIGN}/requests'`);
+    await page.waitFor(`location.hash === '#/dept/${DESIGN}/requests' && !!document.querySelector('#app [data-opens]')`, 8000);
+    await page.settle(); await sleep(1500);
+    // fixture: a request that reached the database without a notification, then a change of Design's tools (an access change)
+    const sid = withDb(demo.dataDir, (db) => db.prepare(`SELECT id FROM departments WHERE key='site'`).get().id);
+    const rid = withDb(demo.dataDir, (db) => Number(db.prepare(`INSERT INTO requests (from_department_id,to_department_id,title,details,urgency,created_by,created_at) VALUES (?,?,?,?,5,?,?)`)
+      .run(sid, DESIGN, 'RR4 drawn by the access change', '', ids.dmem, new Date().toISOString()).lastInsertRowid));
+    const mods = withDb(demo.dataDir, (db) => db.prepare('SELECT modules FROM departments WHERE id=?').get(DESIGN).modules);
+    withDb(demo.dataDir, (db) => db.prepare('UPDATE departments SET modules=? WHERE id=?').run(mods.split(',').filter((m) => m !== 'shots').join(','), DESIGN));
+    try {
+      const row = `document.querySelector('#app [data-entity="request:${rid}"]')`;
+      await page.waitFor(`!!${row}`, 8000);
+      await sleep(2500);
+      assert.equal(withDb(demo.dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM item_views WHERE entity_type='request' AND entity_id=?`).get(rid).n), 0, 'nobody touched the page: not seen');
+      await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 700, y: 500, button: 'none' });
+      await page.waitFor(`true`, 100);
+      const end = Date.now() + 5000; let n = 0;
+      while (Date.now() < end && !(n = withDb(demo.dataDir, (db) => db.prepare(`SELECT COUNT(*) n FROM item_views WHERE entity_type='request' AND entity_id=?`).get(rid).n))) await sleep(200);
+      assert.equal(n, 1, 'seen once the person is back');
+    } finally { withDb(demo.dataDir, (db) => db.prepare('UPDATE departments SET modules=? WHERE id=?').run(mods, DESIGN)); }
+  } finally { await page.close(); }
+});

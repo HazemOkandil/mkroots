@@ -495,6 +495,8 @@ test('Company email only (C5): Email tab saves normalised domains and says how m
     assert.equal((await admin.req('GET', '/api/settings')).json.email_domains, DEMO_DOMAINS + ',partner.test', 'Cancel: nothing saved');
     assert.equal(await page.eval(`document.querySelector('form[data-form=settings-email2] [name=email_domains]').value`), ' @MK-Roots.com , dentflow.local ', 'and the typed list stays');
     assert.equal(writes(page, from, /\/api\/settings$/).length, 1, 'only the dry run was sent');
+    // re-review 5: nothing was saved, so the typed list is still unsaved work (the unsaved-changes guard stays on)
+    assert.equal(await page.eval(`import('/js/core.js').then((m) => m.S.dirty && [...m.S.dirtyForms].some((x) => x.isConnected && x.dataset.form === 'settings-email2'))`), true, 'Cancel keeps the form marked as unsaved');
     from = page.requests.length;
     await page.click('form[data-form=settings-email2] [type=submit]');
     await page.waitFor(`!!document.querySelector('#modal-root #confirm-ok')`, 6000);
