@@ -288,6 +288,18 @@ From your brief (I1–I8) and your answers to the follow-up questions (I9–I17)
 
 ### 2.3 Open questions for you
 
+> **Owner's answers (2026-10-15) — binding; they replace the recommendations below where they differ:**
+> - **Q1 (site visits):** Visit 1 happens **when the site is handed over, before any modification** (as-is survey:
+>   Installation records the existing state and plans the device points). Visit 2 happens **when the site has all the
+>   connections needed — electricity, water, etc.** In stage terms: visit 1 is due at the project's start
+>   (first stage / handover, created when the project starts, not at 100%); visit 2 after the stage that completes the
+>   services connections ("MEP rough-in" in both templates). The builder updates §5.18, §6.9 and the T-tasks to match.
+> - **Q6 (sign-off):** the **doctor only** — no stand-ins (a)–(e) and no phone confirmation (f). Visits the doctor could
+>   not sign end as "Closed — not signed (reason)" per Q13; the points to fix still reach Site.
+> - **Q8 (go-live):** **(b) after two-step sign-in** — Installation is release 1.6.
+> - **Q12 (who logs calls):** **(b)** the coordinator **and** Admin & Reception staff.
+> - All other questions: the recommended answers apply.
+
 None of these blocks the build. Each one has a recommended answer and says what happens without an answer.
 
 1. **Which two project stages trigger the two site visits, what does each visit do, and what do you call it?**
