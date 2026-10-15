@@ -212,7 +212,10 @@ Object.assign(UI, { openProject });
 // Final review F1: a project dialog belongs to the project it was opened for (data-project on its form, or the id kept by a confirm). It
 // writes to that project only, and only while that project is still the one in the drawer behind it: if another opened there (Back,
 // Forward, a typed address), nothing is written and the dialog says so, keeping what was typed.
-const projOfDialog = () => ({ id: S.proj.project.id, name: S.proj.project.name });
+// Re-review 1: a button inside a project dialog (Archive or Restore in Edit project) belongs to that dialog's project, not to whatever the
+// drawer behind it shows now; anywhere else, to the project in the drawer.
+const projOfDialog = (el) => { const f = el && el.closest && el.closest('form[data-project]');
+  return f ? { id: Number(f.dataset.project), name: f.dataset.projectName } : { id: S.proj.project.id, name: S.proj.project.name }; };
 function sameProject(id, name) {
   if (!S.proj || S.proj.project.id !== Number(id)) throw new Error(`Nothing was saved: another project opened behind this window. Press Back to return to ${name}, then save again.`);
   return Number(id);
@@ -235,9 +238,9 @@ Object.assign(ACT, {
   'edit-project': () => { const p = S.proj.project; modal(`<h2>Edit project</h2><form data-form="edit-project" data-project="${p.id}" data-project-name="${esc(p.name)}"><label class="field"><span>Project name</span><input class="input" name="name" value="${esc(p.name)}" required></label><label class="field"><span>Doctor</span><input class="input" name="doctor" value="${esc(p.doctor)}"></label><label class="field"><span>Details</span><textarea class="textarea" name="details">${esc(p.details)}</textarea></label>
     ${feedsMarketing(S.proj.modules) ? jobTypeField(p.job_type === 'lab' ? 'lab' : 'clinic') : ''}
     <div class="form-error"></div><div class="form-actions">${isOversight() ? (p.archived ? '<button class="btn" type="button" data-act="restore-project">Restore</button>' : '<button class="btn quiet danger" type="button" data-act="archive-project">Archive</button>') : ''}<span class="grow"></span><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Save</button></div></form>`); },
-  'archive-project': () => { const { id, name } = projOfDialog(); confirmModal('Archive this project?', 'It disappears from every list. The coordinator or CEO can restore it: Show archived on the department’s Projects tab, open it, then Restore.', 'Archive', async () => { await api.patch(`/api/projects/${sameProject(id, name)}`, { archived: 1 }); toast('Project archived'); go(basePath()); }, true); },
+  'archive-project': (el) => { const { id, name } = projOfDialog(el); confirmModal('Archive this project?', 'It disappears from every list. The coordinator or CEO can restore it: Show archived on the department’s Projects tab, open it, then Restore.', 'Archive', async () => { await api.patch(`/api/projects/${sameProject(id, name)}`, { archived: 1 }); toast('Project archived'); go(basePath()); }, true); },
   // A6 restore (coordinator and CEO): the project comes back in the lists and takes new work again
-  'restore-project': () => { const { id, name } = projOfDialog(); confirmModal('Restore this project?', 'It comes back in its department’s lists and takes new work again.', 'Restore', async () => { await api.patch(`/api/projects/${sameProject(id, name)}`, { archived: false }); toast('Project restored'); }); },
+  'restore-project': (el) => { const { id, name } = projOfDialog(el); confirmModal('Restore this project?', 'It comes back in its department’s lists and takes new work again.', 'Restore', async () => { await api.patch(`/api/projects/${sameProject(id, name)}`, { archived: false }); toast('Project restored'); }); },
   'set-phase': async (el) => { if (el.getAttribute('aria-disabled') === 'true' || el.classList.contains('current')) return; const pid = S.proj.project.id, phase = el.dataset.phase;
     const save = async () => { await api.patch(`/api/projects/${pid}`, { phase }); toast('Phase updated'); reload(); };
     if (phase === 'delivered') { // warns, never blocks: lists the checklist items whose latest submission is not verified

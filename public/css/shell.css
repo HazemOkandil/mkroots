@@ -89,6 +89,7 @@ body.has-access-banner { --ab-h: 44px; --ab-on: var(--ab-h); }
 body.has-major-alert, body.ma-held { --ma-h: 44px; --ma-on: var(--ma-h); }
 body.has-access-banner, body.has-major-alert, body.ma-held { --ab-top: calc(var(--strip-h) + var(--ab-on) + var(--ma-on)); padding-top: var(--ab-top) /* off-scale: the banners' heights */; }
 body.has-access-banner .shell, body.has-access-banner .fin, body.has-major-alert .shell, body.has-major-alert .fin, body.ma-held .shell, body.ma-held .fin { min-height: calc(100vh - var(--ab-top)); }
+body.ma-absorbed .shell, body.ma-absorbed .fin { min-height: calc(100vh - var(--ab-top) + var(--ma-h)); } /* re-review 2: room to scroll by a banner that arrived at the top of the page */
 body.has-access-banner .signin-page { --si-vh: calc(100svh - var(--ab-top)); }
 body.has-access-banner .rail, body.has-access-banner .fin-side, body.has-major-alert .rail, body.has-major-alert .fin-side, body.ma-held .rail, body.ma-held .fin-side { top: var(--ab-top); height: calc(100vh - var(--ab-top)); }
 body.has-access-banner .topbar, body.has-major-alert .topbar, body.ma-held .topbar { top: var(--ab-top); }

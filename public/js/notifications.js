@@ -124,16 +124,22 @@ function setMajors(d, uid) {
   const top = Math.max(0, ...all.map((n) => n.id));
   if (d.max_id !== undefined) lowerMark(uid, Number(d.max_id));
   if (primed && top > heardMark(uid)) chime(); // once, however many arrived together
-  primed = true; raiseMark(uid, top);
-  drawMajor();
+  const later = primed; primed = true; raiseMark(uid, top);
+  arriving = later; try { drawMajor(); } finally { arriving = false; } // re-review 2: a banner arriving later, not with the page itself
 }
 function dropMajor(test) { const before = majors.length; majors = majors.filter((n) => !test(n)); majorTotal = Math.max(majors.length, majorTotal - (before - majors.length)); drawMajor(); }
 // F4 (final review): the banner takes room at the top of the page (body padding). When the last alert goes, that room stays (body.ma-held) until
 // the person moves to another page, so the page never jumps up under the pointer; when a banner comes while the page is scrolled, the page is
 // scrolled by the same height, so what is being read stays where it is.
+// Re-review 2: a banner that arrives later while the page is at the very top is absorbed the same way: body.ma-absorbed gives the page room
+// to scroll by the banner's height, and it is scrolled by it (a banner that comes with a freshly drawn page simply takes its place).
 const padTop = () => parseFloat(getComputedStyle(document.body).paddingTop) || 0;
-function keepInPlace(change) { const before = padTop(); change(); const d = padTop() - before; if (d && window.scrollY > 0) window.scrollBy(0, d); }
-function giveRoomBack() { if (document.body.classList.contains('ma-held')) keepInPlace(() => document.body.classList.remove('ma-held')); }
+let arriving = false; // true while setMajors draws a later answer of the poll
+function keepInPlace(change, always = false) { const before = padTop(); change(); const d = padTop() - before; if (d && (always || window.scrollY > 0)) window.scrollBy(0, d); }
+function giveRoomBack() {
+  if (document.body.classList.contains('ma-held')) keepInPlace(() => document.body.classList.remove('ma-held'));
+  document.body.classList.remove('ma-absorbed');
+}
 window.addEventListener('hashchange', giveRoomBack);
 // F6: the banner's words in Arabic on an Arabic accounting screen. The alert's own title is English (it names the item in the app's words), so
 // there the banner says what kind of item it is; a request's or problem's own title (typed by a person) follows it, marked as such.
@@ -156,7 +162,7 @@ function drawMajor() {
   // before #app (fix round M5): first in the page for a keyboard user, as it is first on screen
   if (!b) {
     b = document.createElement('div'); b.id = 'major-alert'; b.setAttribute('role', 'alert'); document.body.insertBefore(b, $('#app'));
-    keepInPlace(() => { document.body.classList.add('has-major-alert'); document.body.classList.remove('ma-held'); }); syncModal();
+    keepInPlace(() => { document.body.classList.add('has-major-alert'); document.body.classList.remove('ma-held'); if (arriving) document.body.classList.add('ma-absorbed'); }, arriving); syncModal();
   }
   if (b.dataset.sig !== sig) { // unchanged text is not announced again
     b.dataset.sig = sig;
@@ -199,7 +205,7 @@ function loadMajors() {
     .catch(() => { /* offline: the next drawing or poll tries again */ }).finally(() => { loading = null; });
   return loading;
 }
-function clearMajors() { resetMajors(null); drawMajor(); document.body.classList.remove('ma-held'); afterDialog = null; panelWanted = 0; }
+function clearMajors() { resetMajors(null); drawMajor(); document.body.classList.remove('ma-held', 'ma-absorbed'); afterDialog = null; panelWanted = 0; }
 
 // ---------------------------------------------------------------- "opened" (ruling R5): the person really looked at the item
 // One moment, used by both the urgent alerts (C7: the item's urgent notifications are read) and "Seen by" (C8: POST /api/seen):
@@ -266,9 +272,10 @@ function shownEnough(el) {
 }
 // F7: the person is there. lastInput: when they last pressed a key, clicked, touched, turned the wheel or moved the mouse; autoDraw: when the
 // automatic refresh last redrew the page, and which page. A row drawn since then on that same page with no input since (w.auto) counts only
-// after an input that comes later. Moving to another page (a link, Back) is not the automatic refresh.
-let lastInput = 0, autoDraw = null, lastXY = '';
-const drawnByRefresh = () => !!autoDraw && autoDraw.at > lastInput && autoDraw.hash === location.hash;
+// after an input that comes later. Moving to another page (a link, Back) is not the automatic refresh. The mark lives on S (S.autoDraw), so
+// core.js sets it too when it redraws the page by itself after an access change (re-review 4).
+let lastInput = 0, lastXY = '';
+const drawnByRefresh = () => !!S.autoDraw && S.autoDraw.at > lastInput && S.autoDraw.hash === location.hash;
 function presence(ev) {
   if (ev.type === 'pointermove') { const xy = `${ev.clientX},${ev.clientY}`; if (xy === lastXY) return; lastXY = xy; } // a moved mouse, not a page moving under it
   lastInput = performance.now();
@@ -342,13 +349,16 @@ HOOKS.majorAlerts = (root) => {
 const dialogOpen = () => !!$('#modal-root')?.firstChild;
 const WAITS_TEXT = () => L('يُفتح عند إغلاق هذه النافذة.', 'Opens when you close this window.');
 let afterDialog = null, dialogWatch = null;
+// Re-review 3: a dialog that itself moves to another page when it closes (Create project opens the new project) wins: the held Open is
+// dropped when the address changed while the dialog was open (the alert stays in the banner).
+let afterDialogAt = '';
 function whenDialogCloses(fn) {
-  afterDialog = fn; toast(WAITS_TEXT());
+  afterDialog = fn; afterDialogAt = location.hash; toast(WAITS_TEXT());
   const root = $('#modal-root');
   if (!dialogWatch && root) {
     // a dialog that is replaced by another (a confirm after a form) never empties the root, so it waits for the last one
     dialogWatch = new MutationObserver(() => { if (root.firstChild || !afterDialog) return;
-      setTimeout(() => { if (!afterDialog || dialogOpen() || !S.me) return; const f = afterDialog; afterDialog = null; f(); }, 0); });
+      setTimeout(() => { if (!afterDialog || dialogOpen() || !S.me) return; const f = afterDialog; afterDialog = null; if (location.hash === afterDialogAt) f(); }, 0); });
     dialogWatch.observe(root, { childList: true });
   }
 }
@@ -409,7 +419,7 @@ export function startPolling() {
     try {
       const uid = S.me.id, d = await api.get('/api/notifications'); // the newest one is the news
       setMajors(d, uid); // before a redraw, so the redrawn page can open what is on it
-      if (S.lastUnread !== null && d.unread > S.lastUnread) { const n = d.notifications[0]; if (n) toast(n.title); if (busyEditing() || $('#modal-root').firstChild) refreshNote(true); else { autoDraw = { at: performance.now(), hash: location.hash }; reload(); } } // F7: nobody asked for this drawing
+      if (S.lastUnread !== null && d.unread > S.lastUnread) { const n = d.notifications[0]; if (n) toast(n.title); if (busyEditing() || $('#modal-root').firstChild) refreshNote(true); else { S.autoDraw = { at: performance.now(), hash: location.hash }; reload(); } } // F7: nobody asked for this drawing
       S.lastUnread = d.unread; S.unread = d.unread; await syncMe();
       setBell(d.unread);
     } catch { /* offline; try again later */ }

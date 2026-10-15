@@ -125,7 +125,8 @@ function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.
 // Someone typing or with a dialog open is not redrawn under (final review M1): the "New updates" note shows instead, and its Refresh redraws
 // the whole screen (S.accessStale), so a page the new access no longer allows is left the usual way.
 export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator');
-  if (busyEditing() || $('#modal-root').firstChild) { S.accessStale = true; refreshNote(true); } else render(); } } catch { /* offline, or signed out */ } }
+  if (busyEditing() || $('#modal-root').firstChild) { S.accessStale = true; refreshNote(true); }
+  else { S.autoDraw = { at: performance.now(), hash: location.hash }; render(); } } } catch { /* offline, or signed out */ } } // re-review 4: nobody asked for this drawing (notifications.js, F7)
 export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; }
 export async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /* ignore */ } }
 
@@ -345,7 +346,7 @@ document.addEventListener('submit', async (ev) => {
   try {
     if (btn) { btn.disabled = true; if (name === 'login') btn.textContent = 'Signing in…'; }
     f.setAttribute('aria-busy', 'true');
-    await FORM[name](f, fd(f)); settleDirty(f);
+    if ((await FORM[name](f, fd(f))) !== false) settleDirty(f); // false: nothing saved yet (it asks first), so the typing stays guarded (re-review 5)
   } catch (e) {
     if (f.closest(FIELD_PAGES)) { // the sign-in pages and dialog forms: a refused form marks its empty required fields and the cursor goes to the first one
       for (const i of f.querySelectorAll('input[required], textarea[required], select[required]')) i.setAttribute('aria-invalid', String(!i.value.trim()));
