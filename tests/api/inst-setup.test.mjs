@@ -204,7 +204,7 @@ test('a coordinator change tells the CEO with old → new; who may close without
   assert.equal((await admin.req('PUT', '/api/inst/settings', { inst_warranty_alert_days: '45' })).status, 200);
   const mine = notes(d, ids.ceo, 'Coordinator changed Setup → Installation: warranty alert days 30 → 45');
   assert.equal(mine.length, 1);
-  assert.deepEqual(pick(mine[0], ['type', 'link', 'read']), { type: 'inst_settings', link: '#/setup?tab=installation', read: 0 });
+  assert.deepEqual(pick(mine[0], ['type', 'link', 'read']), { type: 'inst_settings', link: '#/setup/installation', read: 0 });
   assert.equal(notes(d, ids.admin, 'Coordinator changed Setup → Installation: warranty alert days 30 → 45').length, 0);
   assert.equal(sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM activity WHERE action='inst_settings' AND detail='inst_warranty_alert_days: 30 → 45' AND user_id=?`).get(ids.admin).n), 1, 'one log row');
   // the same value again changes nothing: no second note, no second log row
@@ -224,7 +224,7 @@ test('a coordinator change tells the CEO with old → new; who may close without
   const bad = await ceo.req('PUT', '/api/inst/settings', { inst_close_unsigned_by: 'everyone' });
   assert.deepEqual([bad.status, bad.json.error], [400, 'Who may close without sign-off must be oversight or ceo.']);
   assert.equal((await ceo.req('PUT', '/api/inst/settings', { inst_close_unsigned_by: 'ceo' })).status, 200);
-  assert.equal(notes(d, ids.admin, 'Chief Executive changed Setup → Installation: who may close without sign-off oversight → ceo').length, 1);
+  assert.equal(notes(d, ids.admin, 'Chief Executive changed Setup → Installation: who may close without sign-off the coordinator or the CEO → the CEO only').length, 1);
   assert.equal((await ceo.req('PUT', '/api/inst/settings', { inst_close_unsigned_by: 'oversight', inst_coming_up_pct: '80' })).status, 200);
 });
 
@@ -235,7 +235,7 @@ test('F19: every key has its own error label and notification label (MK Roots mu
   assert.equal(bad.json.error, 'MK Roots warranty months must be a whole number from 0 to 60.');
   assert.equal((await admin.req('PUT', '/api/inst/settings', { inst_mkroots_warranty_months: '0' })).status, 200);
   // a few more labels as notified (sentence case, no lower-casing tricks on names)
-  const titles = ['clinic stopped reminder hours 2 → 4', 'morning alert time 07:00 → 06:45', 'site visits need approval 1 → 0'].map((t) => `Coordinator changed Setup → Installation: ${t}`);
+  const titles = ['clinic stopped reminder hours 2 → 4', 'morning alert time 07:00 → 06:45', 'site visits need approval on → off'].map((t) => `Coordinator changed Setup → Installation: ${t}`);
   const had = titles.map((t) => notes(d, ids.ceo, t).length);
   assert.equal((await admin.req('PUT', '/api/inst/settings', { inst_stopped_reminder_hours: '4', inst_morning_time: '06:45', inst_visit_needs_approval: '0' })).status, 200);
   titles.forEach((t, i) => assert.equal(notes(d, ids.ceo, t).length, had[i] + 1, t));
@@ -352,7 +352,7 @@ test('the email category: Installation notifications are filed under the categor
   assert.equal(cats.request, 'requests', '1.2 types are untouched'); assert.equal(cats.problem, 'problems');
   assert.equal(src.match(/const EMAIL_TYPES_DEFAULT = '([^']*)'/)?.[1], 'requests,problems,submissions,service');
   assert.match(src, /const cats = getSet\('email_types', EMAIL_TYPES_DEFAULT\)\.split/, 'queueEmail uses the default');
-  assert.match(src, /o\.email_types = o\.email_types \|\| EMAIL_TYPES_DEFAULT/, 'GET /api/settings uses the default');
+  assert.match(src, /o\.email_types = EMAIL_TYPES_DEFAULT;/, 'GET /api/settings uses the default when nothing is stored');
 });
 
 test('deptUsage counts Installation calls: such a department is hidden, never deleted', async () => {
@@ -442,6 +442,90 @@ test('F12: the preview counts the visit-department projects in progress and how 
   assert.deepEqual((await getSettings()).preview, { in_progress: want.a, started: want.s });
   assert.equal((await admin.req('PUT', '/api/inst/settings', { inst_visit_departments: String(SITE) })).status, 200);
   assert.deepEqual((await getSettings()).preview, now);
+});
+
+test('I-1: the coordinator is told once when Service & warranty is dropped, told again after a restore and a second drop', async () => {
+  const T = 'Service & warranty emails are switched off until the Email settings include them';
+  const n = (who = ids.admin) => notes(d, who, T).length;
+  assert.equal((await admin.req('POST', '/api/inst/restore-email')).status, 200);
+  putRaw('email_types', 'requests,problems'); dropRaw('inst_email_off_told');
+  const base = n();
+  await restart();
+  assert.equal(n(), base + 1); assert.ok(setting('inst_email_off_told'));
+  const row = notes(d, ids.admin, T).at(-1); assert.deepEqual(pick(row, ['type', 'link', 'major']), { type: 'inst_settings', link: '#/setup/email', major: null });
+  assert.equal(n(ids.ceo), 0, 'the coordinator only');
+  await restart(); assert.equal(n(), base + 1, 'a second start says nothing');
+  assert.equal((await admin.req('POST', '/api/inst/restore-email')).status, 200);
+  assert.equal(setting('inst_email_off_told'), undefined, 'a restore clears the flag');
+  putRaw('email_types', 'requests,problems'); await restart();
+  assert.equal(n(), base + 2, 'dropped again: told again');
+  putRaw('email_types', 'requests,problems,service'); await restart();
+  assert.equal(setting('inst_email_off_told'), undefined, 'a start that finds the category back clears the flag too'); assert.equal(n(), base + 2);
+  putRaw('email_types', 'requests,problems,submissions,service');
+});
+
+test('M-2/M-3/M-4/M-5: notes are in plain words, the log keeps old and new stages, new visit departments clear stages that no longer fit, a template cannot be both picked and "No visit"', async () => {
+  const put = (o) => admin.req('PUT', '/api/inst/settings', o);
+  // plain words (M-2): on/off and the people, never 1 → 0 or oversight → ceo
+  await put({ inst_visit_needs_approval: '1', site_offline_app: '1' });
+  assert.equal((await put({ site_offline_app: '0' })).status, 200);
+  assert.equal(notes(d, ids.ceo, 'Coordinator changed Setup → Installation: site offline app on → off').length >= 1, true);
+  await put({ site_offline_app: '1' });
+  const titles = sql(d, (x) => x.prepare(`SELECT title FROM notifications WHERE type='inst_settings'`).all().map((r) => r.title));
+  assert.ok(titles.length > 5);
+  assert.deepEqual(titles.filter((t) => /oversight →|→ ceo| [01] → [01]$/.test(t)), [], 'no raw codes in any note');
+  // stages: "changed" when both are chosen (M-2), the log holds the JSON of the old and the new (M-3)
+  assert.equal((await put({ inst_visit_stages: stages(VISITS_DEFAULT) })).status, 200);
+  const edited = clone(VISITS_DEFAULT); edited[1].label = 'Second look';
+  const had = notes(d, ids.ceo, 'Coordinator changed Setup → Installation: visit stages changed').length;
+  assert.equal((await put({ inst_visit_stages: stages(edited) })).status, 200);
+  assert.equal(notes(d, ids.ceo, 'Coordinator changed Setup → Installation: visit stages changed').length, had + 1);
+  const detail = sql(d, (x) => x.prepare(`SELECT detail FROM activity WHERE action='inst_settings' AND detail LIKE 'inst_visit_stages:%' ORDER BY id DESC LIMIT 1`).get().detail);
+  assert.ok(detail.includes('"label":"Rough-in check"') && detail.includes('"label":"Second look"') && detail.includes(' → '), detail.slice(0, 120));
+  // the same stages again: no new row and no new note
+  const rows = () => sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM activity WHERE action='inst_settings'`).get().n);
+  const r0 = rows(); assert.equal((await put({ inst_visit_stages: stages(edited) })).status, 200); assert.equal(rows(), r0);
+  // M-5
+  const short = sql(d, (x) => x.prepare(`SELECT t.id tid, i.id iid, i.name FROM stage_templates t JOIN stage_template_items i ON i.template_id=t.id WHERE t.department_id=? AND t.name='Short job (4 stages)' ORDER BY i.id LIMIT 1`).get(SITE));
+  const both = { 1: { on: true, label: 'x', mode: 'check', items: [{ id: short.iid, name: short.name }], names: [], none: [short.tid] } };
+  const bad = await put({ inst_visit_stages: stages(both) });
+  assert.deepEqual([bad.status, bad.json.error], [400, 'A template cannot have both a stage and No visit.']);
+  assert.equal(JSON.parse((await getSettings()).inst_visit_stages)[1].label, 'Second look', 'nothing saved');
+  // M-4: stages that fit the new list stay; stages whose templates left it are cleared, with a note
+  assert.equal((await put({ inst_visit_departments: `${SITE},${INSTALLATION}` })).status, 200);
+  assert.notEqual((await getSettings()).inst_visit_stages, '', 'Site is still in the list');
+  const CL = 'Coordinator changed Setup → Installation: visit stages cleared because the visit departments changed';
+  const c0 = notes(d, ids.ceo, CL).length;
+  assert.equal((await put({ inst_visit_departments: String(INSTALLATION) })).status, 200);
+  const s = await getSettings();
+  assert.equal(s.inst_visit_stages, ''); assert.equal(notes(d, ids.ceo, CL).length, c0 + 1);
+  assert.ok(sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM activity WHERE detail LIKE 'inst_visit_stages:%(visit departments changed)'`).get().n) >= 1);
+  assert.equal((await put({ inst_visit_departments: String(SITE) })).status, 200, 'nothing stored, nothing to clear');
+  assert.equal((await put({ inst_visit_stages: stages(VISITS_DEFAULT) })).status, 200);
+});
+
+test('M-6: a department named by the order or visit settings is hidden, never deleted, and the answer says where', async () => {
+  const mk = async (name) => (await admin.req('POST', '/api/departments', { name })).json.id;
+  const orders = await mk('Order Desk'), extra = await mk('Extra Visits');
+  assert.equal((await admin.req('PUT', '/api/inst/settings', { inst_order_department: String(orders), inst_visit_departments: `${SITE},${extra}` })).status, 200);
+  let r = await admin.req('DELETE', `/api/departments/${orders}`);
+  assert.deepEqual([r.status, r.json], [200, { hidden: true, named_in: ['Parts orders go to'] }]);
+  r = await admin.req('DELETE', `/api/departments/${extra}`);
+  assert.deepEqual([r.status, r.json], [200, { hidden: true, named_in: ['Visit departments'] }]);
+  assert.equal(sql(d, (x) => x.prepare('SELECT COUNT(*) n FROM departments WHERE id IN (?,?)').get(orders, extra).n), 2, 'both still there');
+  assert.ok(sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM activity WHERE action='department_removed' AND detail LIKE '%Setup → Installation: Parts orders go to'`).get().n) >= 1);
+  assert.equal((await admin.req('PUT', '/api/inst/settings', { inst_order_department: String(RECEPTION), inst_visit_departments: String(SITE) })).status, 200);
+  const free = await mk('Free Dept');
+  assert.deepEqual((await admin.req('DELETE', `/api/departments/${free}`)).json, { deleted: true }, 'one nobody names is deleted as before');
+});
+
+test('M-8: a stored empty email list shows as empty, no stored list shows the default', async () => {
+  assert.equal((await admin.req('PATCH', '/api/settings', { email_types: '' })).status, 200);
+  assert.equal((await admin.req('GET', '/api/settings')).json.email_types, '');
+  assert.equal((await getSettings()).email_off, true);
+  dropRaw('email_types');
+  assert.equal((await admin.req('GET', '/api/settings')).json.email_types, 'requests,problems,submissions,service');
+  putRaw('email_types', 'requests,problems,submissions,service');
 });
 
 test('Setup keeps the 1.2 behaviour: PATCH /api/settings still saves its own keys and logs them', async () => {

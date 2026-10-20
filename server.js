@@ -556,7 +556,9 @@ const deptUsage = (id) => q.get(`SELECT (SELECT COUNT(*) FROM users WHERE depart
   + (SELECT COUNT(*) FROM requests WHERE from_department_id=? OR to_department_id=?) + (SELECT COUNT(*) FROM escalations WHERE department_id=? OR escalated_to_department_id=?)
   + (SELECT COUNT(*) FROM files WHERE department_id=?) + (SELECT COUNT(*) FROM logs WHERE department_id=?)
   ${q.get(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='mkt_shots'`) ? `+ (SELECT COUNT(*) FROM mkt_shots WHERE assigned_department_id=${Number(id)})` : ''}
-  ${q.get(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='inst_jobs'`) ? `+ (SELECT COUNT(*) FROM inst_jobs WHERE from_department_id=${Number(id)})` : ''} AS n`, id, id, id, id, id, id, id, id).n; // Installation calls too (spec 11.3 change 7): such a department is hidden, never deleted. The table is checked on each call because the first call is made before the Installation section creates it.
+  ${q.get(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='inst_jobs'`) ? `+ (SELECT COUNT(*) FROM inst_jobs WHERE from_department_id=${Number(id)})` : ''}
+  + (SELECT COUNT(*) FROM settings WHERE key='inst_order_department' AND value='${Number(id)}')
+  + (SELECT COUNT(*) FROM settings WHERE key='inst_visit_departments' AND ','||value||',' LIKE '%,${Number(id)},%') AS n`, id, id, id, id, id, id, id, id).n; // Installation calls and settings too (the settings that name a department: Setup says where, see deptSettingsUse) (spec 11.3 change 7): such a department is hidden, never deleted. The table is checked on each call because the first call is made before the Installation section creates it.
 if (!q.get(`SELECT id FROM departments LIMIT 1`)) {
   DEPTS.forEach(([key, name, color, mods], i) => q.run(`INSERT INTO departments (key,name,color,sort,modules) VALUES (?,?,?,?,?)`, key, name, color, i, mods));
   const design = q.get(`SELECT id FROM departments WHERE key='design'`).id;
@@ -1867,8 +1869,18 @@ route('POST', '/api/inst/restore-email', (ctx) => {
     putSet('email_types', [...getSet('email_types', EMAIL_TYPES_DEFAULT).split(',').filter(Boolean), 'service'].join(','));
     log(ctx.user, 'inst_email_restored', { detail: 'Service & warranty emails switched back on' });
   }
+  q.run(`DELETE FROM settings WHERE key='inst_email_off_told'`); // so a later drop tells the coordinator again
   return { ok: true, email_off: instEmailOff() };
 });
+// At every start: when "service" has been dropped (a 1.2 Setup save) the coordinator is told once, in plain words (spec 4.7 step 6). The flag
+// is cleared by a restore, and by a start that finds the category back, so a second drop is told again. No email is sent from here: the mail
+// code is defined further down and has not run yet at start-up.
+if (!instEmailOff()) q.run(`DELETE FROM settings WHERE key='inst_email_off_told'`);
+else if (!getSet('inst_email_off_told')) {
+  const coordinators = q.all(`SELECT id FROM users WHERE active=1 AND role='admin'`).map((r) => r.id);
+  notify(coordinators, 'inst_settings', 'Service & warranty emails are switched off until the Email settings include them', 'Open Setup → Email and tick Service & warranty.', '#/setup/email', { deferEmail: true });
+  putSet('inst_email_off_told', now());
+}
 
 // ---- 4.7 step 5, every start
 if (!getSet('inst_first_start')) putSet('inst_first_start', now());
@@ -1919,15 +1931,15 @@ function checkVisitStages(v, ctx) {
     if (s.label !== undefined && s.label !== null) { if (typeof s.label !== 'string') bad(STAGES_READ); label = s.label.trim(); if (label.length > 80) bad('A visit name can be at most 80 characters.'); }
     const mode = s.mode === undefined ? (n === '1' ? 'check' : 'install') : s.mode;
     if (mode !== 'check' && mode !== 'install') bad('Choose Check or Install for each site visit.');
-    const items = [];
+    const items = [], itemTemplates = new Set();
     if (s.items !== undefined) {
       if (!Array.isArray(s.items) || s.items.length > 40) bad(STAGES_CHOOSE);
       for (const it of s.items) {
         const id = it && typeof it === 'object' && !Array.isArray(it) && typeof it.id === 'number' ? it.id : NaN;
-        const live = Number.isInteger(id) ? q.get(`SELECT i.id, i.name FROM stage_template_items i JOIN stage_templates t ON t.id=i.template_id WHERE i.id=? AND t.active=1 AND t.department_id IN (${inList})`, id, ...depts) : null;
+        const live = Number.isInteger(id) ? q.get(`SELECT i.id, i.name, i.template_id FROM stage_template_items i JOIN stage_templates t ON t.id=i.template_id WHERE i.id=? AND t.active=1 AND t.department_id IN (${inList})`, id, ...depts) : null;
         if (!live) bad(STAGES_CHOOSE);
         if (seenItems[n].has(live.id)) continue;
-        seenItems[n].add(live.id); items.push({ id: live.id, name: live.name }); seen[n].add(nameKey(live.name));
+        seenItems[n].add(live.id); items.push({ id: live.id, name: live.name }); seen[n].add(nameKey(live.name)); itemTemplates.add(live.template_id);
       }
     }
     const names = [];
@@ -1946,6 +1958,7 @@ function checkVisitStages(v, ctx) {
       if (!Array.isArray(s.none) || s.none.length > 100) bad(STAGES_CHOOSE);
       for (const t of s.none) {
         if (typeof t !== 'number' || !Number.isInteger(t) || !q.get(`SELECT id FROM stage_templates WHERE id=? AND active=1 AND department_id IN (${inList})`, t, ...depts)) bad(STAGES_CHOOSE);
+        if (itemTemplates.has(t)) bad('A template cannot have both a stage and No visit.');
         if (!none.includes(t)) none.push(t);
       }
     }
@@ -1956,6 +1969,8 @@ function checkVisitStages(v, ctx) {
   return JSON.stringify(out);
 }
 const showStages = (v) => (v ? 'chosen' : 'not chosen yet');
+const showOnOff = (v) => (v === '1' ? 'on' : 'off');
+const showCloser = (v) => (v === 'ceo' ? 'the CEO only' : 'the coordinator or the CEO');
 const showDepts = (v) => String(v).split(',').map((x) => (dept(Number(x)) || {}).name || x).join(', ');
 const INST_SETTINGS = {
   inst_visit_stages: { def: '', label: 'Visit stages', note: 'visit stages', show: showStages, check: checkVisitStages },
@@ -1966,14 +1981,14 @@ const INST_SETTINGS = {
     if (!uniq.length || uniq.some((id) => !activeDept(id))) bad('Choose active departments for the site visits.');
     return uniq.join(',');
   } },
-  inst_visit_needs_approval: { def: '1', label: 'Site visits need approval', note: 'site visits need approval', check: flagKey('Site visits need approval') },
+  inst_visit_needs_approval: { def: '1', label: 'Site visits need approval', note: 'site visits need approval', show: showOnOff, check: flagKey('Site visits need approval') },
   inst_coming_up_pct: { def: '80', label: 'Coming up %', note: 'coming up %', check: numKey('Coming up %', 50, 99) },
   inst_visit1_by_days: { def: '3', label: 'Visit by days', note: 'visit by days', check: numKey('Visit by days', 1, 10) },
   inst_warranty_alert_days: { def: '30', label: 'Warranty alert days', note: 'warranty alert days', check: numKey('Warranty alert days', 7, 120) },
   inst_warranty_final_days: { def: '7', label: 'Final reminder days', note: 'final reminder days', check: numKey('Final reminder days', 0, 30) },
   inst_mkroots_warranty_months: { def: '0', label: 'MK Roots warranty months', note: 'MK Roots warranty months', check: numKey('MK Roots warranty months', 0, 60) },
   inst_service_lead_days: { def: '14', label: 'Service reminder days', note: 'service reminder days', check: numKey('Service reminder days', 0, 60) },
-  inst_close_unsigned_by: { def: 'oversight', label: 'Who may close without sign-off', note: 'who may close without sign-off', ceoOnly: true,
+  inst_close_unsigned_by: { def: 'oversight', label: 'Who may close without sign-off', note: 'who may close without sign-off', show: showCloser, ceoOnly: true,
     ceoMsg: 'Only the CEO can change who may close a job without sign-off.',
     check: (v) => { const s = typeof v === 'string' ? v.trim() : ''; if (s !== 'oversight' && s !== 'ceo') bad('Who may close without sign-off must be oversight or ceo.'); return s; } },
   inst_stopped_reminder_hours: { def: '2', label: 'Clinic stopped reminder hours', note: 'clinic stopped reminder hours', check: numKey('Clinic stopped reminder hours', 1, 12) },
@@ -1987,9 +2002,16 @@ const INST_SETTINGS = {
     if (!/^\d{1,9}$/.test(s) || !activeDept(Number(s)) || !deptMods(Number(s)).includes('requests')) bad('Choose a department that has Requests.');
     return String(Number(s));
   } },
-  site_offline_app: { def: '1', label: 'Site offline app', note: 'site offline app', check: flagKey('Site offline app') },
+  site_offline_app: { def: '1', label: 'Site offline app', note: 'site offline app', show: showOnOff, check: flagKey('Site offline app') },
 };
 const instSetting = (key) => getSet(key, INST_SETTINGS[key].def);
+// The Installation settings that name this department (a stored value only; a default is not a choice). deptUsage counts the same two keys.
+function deptSettingsUse(id) {
+  const out = [];
+  if (getSet('inst_order_department') === String(id)) out.push(INST_SETTINGS.inst_order_department.label);
+  if (getSet('inst_visit_departments').split(',').includes(String(id))) out.push(INST_SETTINGS.inst_visit_departments.label);
+  return out;
+}
 // F12: what Setup's preview line needs: the live, non-lab projects of the visit departments that are not delivered (in progress), and how
 // many of those have already started (left brief, or a stage above 0%).
 function instPreview() {
@@ -2017,14 +2039,25 @@ route('PUT', '/api/inst/settings', (ctx) => {
   if (keys.includes('inst_visit_departments')) check('inst_visit_departments', {});
   const visitDepts = String(next.inst_visit_departments ?? instSetting('inst_visit_departments')).split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0);
   for (const k of keys) if (k !== 'inst_visit_departments') check(k, { visitDepts });
-  const changed = keys.filter((k) => next[k] !== instSetting(k)), mails = [];
+  // M-4: new visit departments while stages are stored: stages that no longer fit the list (their templates belong to a department that left it)
+  // are cleared, and the note says so
+  let cleared = false;
+  if (next.inst_visit_departments !== undefined && next.inst_visit_departments !== instSetting('inst_visit_departments') && !keys.includes('inst_visit_stages') && instSetting('inst_visit_stages')) {
+    try { checkVisitStages(instSetting('inst_visit_stages'), { visitDepts }); } catch (e) { if (!(e instanceof HttpError)) throw e; next.inst_visit_stages = ''; cleared = true; }
+  }
+  const all = cleared ? [...keys, 'inst_visit_stages'] : keys;
+  const changed = all.filter((k) => next[k] !== instSetting(k)), mails = [];
   tx(() => {
     for (const k of changed) {
       const spec = INST_SETTINGS[k], show = spec.show || ((x) => x), was = instSetting(k);
       putSet(k, next[k]);
-      if (k === 'inst_visit_stages') putSet('inst_visit_stages_set_at', now());
-      log(user, 'inst_settings', { detail: `${k}: ${show(was)} → ${show(next[k])}` });
-      const m = notify(oversightIds(), 'inst_settings', `${user.name} changed Setup → Installation: ${spec.note} ${show(was)} → ${show(next[k])}`, '', '#/setup?tab=installation', user.id, { deferEmail: true });
+      const stages = k === 'inst_visit_stages';
+      if (stages) putSet('inst_visit_stages_set_at', now());
+      // the log keeps the real old and new values (for the stages their JSON); the note says it in plain words
+      log(user, 'inst_settings', { detail: stages ? `${k}: ${was || '(not chosen yet)'} → ${next[k] || '(cleared)'}${cleared ? ' (visit departments changed)' : ''}` : `${k}: ${show(was)} → ${show(next[k])}` });
+      const line = stages ? (cleared ? 'visit stages cleared because the visit departments changed' : (was && next[k] ? 'visit stages changed' : `visit stages ${show(was)} → ${show(next[k])}`)) : `${spec.note} ${show(was)} → ${show(next[k])}`;
+      if (!stages && show(was) === show(next[k])) continue; // nothing a person would see changed
+      const m = notify(oversightIds(), 'inst_settings', `${user.name} changed Setup → Installation: ${line}`, '', '#/setup/installation', user.id, { deferEmail: true });
       if (typeof m === 'function') mails.push(m);
     }
   });
@@ -2568,7 +2601,12 @@ route('PATCH', '/api/departments', (ctx) => {
 });
 route('DELETE', '/api/departments/:id', (ctx) => {
   requireAdmin(ctx.user); const d = dept(int(ctx.params.id)) || notFound('Department not found.');
-  if (deptUsage(d.id)) { q.run(`UPDATE departments SET active=0 WHERE id=?`, d.id); log(ctx.user, 'department_removed', { entity_type: 'department', entity_id: d.id, detail: d.name + ' (hidden, its history is kept)' }); return { hidden: true }; }
+  if (deptUsage(d.id)) {
+    q.run(`UPDATE departments SET active=0 WHERE id=?`, d.id);
+    const where = deptSettingsUse(d.id); // Installation settings that name it: said plainly, so Setup can tell the coordinator where
+    log(ctx.user, 'department_removed', { entity_type: 'department', entity_id: d.id, detail: d.name + ' (hidden, its history is kept)' + (where.length ? '; still named in Setup → Installation: ' + where.join(', ') : '') });
+    return where.length ? { hidden: true, named_in: where } : { hidden: true };
+  }
   // review I-2: its stage templates are setup data like its checklist items; they go in the same tx (items cascade, levels.template_item_id
   // becomes NULL). 1.2 does not know the table, so on a rolled-back install it cannot delete such a department (Task 21 rollback notes).
   tx(() => { q.run(`DELETE FROM task_templates WHERE department_id=?`, d.id); q.run(`DELETE FROM stage_templates WHERE department_id=?`, d.id); q.run(`DELETE FROM departments WHERE id=?`, d.id); });
@@ -2861,7 +2899,7 @@ const SETTING_KEYS = ['ceo_overview', 'public_url', 'smtp_host', 'smtp_port', 's
 route('GET', '/api/settings', (ctx) => {
   requireAdmin(ctx.user);
   const o = {}; for (const k of SETTING_KEYS) o[k] = getSet(k, '');
-  o.email_types = o.email_types || EMAIL_TYPES_DEFAULT; o.smtp_secure = o.smtp_secure || 'starttls'; o.smtp_strict = o.smtp_strict || '1'; o.backup_keep = o.backup_keep || '30';
+  if (!q.get(`SELECT 1 FROM settings WHERE key='email_types'`)) o.email_types = EMAIL_TYPES_DEFAULT; // nothing stored: the default. A stored empty list is "email nothing", shown unticked (M-8) o.smtp_secure = o.smtp_secure || 'starttls'; o.smtp_strict = o.smtp_strict || '1'; o.backup_keep = o.backup_keep || '30';
   o.has_smtp_pass = !!getSet('smtp_pass'); o.email_last_ok = getSet('email_last_ok'); o.email_last_error = getSet('email_last_error'); o.backup_last = getSet('backup_last');
   o.email_domains = emailDomains().join(','); // C5: always at least one
   o.data_dir = DATA_DIR; o.hidden_departments = q.all(`SELECT id,name FROM departments WHERE active=0 ORDER BY sort`);

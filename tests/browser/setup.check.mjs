@@ -485,6 +485,12 @@ test('Email categories (Installation 1.6): Service & warranty has its own box, a
     // and the page now shows the box ticked
     await goHash(page, '#/setup/email', `!!document.querySelector('${F} [name=type_service]')`);
     assert.equal(await page.eval(`document.querySelector('${F} [name=type_service]').checked`), true);
+    // M-8: a stored empty list means "email nothing": every box unticked
+    assert.equal((await admin.req('PATCH', '/api/settings', { email_types: '' })).status, 200);
+    await goHash(page, '#/setup/people', `!!document.querySelector('[data-act=new-user]')`);
+    await goHash(page, '#/setup/email', `!!document.querySelector('${F} [name=type_service]')`);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('${F} input[type=checkbox][name^=type_]')].filter((x) => x.checked).map((x) => x.name)`), []);
+    assert.equal((await admin.req('PATCH', '/api/settings', { email_types: 'requests,problems,submissions,service' })).status, 200);
   } finally { await page.close(); }
 });
 test('Company email only (C5): Email tab saves normalised domains and says how many accounts are stuck; People lists them with a Change email button; an empty list is refused', { timeout: 120000 }, async () => {

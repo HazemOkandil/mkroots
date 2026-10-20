@@ -12,7 +12,8 @@ export const startInst = (o = {}) => startDemo({ args: ['--demo', '--inst-demo']
 
 // Everybody a test signs in as. t1 and t2 (the two Installation engineers) exist once Task 5 seeds them; until then they are null.
 export async function crew(demo) {
-  const who = async (k) => { try { return await as(demo, k); } catch { return null; } };
+  // only "no such account yet" (a 401 sign-in) gives null; a lock (429), a server error or anything else is thrown
+  const who = async (k) => { try { return await as(demo, k); } catch (e) { if (/failed: 401\b/.test(String(e && e.message))) return null; throw e; } };
   return { admin: await as(demo, 'admin'), ceo: await as(demo, 'ceo'), mona: await as(demo, 'ilead'), t1: await who('ieng1'), t2: await who('ieng2'),
     rec: await as(demo, 'rec'), slead: await as(demo, 'slead'), smem: await as(demo, 'smem'), acc: await as(demo, 'acc'), mkt: await as(demo, 'mkt'), sales: await as(demo, 'sales') };
 }
