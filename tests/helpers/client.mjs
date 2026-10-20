@@ -4,11 +4,9 @@ export const DEMO = {
   slead: 'site.lead@dentflow.local', smem: 'site.engineer@dentflow.local', ilead: 'installation@dentflow.local',
   sales: 'sales@dentflow.local', mkt: 'marketing@dentflow.local', acc: 'accounting@dentflow.local', rec: 'reception@dentflow.local',
 };
-// Installation 1.6 Task 3: the two Installation engineers. Task 5 seeds them (--inst-demo). Until then these two names must not be
-// listed by Object.keys/values(DEMO), because the 1.2 suites sign in every listed person (passwords, compat-1-1, screens), so they are
-// defined as properties that exist but are not enumerable. Task 5 makes them ordinary entries when the accounts exist.
-Object.defineProperty(DEMO, 'ieng1', { value: 'tarek@dentflow.local', enumerable: false });
-Object.defineProperty(DEMO, 'ieng2', { value: 'hossam@dentflow.local', enumerable: false });
+// Installation 1.6 Task 5: the two Installation engineers exist only under --inst-demo. The 1.2 suites start plain --demo and sign in (or
+// loop over) every DEMO entry, so these live in their own map; as() looks in both. Only tests/helpers/inst.mjs (crew) uses them.
+export const INST_DEMO = { ieng1: 'tarek@dentflow.local', ieng2: 'hossam@dentflow.local' };
 export const DEMO_PW = 'demo1234';
 // C1 (Task A6): signing is by typed name, so a test that signs sends the person's account name as signature_name (client.name).
 export const NAMES = {
@@ -66,8 +64,9 @@ export async function as(demo, who) {
     }
     return c;
   }
-  if (!DEMO[who]) throw new Error(`Unknown demo person "${who}"`);
-  const r = await c.login(DEMO[who], DEMO_PW);
+  const email = DEMO[who] || INST_DEMO[who];
+  if (!email) throw new Error(`Unknown demo person "${who}"`);
+  const r = await c.login(email, DEMO_PW);
   if (r.status !== 200) throw new Error(`Sign-in as ${who} failed: ${r.status} ${r.text}`);
   return c;
 }

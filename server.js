@@ -2243,6 +2243,33 @@ route('GET', '/api/inst/home', (ctx) => {
   return { sections: {} };
 });
 
+// ---- the Installation demo (spec 12.2 T3, R-5, R-13): only with `--demo --inst-demo`, once (inst_demo_v1). Plain --demo and every 1.2 test see none
+// of it. Order matters (Task 4 rules): Jobs goes on for Installation first, then Clinics & devices, then Service calls for Reception.
+// Later tasks append their rows below, each under a comment "// Task N demo rows".
+function seedInstDemo() {
+  const dep = Object.fromEntries(q.all(`SELECT key, id FROM departments`).map((r) => [r.key, r.id]));
+  if (!dep.installation || !dep.site || !dep.reception || !q.get(`SELECT id FROM users WHERE department_id=? AND role='lead'`, dep.installation)) return; // no 1.2 demo people to build on (Mona stays the lead)
+  tx(() => {
+    const mk = (name, email, role, depId) => { if (!q.get(`SELECT id FROM users WHERE email=?`, email)) q.run(`INSERT INTO users (name,email,password,role,department_id,created_at) VALUES (?,?,?,?,?,?)`, name, email, hashPassword('demo1234'), role, depId, now()); };
+    mk('Tarek (Installation)', 'tarek@dentflow.local', 'member', dep.installation);
+    mk('Hossam (Installation)', 'hossam@dentflow.local', 'member', dep.installation);
+    addTool(dep.installation, 'inst_jobs');
+    addTool(dep.installation, 'inst_register');
+    addTool(dep.reception, 'inst_intake');
+    instAfterDeptSave();
+    const admin = q.get(`SELECT id FROM users WHERE role='admin'`).id;
+    const p = (name, doctor, details, jobType, phase, archived) => { if (!q.get(`SELECT id FROM projects WHERE name=?`, name)) q.run(`INSERT INTO projects (name,doctor,details,department_id,phase,archived,created_by,created_at,job_type) VALUES (?,?,?,?,?,?,?,?,?)`, name, doctor, details, dep.site, phase, archived, admin, now(), jobType); };
+    p('عيادة النيل — توسعة', 'د. منى عادل', 'توسعة العيادة: غرفتان إضافيتان.', 'clinic', 'brief', 0);
+    p('Lab case — Dr Salwa', 'Dr. Salwa', 'One lab case, no site visit.', 'lab', 'in_progress', 0);
+    p('Old fit-out — Dr Adel', 'Dr. Adel', 'Finished fit-out, kept for the record.', 'clinic', 'delivered', 1);
+    q.run(`UPDATE levels SET progress=90 WHERE name='MEP rough-in' AND project_id=(SELECT id FROM projects WHERE name='Nile Dental Center — Fit-out')`);
+    // Task 6 demo rows
+    putSet('inst_demo_v1', now());
+  });
+  console.log('  Installation demo loaded: tarek@ and hossam@ (all @dentflow.local) - password: demo1234');
+}
+if (DEMO && process.argv.includes('--inst-demo') && !getSet('inst_demo_v1')) seedInstDemo();
+
 // ---------------------------------------------------------------- files: papers, documents, attachments
 function fileAccess(user, f) {
   if (isOversight(user)) return true;
