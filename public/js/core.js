@@ -56,7 +56,8 @@ export const teamShown = (dep) => !!dep && (dep.modules || []).includes('team') 
 // C10 (Task A8): Documents and Papers are one place called Papers. Its tab shows when the Papers tool (project papers) or the Documents tool
 // (department and company documents) is on; the two switches stay separate in Setup and in the stored list (1.1 reads them), and decide
 // which filters the Papers page offers (papersPage, dept.js).
-export const toolsOf = (dep) => { const l = ((dep && dep.modules) || []).filter((m) => m !== 'team' || teamShown(dep));
+// Installation (Task 4 review I-2): its tools show only while the server says Installation is on (features 'inst': Jobs on in a department).
+export const toolsOf = (dep) => { const inst = (S.features || []).includes('inst'); const l = ((dep && dep.modules) || []).filter((m) => (m !== 'team' || teamShown(dep)) && (inst || !m.startsWith('inst_')));
   return l.includes('documents') && !l.includes('papers') ? l.map((m) => (m === 'documents' ? 'papers' : m)) : l.filter((m) => m !== 'documents'); };
 export const firstToolOf = (dep) => LANDING_ORDER.find((m) => toolsOf(dep).includes(m)) || ''; // '' = nothing to show yet
 export const firstTool = (deptId) => firstToolOf(S.allDepts.find((d) => d.id === Number(deptId)));
@@ -124,7 +125,7 @@ export const api = {
 
 // What "your access" means: role, department, tools (each department's switched-on modules) and Overview access. Nothing else: names, counts,
 // the notification number or a password change must never raise the "access updated" message.
-export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !!d.user.sees_overview, d.departments.map((x) => [x.id, x.modules.join(',')])]);
+export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !!d.user.sees_overview, d.departments.map((x) => [x.id, x.modules.join(',')]), (d.features || []).join(',')]);
 // A page left open through an update: /api/me names the running version. When it differs from this page's own, the "New updates" note
 // appears once (Refresh then reloads the whole page, so the new files are fetched).
 function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.staleSeen !== d.version) { S.staleSeen = d.version; S.stale = true; refreshNote(true); } }

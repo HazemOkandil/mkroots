@@ -2096,18 +2096,24 @@ const instTool = (u, tool) => { if (!hasTool(u, tool)) forbid('This tool is not 
 const isEngineer = (u, tool) => !!u && !!u.active && u.department_id != null && u.department_id === instHomeId() && hasTool(u, tool);
 // Reception (any department with Service calls), never the coordinator or CEO; for a job, only calls its own department sent.
 const isRec = (u, j) => !!u && !!u.active && !isOversight(u) && hasTool(u, 'inst_intake') && (j == null || (j.from_department_id != null && j.from_department_id === u.department_id));
-const canSeeJobFull = (u, _j) => isOversight(u) || isEngineer(u, 'inst_jobs'); // every job, in full (the job itself does not matter)
+// The coordinator and CEO, while Installation is on. Every helper below uses this instead of isOversight(), so the off state (nothing of
+// Installation for anyone, oversight included) is decided here and nowhere else.
+const instAdmin = (u) => !!u && isOversight(u) && instOn();
+const canSeeJobFull = (u, _j) => instAdmin(u) || isEngineer(u, 'inst_jobs'); // every job, in full (the job itself does not matter)
 const canSeeCall = (u, j) => !canSeeJobFull(u, j) && isRec(u, j); // the 3.3 summary view only
 // Approval is the coordinator's or the CEO's (whoever acts first), never on a plan they wrote themselves. No lead approves (spec 3.1, 3.2).
-const canDecidePlan = (u, plan) => isOversight(u) && u.id !== plan.author_id;
-const canBook = (u) => isOversight(u);
+const canDecidePlan = (u, plan) => instAdmin(u) && u.id !== plan.author_id;
+const canBook = (u) => instAdmin(u);
 const bookedOn = (uid, vid, roles = ['booked']) => !!q.get(`SELECT 1 FROM inst_visit_people WHERE visit_id=? AND user_id=? AND removed_at IS NULL AND role IN (${roles.map(() => '?').join(',')})`, vid, uid, ...roles);
-const canWorkVisit = (u, v) => isOversight(u) || (isEngineer(u, 'inst_jobs') && bookedOn(u.id, v.id));
+const canWorkVisit = (u, v) => instAdmin(u) || (isEngineer(u, 'inst_jobs') && bookedOn(u.id, v.id));
 // A report that arrives anyway, for the coordinator to accept: 'not_booked' (an engineer not booked on the visit) or 'left_installation' (booked
-// on it or went, no longer in the home department, the visit no more than 14 days ago); null when neither applies.
+// on it or went, no longer in the home department, the visit no more than 14 days ago; never the coordinator or CEO); null when neither
+// applies. While the tools are off for every department: 'tools_off' (nothing is accepted then).
 function canSendLateReport(u, v) {
+  const home = instHomeId(); if (home == null) return 'tools_off';
+  if (!u || isOversight(u)) return null;
   if (isEngineer(u, 'inst_jobs')) return bookedOn(u.id, v.id) ? null : 'not_booked';
-  if (u && u.department_id !== instHomeId() && bookedOn(u.id, v.id, ['booked', 'went'])) {
+  if (u.department_id !== home && bookedOn(u.id, v.id, ['booked', 'went'])) {
     const since = localDay(new Date(Date.now() - 14 * 864e5));
     if (String(v.planned_date || '') >= since) return 'left_installation';
   }
@@ -2117,21 +2123,39 @@ const instVisitDepts = () => String(instSetting('inst_visit_departments')).split
 // R-6: Installation's summary view of another department's project: a live, non-lab project of a visit department that has a link row, or any
 // project a device or job of the register names through its (validated) project_id.
 function canSeeInstProject(u, p) {
-  if (isOversight(u)) return true;
+  if (instAdmin(u)) return true;
   if (!isEngineer(u, 'inst_jobs') && !isEngineer(u, 'inst_register')) return false;
   if (!p.archived && p.job_type !== 'lab' && instVisitDepts().includes(p.department_id) && q.get(`SELECT 1 FROM inst_project_links WHERE project_id=?`, p.id)) return true;
   return !!q.get(`SELECT 1 FROM inst_devices WHERE project_id=? UNION ALL SELECT 1 FROM inst_jobs WHERE project_id=? LIMIT 1`, p.id, p.id);
 }
-// The site-visit tag on a project's stages: the project's own department (and oversight), for projects of the visit departments.
-const canSeeTag = (u, p) => canAccessDept(u, p.department_id) && instVisitDepts().includes(p.department_id);
+// The site-visit tag on a project's stages: the project's own department (and oversight), for projects of the visit departments; nobody while off.
+const canSeeTag = (u, p) => instOn() && canAccessDept(u, p.department_id) && instVisitDepts().includes(p.department_id);
 
-// One department only (14.3): a save that would leave Jobs or Clinics & devices on a department other than the one already holding them, or on
-// two departments of one batch, is refused. A hand-edited database that already holds two is not made worse, and is not blocked either.
-function instOneHome(d, c, batch) {
-  if (!c.active || !holdsInstHome(c.modules)) return;
-  const other = q.all(`SELECT modules FROM departments WHERE active=1 AND id<>?`, d.id).some((x) => holdsInstHome(x.modules));
-  if (other || (batch && [...batch].some((id) => id !== d.id))) bad('Jobs and Clinics & devices can be on in one department only.');
-  if (batch) batch.add(d.id);
+// Setup's rules for the three tools, checked on the FINAL state of a save (the departments as they will be once every entry of the batch is
+// written; a single-department save is a batch of one). entries: [[department row, its checked changes]]. Returns null, or [department id,
+// name, message]: the department to name (a saved one when it is one of them).
+//  - One department only (14.3): a save that would leave Jobs or Clinics & devices on two active departments is refused. The one kept is the
+//    installation department (else the first in order); the department named is a saved one that would hold them besides it. A database that
+//    holds two (a hand edit) can be fixed in one whole-page save that leaves one; any save that keeps both is refused. Moving the tools to
+//    another department in one save is allowed (the final state has one).
+//  - Ruling I-2 (Task 4 review): Clinics & devices and Service calls need Jobs on in some department; a saved department that would hold
+//    either while no department holds Jobs is refused.
+// A save "touches" the tools when it changes a saved department's Installation keys or switches the department on or off; a save that does
+// neither (a rename, a colour, another tool) of a department outside the problem is never refused for what the database already holds.
+const instKeys = (mods) => String(mods || '').split(',').filter((m) => m.startsWith('inst_')).join(',');
+function instToolRules(entries) {
+  const all = new Map(q.all(`SELECT id, key, name, sort, modules, active FROM departments`).map((x) => [x.id, { ...x }]));
+  for (const [d, c] of entries) all.set(d.id, { ...all.get(d.id), modules: c.modules, active: c.active });
+  const saved = new Set(entries.map(([d]) => d.id)), live = [...all.values()].filter((x) => x.active);
+  const touches = entries.some(([d, c]) => instKeys(d.modules) !== instKeys(c.modules) || Number(d.active) !== Number(c.active));
+  const pick = (list) => list.find((x) => saved.has(x.id)) || (touches ? list[0] : null);
+  const holders = live.filter((x) => holdsInstHome(x.modules)).sort((a, b) => Number(b.key === 'installation') - Number(a.key === 'installation') || a.sort - b.sort || a.id - b.id);
+  if (holders.length > 1) { const off = pick(holders.slice(1)) || (holders.slice(1).length && saved.has(holders[0].id) ? holders[1] : null); if (off) return [off.id, off.name, 'Jobs and Clinics & devices can be on in one department only.']; }
+  if (!live.some((x) => hasMod(x.modules, 'inst_jobs'))) {
+    const off = pick(live.filter((x) => hasMod(x.modules, 'inst_register') || hasMod(x.modules, 'inst_intake')));
+    if (off) return [off.id, off.name, 'Switch Jobs on for a department first.'];
+  }
+  return null;
 }
 // After every department save: what the tools-off catch needs to put things back (4.7 step 6). inst_tools_on_at once Jobs is on somewhere,
 // inst_tools_home its department, inst_intake_depts the departments with Service calls. While the tools are off for every department (a 1.2
@@ -2149,6 +2173,8 @@ const instToolsOff = () => !!getSet('inst_tools_on_at') && !instOn();
 // so a later drop is told again. No email from here (the mail code further down has not run at start-up), as for the email catch above.
 if (!instToolsOff()) q.run(`DELETE FROM settings WHERE key='inst_tools_off_told'`);
 else if (!getSet('inst_tools_off_told')) {
+  // the same query as coordinatorIds(), which is a const defined further down and cannot be called yet at start-up: keep the two the same
+  // (with no active coordinator, nobody is told)
   const coordinators = q.all(`SELECT id FROM users WHERE active=1 AND role='admin'`).map((r) => r.id);
   notify(coordinators, 'inst_settings', 'Installation tools are switched off for every department — switch them back on?', 'Open Setup → Departments & tools to switch Jobs and Clinics & devices back on, or leave them off.', '#/setup/departments', { deferEmail: true });
   putSet('inst_tools_off_told', now());
@@ -2161,6 +2187,9 @@ route('POST', '/api/inst/restore-tools', (ctx) => {
   if (instToolsOff()) {
     const home = q.get(`SELECT id FROM departments WHERE key=? AND active=1`, getSet('inst_tools_home', 'installation')) || q.get(`SELECT id FROM departments WHERE key='installation' AND active=1`);
     if (!home) throw new HttpError(409, 'The department that held the Installation tools is gone. Switch them on in Setup → Departments & tools.');
+    // one department only: while the tools were off, Clinics & devices may have been put on another department by hand
+    const other = q.all(`SELECT name, modules FROM departments WHERE active=1 AND id<>?`, home.id).find((x) => holdsInstHome(x.modules));
+    if (other) throw new HttpError(409, `${other.name} has Clinics & devices switched on. Switch it off there first, then switch the Installation tools back on.`);
     tx(() => {
       for (const t of INST_HOME_TOOLS) addTool(home.id, t);
       for (const key of getSet('inst_intake_depts').split(',').filter(Boolean)) { const r = q.get(`SELECT id FROM departments WHERE key=? AND active=1`, key); if (r) addTool(r.id, 'inst_intake'); }
@@ -2192,11 +2221,18 @@ route('POST', '/api/inst/tools-leave-off', (ctx) => {
 const INST_ENTITY_TYPES = ['inst_job', 'inst_plan', 'inst_book', 'inst_visit', 'inst_device', 'inst_line', 'inst_alert'];
 // Links (no new #/x view: an unknown view would be open to everyone). linkGate's dept and project branches gate them: the home department (and
 // oversight) for Jobs and Clinics & devices, the caller's own department for Service calls, the project's department for the stage tag.
+// While the tools are off for every department each builder returns null (never '#/dept/null/…'); instNotify then tells nobody.
 const instLink = {
-  job: (id) => `#/dept/${instHomeId()}/inst_jobs?item=${Number(id)}`,
-  register: (query = '') => `#/dept/${instHomeId()}/inst_register${query ? '?' + query : ''}`,
-  call: (deptId, id) => `#/dept/${Number(deptId)}/inst_intake?item=${Number(id)}`,
-  stages: (projectId) => `#/project/${Number(projectId)}/levels`,
+  job: (id) => { const h = instHomeId(); return h == null ? null : `#/dept/${h}/inst_jobs?item=${Number(id)}`; },
+  register: (query = '') => { const h = instHomeId(); return h == null ? null : `#/dept/${h}/inst_register${query ? '?' + query : ''}`; },
+  call: (deptId, id) => (instOn() && deptId != null ? `#/dept/${Number(deptId)}/inst_intake?item=${Number(id)}` : null),
+  stages: (projectId) => (instOn() ? `#/project/${Number(projectId)}/levels` : null),
+};
+// notify() for Installation: a null link (the tools are off) sends nothing; with deferEmail it still returns a mail function (a no-op) so callers
+// can collect it as usual.
+const instNotify = (ids, type, title, body, link, ...rest) => {
+  if (link == null) { const o = rest.find((x) => x && typeof x === 'object'); return o && o.deferEmail ? () => {} : undefined; }
+  return notify(ids, type, title, body, link, ...rest);
 };
 // Seen by (C8): the sender of the call and the people of both departments involved (with no lead, none of them but oversight see the list).
 const instJobSeen = (j) => ({ author: j.created_by, depts: [j.from_department_id, instHomeId()] });
@@ -2526,16 +2562,14 @@ const idsJson = (ids) => JSON.stringify([...new Set(ids)]);
 // request: the coordinator and CEO; its two departments (their Requests pages); the department of its project (the project drawer).
 // problem: the coordinator and CEO; its department and the one it was escalated to; the department of its project.
 // submission: whoever may open its project (canAccessDept).
-// inst_job (Installation, spec 14.9): the coordinator and CEO; the home department while it holds Jobs; and the department that sent the call,
-// while it holds Service calls.
+// inst_job (Installation, spec 14.9): whoever the Installation helpers let see the job, in full or as a call (canSeeJobFull, canSeeCall), so
+// the off state and the tool rules are decided in one place.
 function openableIds(u, type, ids) {
   const ok = new Map(); if (!ids.length) return ok;
   const list = `(SELECT value FROM json_each(?))`;
   if (type === 'inst_job') {
-    const home = instHomeId(), mine = u.department_id != null ? deptMods(u.department_id) : [];
-    const homeOk = home != null && u.department_id === home && mine.includes('inst_jobs'), sentOk = mine.includes('inst_intake');
     for (const j of q.all(`SELECT id, from_department_id FROM inst_jobs WHERE id IN ${list}`, idsJson(ids)))
-      if (isOversight(u) || homeOk || (sentOk && j.from_department_id != null && j.from_department_id === u.department_id)) ok.set(j.id, '');
+      if (canSeeJobFull(u, j) || canSeeCall(u, j)) ok.set(j.id, '');
     return ok;
   }
   if (type === 'submission') {
@@ -2718,13 +2752,11 @@ route('DELETE', '/api/templates/:id', (ctx) => {
 });
 // The checked new values of one department from a request body (name, colour, tools, active). Throws a 400 for a bad entry.
 // Shared by the one-department route and the whole-page batch, so both follow exactly the same rules.
-// batch (the whole-page save only): a Set the entries share, for the Installation one-department rule across the batch (instOneHome).
-function deptChanges(d, b, batch) {
+// The Installation tool rules look at the whole save at once, so the two routes check them after this (instToolRules).
+function deptChanges(d, b) {
   let mods = d.modules;
   if (Array.isArray(b.modules)) { const m = b.modules.filter((x) => ALL_MODULES.includes(x)); if (!m.length) bad('Give the department at least one tool.'); mods = ALL_MODULES.filter((x) => m.includes(x)).join(','); }
-  const c = { name: str(b.name ?? d.name, 80) || d.name, color: /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : d.color, modules: mods, active: b.active === undefined ? d.active : (b.active ? 1 : 0) };
-  instOneHome(d, c, batch);
-  return c;
+  return { name: str(b.name ?? d.name, 80) || d.name, color: /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : d.color, modules: mods, active: b.active === undefined ? d.active : (b.active ? 1 : 0) };
 }
 function saveDept(user, d, c) {
   q.run(`UPDATE departments SET name=?, color=?, modules=?, active=? WHERE id=?`, c.name, c.color, c.modules, c.active, d.id);
@@ -2733,7 +2765,9 @@ function saveDept(user, d, c) {
 }
 route('PATCH', '/api/departments/:id', (ctx) => {
   requireAdmin(ctx.user); const d = dept(int(ctx.params.id)) || notFound('Department not found.');
-  saveDept(ctx.user, d, deptChanges(d, ctx.body));
+  const c = deptChanges(d, ctx.body);
+  const refused = instToolRules([[d, c]]); if (refused) bad(refused[0] === d.id ? refused[2] : `${refused[1]}: ${refused[2]}`); // another department named when it is the one left wrong
+  saveDept(ctx.user, d, c);
   return { ok: true };
 });
 // Setup → Departments & tools saves the whole page at once (spec 17.16): every entry is checked first, then all are written in one
@@ -2742,15 +2776,17 @@ route('PATCH', '/api/departments', (ctx) => {
   requireAdmin(ctx.user);
   const list = ctx.body.departments;
   if (!Array.isArray(list) || !list.length) bad('Send the departments to save.');
-  const seen = new Set(), instHomes = new Set();
+  const seen = new Set();
   const checked = list.map((b) => {
     if (!b || typeof b !== 'object' || int(b.id) == null) bad('Each department needs its id.');
     const id = int(b.id);
     const fail = (msg) => { throw new HttpError(400, msg, { department_id: id }); };
     const d = dept(id); if (!d) fail(`Department ${id}: Department not found.`);
     if (seen.has(id)) fail(`${d.name}: listed twice.`); seen.add(id);
-    try { return [d, deptChanges(d, b, instHomes)]; } catch (e) { if (e instanceof HttpError) fail(`${d.name}: ${e.message}`); throw e; }
+    try { return [d, deptChanges(d, b)]; } catch (e) { if (e instanceof HttpError) fail(`${d.name}: ${e.message}`); throw e; }
   });
+  const refused = instToolRules(checked); // on the batch's final state (Installation tools, Task 4 review M-1 / I-2)
+  if (refused) { const [rid, name, msg] = refused; throw new HttpError(400, `${name}: ${msg}`, { department_id: rid }); }
   tx(() => { for (const [d, c] of checked) saveDept(ctx.user, d, c); });
   return { ok: true, saved: checked.length };
 });
