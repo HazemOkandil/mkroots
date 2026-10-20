@@ -32,6 +32,9 @@ const COOKIE = process.env.SESSION_COOKIE || (process.env.COOKIE_SECURE === '1' 
 const TEST_COPY = process.env.DENTFLOW_TEST === '1'; // a test copy of the real data: no email goes out and no backup runs (see the messages below)
 const TEST_COPY_NO_EMAIL = 'Email is switched off on a test copy.';
 const TEST_COPY_NO_BACKUP = 'Backups are switched off on a test copy.';
+// Installation spec 11.3 change 5: the QA harness's own switch (test-only routes exist only when it is on). It is never TEST_COPY: a test copy
+// of the real data runs like the live server apart from email and backups.
+const QA = process.env.DENTFLOW_QA === '1';
 const DATA_NOTE = path.join(DATA_DIR, 'dentflow-data.txt');
 
 // ---------------------------------------------------------------- start-up guards (these run before anything is created in DATA_DIR)
@@ -485,6 +488,19 @@ CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, department_id INTEGER N
   created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL);
 `);
 addCol('logs', 'edited_at', 'TEXT'); addCol('logs', 'edited_by', 'INTEGER REFERENCES users(id)'); // 1.2: Calls & visits can be edited; both stay NULL for an entry nobody changed (1.1 ignores them)
+// Site 1.3 subset (Installation 1.6 Task 1; Site spec 17.2): stage templates, and on levels the template line a stage came from and the
+// moment it reached 100%. New tables 1.2 never reads; both columns nullable, so 1.2 keeps working on this database (rollback R1).
+db.exec(`
+CREATE TABLE IF NOT EXISTS stage_templates (id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  name TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS stage_template_items (id INTEGER PRIMARY KEY, template_id INTEGER NOT NULL REFERENCES stage_templates(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, days INTEGER NOT NULL DEFAULT 1, sort INTEGER NOT NULL DEFAULT 0);
+`);
+addCol('levels', 'template_item_id', 'INTEGER REFERENCES stage_template_items(id) ON DELETE SET NULL');
+addCol('levels', 'completed_at', 'TEXT');
+// Every start (Site spec 17.3 step 7): a stage at 100% without completed_at (1.2 edits made during a rollback window) takes its last update time.
+db.exec(`UPDATE levels SET completed_at=updated_at WHERE progress>=100 AND completed_at IS NULL`);
 const getSet = (k, d = '') => { const r = q.get(`SELECT value FROM settings WHERE key=?`, k); return r ? r.value : d; };
 const putSet = (k, v) => q.run(`INSERT INTO settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`, k, String(v));
 // Who accepted a request that is already done or declined, recovered from the activity log on every start (rows written by 1.1 during a rollback).
@@ -1079,11 +1095,13 @@ route('PATCH', '/api/projects/:id', (ctx) => {
     if ((b.phase === 'delivered' || p.phase === 'delivered') && !canChangeDelivered(ctx.user, p)) forbid('Only the lead, coordinator or CEO can change a Delivered project.');
     assertLive(p);
     if (b.phase !== p.phase) { // choosing the phase it is already in changes nothing: no update, activity, notifications or Marketing hook
+      const wasStarted = projectStarted(p.id); // ruling F20: any move out of brief starts the project, once
       q.run(`UPDATE projects SET phase=? WHERE id=?`, b.phase, p.id);
       log(ctx.user, 'phase_changed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: ${p.phase} → ${b.phase}` });
       // C7 (Task A4): the department's lead(s) and the people signed onto it work on it, so they hear it too
       notify([...oversightIds(), ...deptHeads(p.department_id), ...projectMemberIds(p.id)], 'phase', `${p.name} moved to ${b.phase.replace('_', ' ')}`, `by ${ctx.user.name}`, `#/project/${p.id}`, ctx.user.id);
       mktOnPhase(p, b.phase, ctx.user); // addShot() refuses a duplicate title, so leaving and re-entering Delivered never adds a second walkthrough shot
+      if (!wasStarted && projectStarted(p.id)) afterProjectStart(project(p.id), ctx.user, 'phase');
     }
   }
   if (b.name !== undefined || b.doctor !== undefined || b.details !== undefined) {
@@ -1240,7 +1258,7 @@ route('PATCH', '/api/levels/:id', (ctx) => {
     q.run(`UPDATE levels SET progress=?, updated_by=?, updated_at=? WHERE id=?`, prog, ctx.user.id, now(), l.id);
     log(ctx.user, 'progress_updated', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}: ${l.progress}% → ${prog}%` });
     notify([...oversightIds(), ...deptHeads(p.department_id)], 'progress', `${p.name}: ${l.name} at ${prog}%`, `updated by ${ctx.user.name}`, `#/project/${p.id}/levels`, ctx.user.id);
-    mktOnProgress(l, p, l.progress, prog, ctx.user);
+    afterProgress(l, p, l.progress, prog, ctx.user); // completed_at, Marketing's prompts (mktOnProgress), then the registered hooks (Site 1.3 subset)
   }
   if (hasTimeline) {
     const nm = str(b.name ?? l.name, 120) || l.name;
@@ -1255,16 +1273,202 @@ route('PATCH', '/api/levels/:id', (ctx) => {
 route('DELETE', '/api/levels/:id', (ctx) => {
   const l = q.get(`SELECT * FROM levels WHERE id=?`, int(ctx.params.id)) || notFound('Level not found.');
   if (!isOversight(ctx.user)) forbid();
-  const p = project(l.project_id);
-  const hadShots = !!q.get(`SELECT id FROM mkt_shots WHERE level_id=? LIMIT 1`, l.id); // its photo requests go with it (ON DELETE CASCADE)
-  q.run(`DELETE FROM levels WHERE id=?`, l.id);
-  log(ctx.user, 'level_deleted', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}` });
-  // C7 (Task A4): the department, and Marketing when the level's before/during/after photo requests went with it
-  const t = `Level removed: ${l.name} — ${p.name}`, by = `by ${ctx.user.name}`;
-  notify(deptUserIds(p.department_id), 'level', t, by, `#/project/${p.id}/levels`, ctx.user.id);
-  if (hadShots) notify(mktIds(), 'shots', t, by, `#/mkt/${p.id}`, ctx.user.id);
+  removeLevel(l, project(l.project_id), ctx.user)();
   return { ok: true };
 });
+// Removes one level and returns the function that tells people (run it after the caller's write; PUT …/stages calls it after its COMMIT,
+// ruling F26). Its photo requests go with it (ON DELETE CASCADE).
+function removeLevel(l, p, user) {
+  const hadShots = !!q.get(`SELECT id FROM mkt_shots WHERE level_id=? LIMIT 1`, l.id);
+  q.run(`DELETE FROM levels WHERE id=?`, l.id);
+  log(user, 'level_deleted', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}` });
+  // C7 (Task A4): the department, and Marketing when the level's before/during/after photo requests went with it
+  return () => {
+    const t = `Level removed: ${l.name} — ${p.name}`, by = `by ${user.name}`;
+    notify(deptUserIds(p.department_id), 'level', t, by, `#/project/${p.id}/levels`, user.id);
+    if (hadShots) notify(mktIds(), 'shots', t, by, `#/mkt/${p.id}`, user.id);
+  };
+}
+
+// ===== SITE 1.3 SUBSET =====
+// Installation 1.6 Task 1 builds only the part of the Site Engineers design (Site spec 5.2, 5.3, 17.2-17.5) that Installation needs, in
+// Site's own names, so Site 1.3 extends it: stage templates, setting a project's stages up from one, levels.completed_at, and the two hook
+// points every progress writer and every project start go through. Who may set stages up stays as in 1.2 (the coordinator and CEO); Site
+// 1.3 widens it to canManageStages and adds the template editing routes.
+const STAGES_WHO = 'Only the coordinator or CEO add levels and set timelines.'; // the 1.2 words of POST /api/projects/:id/levels
+// Site spec 17.3 step 4: the two templates of 5.2, once, only while there are none, for the Site Engineers department.
+if (!getSet('stage_templates_v1')) {
+  const site = q.get(`SELECT id FROM departments WHERE key='site'`);
+  if (site && !q.get(`SELECT id FROM stage_templates LIMIT 1`)) tx(() => {
+    [['Standard clinic fit-out', [['Survey and handover of the space', 3], ['Demolition and clearing', 5], ['MEP rough-in (electrical, plumbing, HVAC, medical gas)', 10],
+      ['Partitions and gypsum ceilings', 8], ['Flooring and wall finishes', 8], ['Painting', 5], ['Doors, joinery and fixtures', 5],
+      ['Final MEP and device points', 5], ['Cleaning and handover preparation', 2]]],
+    ['Short job (4 stages)', [['Survey', 2], ['Demolition', 4], ['MEP rough-in', 7], ['Finishing', 7]]]].forEach(([name, items], i) => {
+      const tid = q.run(`INSERT INTO stage_templates (department_id,name,active,sort,created_by,created_at) VALUES (?,?,1,?,NULL,?)`, site.id, name, i, now()).lastInsertRowid;
+      items.forEach(([n, days], k) => q.run(`INSERT INTO stage_template_items (template_id,name,days,sort) VALUES (?,?,?,?)`, tid, n, days, k));
+    });
+  });
+  putSet('stage_templates_v1', '1');
+}
+// Working days (Site spec 17.3 step 5): JavaScript day numbers, Saturday to Thursday unless Setup says otherwise. A stored list with no valid
+// day counts every day, so date arithmetic can never loop forever.
+const workDays = () => {
+  const l = [...new Set(String(getSet('site_work_days', '6,0,1,2,3,4')).split(',').map((x) => x.trim()).filter((x) => /^[0-6]$/.test(x)).map(Number))];
+  return l.length ? l : [0, 1, 2, 3, 4, 5, 6];
+};
+const dayNum = (day) => new Date(day + 'T00:00:00Z').getUTCDay();
+const nextDay = (day) => new Date(Date.parse(day + 'T00:00:00Z') + 864e5).toISOString().slice(0, 10);
+const isWorkDay = (day) => workDays().includes(dayNum(day));
+// The n-th working day after `day`; n = 0 is `day` itself when it is a working day, else the next one.
+function addWorkDays(day, n) {
+  const wd = workDays(), ok = (d) => wd.includes(dayNum(d));
+  let d = day;
+  if (!(n > 0)) { while (!ok(d)) d = nextDay(d); return d; }
+  for (let i = 0; i < n; i++) { do d = nextDay(d); while (!ok(d)); }
+  return d;
+}
+const activeTemplate = (id) => (id ? q.get(`SELECT * FROM stage_templates WHERE id=? AND active=1`, id) : null);
+// Suggested stages for a template from a start day (Site spec 5.3 step 3): one after the other, each `days` working days long.
+function stagePreview(templateId, startDay) {
+  const t = activeTemplate(templateId) || notFound('Template not found.');
+  let prevEnd = null;
+  return q.all(`SELECT * FROM stage_template_items WHERE template_id=? ORDER BY sort, id`, t.id).map((it) => {
+    const s = prevEnd ? addWorkDays(prevEnd, 1) : addWorkDays(startDay, 0), e = addWorkDays(s, Math.max(1, it.days) - 1);
+    prevEnd = e;
+    return { name: it.name, start_date: s, end_date: e, template_item_id: it.id, days: it.days };
+  });
+}
+
+// Hook points (Installation spec 11.3 change 1, 14.6.11). PROGRESS_HOOKS run after every progress save, START_HOOKS once when a project
+// starts (ruling F20: it leaves brief, or its first stage goes above 0%, whichever comes first). A hook may return a function that sends its
+// email; it runs after the caller's write. Hooks are registered in one place, below.
+const PROGRESS_HOOKS = []; // (l, p, prev, next, user) => void | (() => void)
+const START_HOOKS = []; // (p, user, how: 'phase' | 'progress') => void | (() => void)
+const qaHooks = { calls: [], fail: false, failHook: '' }; // only ever used when QA
+// Runs one hook inside its own savepoint (inside or outside a tx()). A hook that throws has its writes rolled back, is logged (console and
+// an activity row 'hook_failed' whose detail names the hook, ruling F17) and returns undefined: the save that called it never fails.
+function runHook(name, fn) {
+  db.exec('SAVEPOINT hook');
+  try {
+    if (QA && qaHooks.failHook && qaHooks.failHook === name) throw new Error('made to fail by the QA switch fail_hook');
+    const r = fn();
+    db.exec('RELEASE hook');
+    return r;
+  } catch (e) {
+    try { db.exec('ROLLBACK TO hook'); db.exec('RELEASE hook'); } catch (e2) { console.error(`  Hook ${name}: the rollback failed: ${e2.message}`); }
+    const msg = (e && e.message) || String(e);
+    console.error(`  Hook ${name} failed: ${msg}`);
+    try { log(null, 'hook_failed', { detail: `${name}: ${msg}` }); } catch (e3) { console.error(`  Hook ${name}: could not log the failure: ${e3.message}`); }
+    return undefined;
+  }
+}
+const sendLater = (fns) => { for (const f of fns) { try { f(); } catch (e) { console.error('  Hook email failed:', e.message); } } };
+// Has the project started? Any phase but brief, or any stage above 0% (exceptLevel: leave that stage out, to ask "before this save").
+const projectStarted = (pid, exceptLevel = 0) => !!(q.get(`SELECT 1 FROM projects WHERE id=? AND phase<>'brief'`, pid)
+  || q.get(`SELECT 1 FROM levels WHERE project_id=? AND progress>0 AND id<>?`, pid, exceptLevel));
+// After a stage's progress was written. mails (optional): a list the caller sends after its own COMMIT; without it they are sent here.
+function afterProgress(l, p, prev, next, user, mails) {
+  if (next >= 100) q.run(`UPDATE levels SET completed_at=COALESCE(completed_at, ?) WHERE id=?`, now(), l.id);
+  else q.run(`UPDATE levels SET completed_at=NULL WHERE id=?`, l.id);
+  mktOnProgress(l, p, prev, next, user);
+  const out = mails || [];
+  for (const h of PROGRESS_HOOKS) { const m = runHook(h.name || 'progressHook', () => h(l, p, prev, next, user)); if (typeof m === 'function') out.push(m); }
+  if (prev === 0 && next > 0 && !projectStarted(p.id, l.id)) afterProjectStart(p, user, 'progress', out);
+  if (!mails) sendLater(out);
+}
+function afterProjectStart(p, user, how, mails) {
+  const out = mails || [];
+  for (const h of START_HOOKS) { const m = runHook(h.name || 'startHook', () => h(p, user, how)); if (typeof m === 'function') out.push(m); }
+  if (!mails) sendLater(out);
+}
+// ---- the hook registry: every hook is added here, and only here
+if (QA) { // ruling F27: the recording hook exists only on a QA server
+  PROGRESS_HOOKS.push(function qaHookLog(l, p, prev, next) { qaHooks.calls.push({ hook: 'progress', prev, next, project_id: p.id, level_id: l.id }); if (qaHooks.fail) throw new Error('QA hook made to fail'); });
+  START_HOOKS.push(function qaHookLog(p, user, how) { qaHooks.calls.push({ hook: 'start', how, project_id: p.id }); if (qaHooks.fail) throw new Error('QA hook made to fail'); });
+}
+
+route('GET', '/api/stage-templates', (ctx) => {
+  const did = int(new URL(ctx.req.url, 'http://x').searchParams.get('department')) || ctx.user.department_id;
+  if (!did) bad('Choose a department.');
+  assertDept(ctx.user, did);
+  const templates = q.all(`SELECT id, department_id, name, sort FROM stage_templates WHERE department_id=? AND active=1 ORDER BY sort, id`, did);
+  const items = templates.length ? q.all(`SELECT id, template_id, name, days, sort FROM stage_template_items WHERE template_id IN (${templates.map(() => '?').join(',')}) ORDER BY sort, id`, ...templates.map((t) => t.id)) : [];
+  return { templates: templates.map((t) => ({ ...t, items: items.filter((i) => i.template_id === t.id) })) };
+});
+route('POST', '/api/projects/:id/stages/preview', (ctx) => {
+  const p = project(int(ctx.params.id));
+  if (!isOversight(ctx.user)) forbid(STAGES_WHO);
+  assertLive(p);
+  const tid = int(ctx.body.template_id); if (!activeTemplate(tid)) notFound('Template not found.');
+  const sd = optDate(ctx.body.start_date, 'Start date'); if (!sd) bad('Choose a start date.');
+  return { stages: stagePreview(tid, sd) };
+});
+// The Save of the set-up screen (Site spec 17.5): the stages in display order. New ones are added, sent ones updated in place (ids kept),
+// the project's other stages removed (as DELETE /api/levels/:id removes them, telling the same people: ruling F26). One tx(); the people are
+// told after it.
+route('PUT', '/api/projects/:id/stages', (ctx) => {
+  const p = project(int(ctx.params.id));
+  if (!isOversight(ctx.user)) forbid(STAGES_WHO);
+  assertLive(p);
+  const list = ctx.body.stages;
+  if (!Array.isArray(list) || list.length < 1 || list.length > 40) bad('Send between 1 and 40 stages.');
+  const mine = new Map(q.all(`SELECT * FROM levels WHERE project_id=?`, p.id).map((l) => [l.id, l]));
+  const kept = new Set();
+  const rows = list.map((s) => {
+    const o = s && typeof s === 'object' && !Array.isArray(s) ? s : {};
+    let id = null;
+    if (o.id !== undefined && o.id !== null && o.id !== '') {
+      id = int(o.id); if (!id || !mine.has(id) || kept.has(id)) bad('This stage is not on this project.');
+      kept.add(id);
+    }
+    const name = str(o.name, 120); if (!name) bad('Stage name is required.');
+    const sd = optDate(o.start_date, 'Start date'), ed = optDate(o.end_date, 'End date');
+    if (sd && ed && ed < sd) bad('The end date is before the start date.');
+    let tii = null;
+    if (!id && o.template_item_id !== undefined && o.template_item_id !== null && o.template_item_id !== '') {
+      tii = int(o.template_item_id); if (!tii || !q.get(`SELECT id FROM stage_template_items WHERE id=?`, tii)) bad('Template stage not found.');
+    }
+    return { id, name, sd, ed, tii };
+  });
+  const added = [], changed = [], tells = [];
+  tx(() => {
+    for (const l of mine.values()) if (!kept.has(l.id)) tells.push(removeLevel(l, p, ctx.user));
+    rows.forEach((r, i) => {
+      if (r.id) {
+        const l = mine.get(r.id), moved = l.name !== r.name || l.start_date !== r.sd || l.end_date !== r.ed;
+        if (moved || l.sort !== i) q.run(`UPDATE levels SET name=?, start_date=?, end_date=?, sort=? WHERE id=?`, r.name, r.sd, r.ed, i, l.id);
+        if (moved) changed.push(r);
+      } else {
+        const id = q.run(`INSERT INTO levels (project_id,name,start_date,end_date,sort,template_item_id) VALUES (?,?,?,?,?,?)`, p.id, r.name, r.sd, r.ed, i, r.tii).lastInsertRowid;
+        added.push({ id, name: r.name });
+      }
+    });
+    for (const a of added) mktOnLevelAdded(a, p, ctx.user, true); // silent: Marketing hears once, below
+    log(ctx.user, 'stages_set_up', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id,
+      detail: `${p.name}: ${added.length} added, ${changed.length} changed, ${tells.length} removed` });
+  });
+  for (const t of tells) t();
+  const link = `#/project/${p.id}/levels`, by = `by ${ctx.user.name}`;
+  // a stage whose name or dates changed is told as PATCH /api/levels/:id tells it
+  for (const r of changed) notify(deptUserIds(p.department_id), 'level', `Timeline changed: ${r.name} — ${p.name}`, `${r.sd || 'no start date'} to ${r.ed || 'no end date'} · ${by}`, link, ctx.user.id);
+  const n = added.length, s = n === 1 ? '' : 's';
+  if (n) {
+    notify(deptUserIds(p.department_id), 'level', `Stages set up on ${p.name}: ${n} stage${s}`, `Timeline set ${by}`, link, ctx.user.id);
+    if (inFeed(p.department_id) && !isLab(p)) notify(mktIds(), 'shots', `Photo requests for ${n} new stage${s} on ${p.name}`, 'Before, during and after photos are now requested', `#/mkt/${p.id}`, ctx.user.id);
+  }
+  return { ok: true, levels: q.all(`SELECT * FROM levels WHERE project_id=? ORDER BY sort, id`, p.id) };
+});
+if (QA) { // test-only (ruling F27): what the recording hook saw, and switches that make hooks fail
+  route('GET', '/api/test/hook-log', (ctx) => { if (!isOversight(ctx.user)) forbid(); return { calls: qaHooks.calls }; });
+  route('POST', '/api/test/hook-log', (ctx) => {
+    if (!isOversight(ctx.user)) forbid();
+    const b = ctx.body;
+    if (b.clear) qaHooks.calls = [];
+    if (b.fail !== undefined) qaHooks.fail = !!b.fail;
+    if (b.fail_hook !== undefined) qaHooks.failHook = str(b.fail_hook, 100);
+    return { ok: true };
+  });
+}
 
 // ---------------------------------------------------------------- files: papers, documents, attachments
 function fileAccess(user, f) {

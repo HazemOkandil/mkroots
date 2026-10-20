@@ -87,6 +87,10 @@
 .timeline .today { position: absolute; top: -4px; width: 2px; height: 16px; background: var(--text); }
 .timeline .fill { position: absolute; top: 0; bottom: 0; background: var(--muted); border-radius: 4px; }
 .timeline-dates { display: flex; justify-content: space-between; color: var(--muted); font-size: var(--fs-12); }
+/* Set up stages (stages.js): the suggested stages, editable; on a phone the table scrolls inside its own wrapper, never the page */
+.stage-table td { padding: var(--sp-8); }
+.stage-table .stage-name { min-width: 180px; }
+.stage-table .stage-date { min-width: 140px; }
 .slider { width: 100%; accent-color: var(--text); touch-action: pan-y; } /* a sideways drag moves the thumb; an up or down drag still scrolls the page */
 
 /* ---------- the Levels Save bar (17.15): the last child of the open drawer, pinned to its bottom edge (so Tab reaches it inside the dialog). --savebar-h (its height)

@@ -102,6 +102,8 @@ function drawerBody(d, tab, o) {
   }
   if (tab === 'levels') {
     const today = new Date(); today.setHours(0, 0, 0, 0);
+    // ruling F9: with no levels yet, the next step is Set up stages (stages.js), the tab's one gold button; Add level stays, quiet
+    const setup = isOversight() && !o.archived && !d.levels.length;
     const rows = d.levels.map((l) => {
       const s = l.start_date ? new Date(l.start_date + 'T00:00:00') : null, e = l.end_date ? new Date(l.end_date + 'T00:00:00') : null;
       const late = e && l.progress < 100 && e < today; let todayPos = null;
@@ -116,7 +118,7 @@ function drawerBody(d, tab, o) {
         ${isOversight() && !o.archived ? `<div class="row mt-8"><button class="btn sm quiet" data-act="edit-level" data-id="${l.id}">Edit timeline</button><button class="btn sm quiet danger" data-act="del-level" data-id="${l.id}">Remove</button></div>` : ''}</div>`;
     }).join('');
     return `${d.levels.length ? `<div class="panel rows">${rows}</div>` : `<div class="panel">${empty('No levels yet', isOversight() ? 'Add the stages of this project with a start and end date. Engineers will update the progress of each one.' : 'The coordinator or CEO will set the levels and timelines for this project.')}</div>`}
-      ${isOversight() && !o.archived ? `<div class="mt-16"><button class="btn primary" data-act="add-level">Add level</button></div>` : ''}`;
+      ${isOversight() && !o.archived ? `<div class="row wrap mt-16">${setup ? '<button class="btn primary" data-act="stagesSetup">Set up stages</button>' : ''}<button class="btn ${setup ? 'quiet' : 'primary'}" data-act="add-level">Add level</button></div>` : ''}`;
   }
   // an archived project takes no new papers, problems or requests (A6): the buttons are not shown, the lists stay readable
   if (tab === 'papers') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="upload-paper" data-project="${p.id}">Upload paper</button></div>` : ''}<div class="panel list">${d.papers.length ? d.papers.map((f) => fileRow(f)).join('') : empty('No papers on this project', 'PDFs, photos and site papers uploaded here are visible to your department, the coordinator and the CEO.')}</div>`;

@@ -6,6 +6,7 @@ import { startPolling } from './notifications.js';
 import './overview.js';
 import './dept.js';
 import './projects.js';
+import './stages.js'; // Set up stages on the Levels tab (Site 1.3 subset)
 import './requests.js';
 import './accounting.js';
 import './finance.js';
