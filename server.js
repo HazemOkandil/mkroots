@@ -2899,7 +2899,7 @@ const SETTING_KEYS = ['ceo_overview', 'public_url', 'smtp_host', 'smtp_port', 's
 route('GET', '/api/settings', (ctx) => {
   requireAdmin(ctx.user);
   const o = {}; for (const k of SETTING_KEYS) o[k] = getSet(k, '');
-  if (!q.get(`SELECT 1 FROM settings WHERE key='email_types'`)) o.email_types = EMAIL_TYPES_DEFAULT; // nothing stored: the default. A stored empty list is "email nothing", shown unticked (M-8) o.smtp_secure = o.smtp_secure || 'starttls'; o.smtp_strict = o.smtp_strict || '1'; o.backup_keep = o.backup_keep || '30';
+  if (!q.get(`SELECT 1 FROM settings WHERE key='email_types'`)) o.email_types = EMAIL_TYPES_DEFAULT; o.smtp_secure = o.smtp_secure || 'starttls'; o.smtp_strict = o.smtp_strict || '1'; o.backup_keep = o.backup_keep || '30'; // email_types: nothing stored = the default; a stored empty list is "email nothing", shown unticked (M-8)
   o.has_smtp_pass = !!getSet('smtp_pass'); o.email_last_ok = getSet('email_last_ok'); o.email_last_error = getSet('email_last_error'); o.backup_last = getSet('backup_last');
   o.email_domains = emailDomains().join(','); // C5: always at least one
   o.data_dir = DATA_DIR; o.hidden_departments = q.all(`SELECT id,name FROM departments WHERE active=0 ORDER BY sort`);

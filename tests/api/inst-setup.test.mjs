@@ -528,6 +528,12 @@ test('M-8: a stored empty email list shows as empty, no stored list shows the de
   putRaw('email_types', 'requests,problems,submissions,service');
 });
 
+test('N-1: GET /api/settings still returns the 1.2 defaults when nothing is stored', async () => {
+  for (const k of ['smtp_secure', 'smtp_strict', 'backup_keep']) dropRaw(k);
+  const s = (await admin.req('GET', '/api/settings')).json;
+  assert.deepEqual(pick(s, ['smtp_secure', 'smtp_strict', 'backup_keep']), { smtp_secure: 'starttls', smtp_strict: '1', backup_keep: '30' });
+});
+
 test('Setup keeps the 1.2 behaviour: PATCH /api/settings still saves its own keys and logs them', async () => {
   const r = await admin.req('PATCH', '/api/settings', { backup_keep: '31' });
   assert.equal(r.status, 200); assert.equal((await admin.req('GET', '/api/settings')).json.backup_keep, '31');
