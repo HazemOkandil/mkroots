@@ -55,7 +55,7 @@ test('--inst-demo: Tarek and Hossam in Installation, Mona still lead, Jobs and C
   assert.equal(setting(d, 'inst_intake_depts'), 'reception');
   assert.equal((await c.t1.req('GET', '/api/inst/home')).status, 200);
   assert.equal((await c.rec.req('GET', '/api/inst/home')).status, 403);
-  assert.deepEqual(me.features.length > 0, true);
+  assert.ok(me.features.length > 0);
 });
 
 test('the extra projects and the Nile stage', () => {
@@ -68,6 +68,21 @@ test('the extra projects and the Nile stage', () => {
   assert.ok(o); assert.equal(o.dkey, 'site'); assert.equal(o.archived, 1);
   assert.equal(sql(d, (x) => x.prepare(`SELECT l.progress FROM levels l JOIN projects p ON p.id=l.project_id WHERE p.name='Nile Dental Center — Fit-out' AND l.name='MEP rough-in'`).get().progress), 90);
   assert.equal(count(d, 'projects'), 8);
+});
+
+test('over an existing plain-demo folder, the new projects get their capture plans (F-2) and match a fresh --inst-demo start', async () => {
+  const shots = (dd, name) => sql(dd, (x) => x.prepare(`SELECT COUNT(*) n FROM mkt_shots WHERE project_id=(SELECT id FROM projects WHERE name=?)`).get(name).n);
+  const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-inst-demo2-'));
+  try {
+    let e = await startDemo({ dataDir: dir2 }); live.push(e);
+    await e.stop();
+    e = await startInst({ dataDir: dir2 }); live.push(e);
+    assert.ok(setting(e, 'inst_demo_v1'));
+    assert.ok(shots(d, 'عيادة النيل — توسعة') > 0, 'a fresh start gives the clinic project a plan');
+    for (const n of ['عيادة النيل — توسعة', 'Lab case — Dr Salwa']) assert.equal(shots(e, n), shots(d, n), n + ': same capture plan as a fresh start');
+    assert.equal(sql(e, (x) => x.prepare(`SELECT COUNT(*) n FROM mkt_project`).get().n), sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM mkt_project`).get().n));
+    await e.stop(); assert.deepEqual(e.errors(), []);
+  } finally { fs.rmSync(dir2, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('a second --inst-demo start adds nothing', async () => {

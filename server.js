@@ -2246,6 +2246,7 @@ route('GET', '/api/inst/home', (ctx) => {
 // ---- the Installation demo (spec 12.2 T3, R-5, R-13): only with `--demo --inst-demo`, once (inst_demo_v1). Plain --demo and every 1.2 test see none
 // of it. Order matters (Task 4 rules): Jobs goes on for Installation first, then Clinics & devices, then Service calls for Reception.
 // Later tasks append their rows below, each under a comment "// Task N demo rows".
+const instDemoNewProjects = []; // ids made by the demo seed; the Marketing section (defined further down) gives them their capture plans
 function seedInstDemo() {
   const dep = Object.fromEntries(q.all(`SELECT key, id FROM departments`).map((r) => [r.key, r.id]));
   if (!dep.installation || !dep.site || !dep.reception || !q.get(`SELECT id FROM users WHERE department_id=? AND role='lead'`, dep.installation)) return; // no 1.2 demo people to build on (Mona stays the lead)
@@ -2258,7 +2259,7 @@ function seedInstDemo() {
     addTool(dep.reception, 'inst_intake');
     instAfterDeptSave();
     const admin = q.get(`SELECT id FROM users WHERE role='admin'`).id;
-    const p = (name, doctor, details, jobType, phase, archived) => { if (!q.get(`SELECT id FROM projects WHERE name=?`, name)) q.run(`INSERT INTO projects (name,doctor,details,department_id,phase,archived,created_by,created_at,job_type) VALUES (?,?,?,?,?,?,?,?,?)`, name, doctor, details, dep.site, phase, archived, admin, now(), jobType); };
+    const p = (name, doctor, details, jobType, phase, archived) => { if (!q.get(`SELECT id FROM projects WHERE name=?`, name)) instDemoNewProjects.push(Number(q.run(`INSERT INTO projects (name,doctor,details,department_id,phase,archived,created_by,created_at,job_type) VALUES (?,?,?,?,?,?,?,?,?)`, name, doctor, details, dep.site, phase, archived, admin, now(), jobType).lastInsertRowid)); };
     p('عيادة النيل — توسعة', 'د. منى عادل', 'توسعة العيادة: غرفتان إضافيتان.', 'clinic', 'brief', 0);
     p('Lab case — Dr Salwa', 'Dr. Salwa', 'One lab case, no site visit.', 'lab', 'in_progress', 0);
     p('Old fit-out — Dr Adel', 'Dr. Adel', 'Finished fit-out, kept for the record.', 'clinic', 'delivered', 1);
@@ -3564,6 +3565,8 @@ if (!getSet('mkt_backfill_v1')) {
   for (const p of q.all(`SELECT * FROM projects WHERE archived=0`)) { mktOnProjectCreated(p, null, true); for (const l of q.all(`SELECT * FROM levels WHERE project_id=?`, p.id)) mktOnLevelAdded(l, p, null, true); }
   putSet('mkt_backfill_v1', '1');
 }
+// the Installation demo's projects (made earlier in this start): on a folder whose backfill already ran they would have no capture plan
+for (const id of instDemoNewProjects) { const p = q.get(`SELECT * FROM projects WHERE id=? AND archived=0`, id); if (p) { mktOnProjectCreated(p, null, true); for (const l of q.all(`SELECT * FROM levels WHERE project_id=?`, p.id)) mktOnLevelAdded(l, p, null, true); } }
 
 // ---- pipeline & project content page
 const shotStats = `(SELECT COUNT(*) FROM mkt_shots s WHERE s.project_id=p.id AND s.required=1) AS shots_required,
