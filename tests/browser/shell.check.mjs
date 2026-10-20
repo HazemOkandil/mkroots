@@ -109,7 +109,7 @@ test('a department added later opens on its first tool, and its projects open on
     assert.equal(await page.eval(`document.querySelector('#drawer-root .tab.active').textContent.replace(/\\d+$/, '').trim()`), 'Levels');
     // a department without the Levels tool: Overview
     const mod = await page.eval(`import('/js/core.js').then((m) => [m.projectDefaultTab(${dep}), m.projectDefaultTab(1), m.LANDING_ORDER.slice(0, 3), m.firstTool(${dep}), m.firstTool(6), m.firstTool(4), m.firstTool(7)])`);
-    assert.deepEqual(mod, ['levels', 'overview', ['accounting', 'marketing', 'projects'], 'projects', 'accounting', 'marketing', 'log']);
+    assert.deepEqual(mod, ['levels', 'overview', ['accounting', 'marketing', 'inst_jobs'], 'projects', 'accounting', 'marketing', 'log']); // Installation 1.6: Jobs leads TAB_ORDER; off for everyone here, so nobody's landing changes
     assert.deepEqual(clean(page), []);
   } finally { await page.close(); }
 });

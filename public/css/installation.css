@@ -1,0 +1,3 @@
+/* Installation 1.6: the Jobs, Clinics & devices and Service calls tabs (installation.js, inst-register.js). Task 4 holds the frame; later tasks add
+   the job page, the visit report, the board and the print view (@media print). Names in these pages sit in <bdi> and long ones wrap. */
+.inst-page { min-width: 0; overflow-wrap: anywhere; }

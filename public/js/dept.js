@@ -1,5 +1,5 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Papers (papers and documents, C10), Team, and Calls & visits. */
-import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, isAdmin, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
+import { S, VIEWS, ACT, FORM, UI, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, isAdmin, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
 import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink, signedBy } from './format.js';
 import { reqRow, escRow, projectOptions, seenOf } from './requests.js';
 import { accountingView } from './accounting.js';
@@ -83,7 +83,21 @@ const problemsHere = (dep, mods, list) => {
   const sentTo = list.filter((e) => e.escalated_to_department_id === dep.id);
   return group('sent', `Problems sent to ${esc(dep.name)}`, sentTo) + group('own', `Problems in ${esc(dep.name)}`, list.filter((e) => e.escalated_to_department_id !== dep.id));
 };
+// The department's tab strip: the tools it shows, in TAB_ORDER, with their counts (none on the Installation tabs, which never load the workspace).
+export const deptTabs = (dep, tab, counts = {}) => `<div class="tabs">${TAB_ORDER.filter((m) => toolsOf(dep).includes(m)).map((k) => [k, k === 'log' ? 'Calls & visits' : MODULE_INFO[k][0], counts[k]])
+  .map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/dept/${dep.id}/${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>`;
 async function viewDept(id, tab) {
+  // Installation 1.6 (spec 14.5): the Jobs, Clinics & devices and Service calls tabs have their own renderer (installation.js), which never
+  // fetches /api/departments/<id>/workspace. Handed over before that fetch, also when the address names no tab (or a tab not shown) and the
+  // department's main tool is one of them.
+  const known = S.allDepts.find((x) => x.id === Number(id));
+  if (known && UI.instTab) {
+    const shown = toolsOf(known), t = shown.includes(tab) ? tab : firstToolOf(known);
+    if (/^inst_/.test(t || '')) {
+      if (t !== tab && location.hash.split('?')[0].split('/')[2] === String(known.id)) { history.replaceState(null, '', `#/dept/${known.id}/${t}`); S.baseParts = ['dept', String(known.id), t]; S.baseQ = ''; }
+      return UI.instTab(known, t);
+    }
+  }
   const d = await api.get(`/api/departments/${id}/workspace`); S.ws = d;
   const dep = d.department, leads = d.members.filter((m) => m.role === 'lead');
   const canCreate = isOversight() || (S.me.role === 'lead' && S.me.department_id === dep.id);
@@ -118,7 +132,7 @@ async function viewDept(id, tab) {
   const actions = `<div class="row">${canCreate && has('projects') ? `<button class="btn ${tab === 'projects' ? 'primary' : ''}" data-act="new-project" data-dept="${dep.id}">New project</button>` : ''}${tab === 'log' ? `<button class="btn primary" data-act="new-log" data-dept="${dep.id}">Log a call or visit</button>` : ''}${tab === 'accounting' ? `<button class="btn primary" data-act="new-entry">New journal entry</button>` : ''}${has('requests') ? `<button class="btn ${tab === 'requests' ? 'primary' : ''}" data-act="new-request" data-from="${dep.id}">New request</button>` : ''}${has('problems') ? `<button class="btn ${tab === 'problems' ? 'primary' : ''}" data-act="new-problem" data-dept="${dep.id}">Report a problem</button>` : ''}${paper ? paper.action : ''}</div>`;
   return { after: () => { projFilter(); logInit(dep.id); }, topClass: tab === 'marketing' ? 'compact' : '',
     eyebrow: 'Department', title: esc(dep.name), sub: leads.length ? 'Lead: ' + leads.map((l) => esc(l.name)).join(', ') : 'No lead assigned yet', actions,
-    html: `<div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/dept/${dep.id}/${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>${body}`,
+    html: `${deptTabs(dep, tab, counts)}${body}`,
   };
 }
 // C10 (Task A8): Papers, the one place for papers and documents (the data stays in its own kinds: files of kind 'paper' and 'document').

@@ -34,8 +34,14 @@ export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team sig
   log: ['Calls & visits', 'Log phone calls, visits and papers received'], documents: ['Shared documents', 'Department and company documents from the coordinator and CEO, under Papers'], team: ['Team', 'Who is in the department; shown once two people work there'],
   accounting: ['Accounting', 'Chart of accounts, journal entries with verification, trial balance and P&L per project'],
   marketing: ['Content', 'Project pipeline, capture plans with review, photo and video library, trading devices and podcast'],
-  shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'] };
-export const TAB_ORDER = ['projects', 'accounting', 'marketing', 'shots', 'log', 'requests', 'problems', 'papers', 'team']; // C10: Documents lives inside Papers
+  shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'],
+  // Installation 1.6 (spec 3.6): switched on for no department until the coordinator does it in Setup → Departments & tools
+  inst_jobs: ['Jobs', 'Service, repair, installation, warranty-check and site-visit jobs: checks, plans for approval, visits and the doctor\'s sign-off'],
+  inst_register: ['Clinics & devices', 'Clinics, devices, warranties, service due, histories, papers and the import of old devices'],
+  inst_intake: ['Service calls', 'Pass a doctor\'s call to Installation and follow the calls your department sent'] };
+// C10: Documents lives inside Papers. Installation (14.3): Jobs and Clinics & devices first, so Installation lands on Jobs; Service calls after
+// Calls & visits, so Reception's landing tab stays Calls & visits once Service calls is on.
+export const TAB_ORDER = ['inst_jobs', 'inst_register', 'projects', 'accounting', 'marketing', 'shots', 'log', 'inst_intake', 'requests', 'problems', 'papers', 'team'];
 export const modsOf = (id) => (S.allDepts.find((d) => d.id === Number(id)) || {}).modules || [];
 export const deptOf = (id) => S.allDepts.find((d) => d.id === id) || { name: 'Unknown', color: '#888' };
 export const canFinUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('accounting'));
@@ -127,7 +133,7 @@ function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.
 export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator');
   if (busyEditing() || $('#modal-root').firstChild) { S.accessStale = true; refreshNote(true); }
   else { S.autoDraw = { at: performance.now(), hash: location.hash }; render(); } } } catch { /* offline, or signed out */ } } // re-review 4: nobody asked for this drawing (notifications.js, F7)
-export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; }
+export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; S.features = d.features || []; } // features: ['inst'] while Installation is switched on
 export async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /* ignore */ } }
 
 // ---------------------------------------------------------------- routing

@@ -13,7 +13,7 @@ import { icon } from '../../public/js/format.js';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const PUB = path.join(ROOT, 'public'), CSS = path.join(PUB, 'css');
 const EXEMPT = new Set(['signin.css']);
-const SPLIT = ['tokens.css', 'components.css', 'shell.css', 'projects.css', 'accounting.css', 'finance.css', 'marketing.css', 'setup.css', 'background.css'];
+const SPLIT = ['tokens.css', 'components.css', 'shell.css', 'projects.css', 'accounting.css', 'finance.css', 'marketing.css', 'setup.css', 'installation.css', 'background.css'];
 
 const readCss = (f) => fs.readFileSync(path.join(CSS, f), 'utf8');
 const cssNames = fs.existsSync(CSS) ? fs.readdirSync(CSS).filter((f) => f.endsWith('.css')) : [];

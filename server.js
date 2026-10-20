@@ -541,7 +541,9 @@ for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined
 }
 
 // ---------------------------------------------------------------- departments and the tools each one gets
-const ALL_MODULES = ['projects', 'tasks', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots'];
+// Installation 1.6 (spec 3.6, 14.3): Jobs, Clinics & devices and Service calls. Registered here and in the app's MODULE_INFO in the same commit
+// (a Setup save keeps only keys in both lists); switched on for no department (R-5) until the coordinator does it in Setup.
+const ALL_MODULES = ['projects', 'tasks', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots', 'inst_jobs', 'inst_register', 'inst_intake'];
 const DEFAULT_MODULES = 'projects,tasks,papers,requests,problems,documents,team';
 const DEPTS = [
   ['design', 'Design', '#D4AD78', 'projects,tasks,papers,requests,problems,documents,team,shots'],
@@ -896,6 +898,7 @@ route('GET', '/api/me', (ctx) => {
     media_limit_mb: MAX_MEDIA_MB,
     test: TEST_COPY,
     version: APP_VERSION, // a page left open through an update compares this with its own APP_VERSION (the "New updates" note)
+    features: instOn() ? ['inst'] : [], // Installation 1.6: 'inst' while Jobs is on in a department (the app and the offline re-queue read it)
   };
 });
 
@@ -2025,7 +2028,7 @@ route('GET', '/api/inst/settings', (ctx) => {
   const o = {}; for (const k of Object.keys(INST_SETTINGS)) o[k] = instSetting(k);
   o.stages_set_at = getSet('inst_visit_stages_set_at', '');
   o.email_off = instEmailOff();
-  o.tools_off = false; // Task 4 fills this (4.7 step 6, tools)
+  o.tools_off = instToolsOff(); // 4.7 step 6, tools
   o.preview = instPreview();
   return o;
 });
@@ -2063,6 +2066,145 @@ route('PUT', '/api/inst/settings', (ctx) => {
   });
   sendLater(mails);
   return { ok: true, changed };
+});
+
+// ---- 3.6, 14.3 the three tools. inst_jobs and inst_register (Jobs, Clinics & devices) live in one department only, the Installation home;
+// inst_intake (Service calls) in any department that takes calls. All three ship switched off (R-5): with none on, every Installation route
+// below refuses everyone, the coordinator and CEO included, and /api/me says nothing about Installation.
+const INST_HOME_TOOLS = ['inst_jobs', 'inst_register'];
+const hasMod = (mods, m) => String(mods || '').split(',').includes(m);
+const holdsInstHome = (mods) => INST_HOME_TOOLS.some((m) => hasMod(mods, m));
+const INST_HOME_SQL = `SELECT id, key FROM departments WHERE active=1 AND instr(','||modules||',', ',inst_jobs,')>0 ORDER BY (key='installation') DESC, sort, id LIMIT 1`;
+// The one active department that holds Jobs (key installation by default; if a hand edit ever left two, the installation one). Every link is built from it.
+const instHomeId = () => { const r = q.get(INST_HOME_SQL); return r ? r.id : null; };
+const instOn = () => instHomeId() != null;
+// Active users of the home department, whatever their role (there is no lead: every engineer hears every Installation alert; never deptHeads()).
+const instPeople = () => { const h = instHomeId(); return h == null ? [] : canSignInIds(q.all(`SELECT id, role, email FROM users WHERE active=1 AND department_id=?`, h)); };
+// The coordinator and CEO can use every tool while Installation is on; everyone else only a tool their department holds (Jobs and Clinics &
+// devices only in the home department, Service calls in any department).
+function hasTool(u, tool) {
+  if (!u) return false;
+  const home = instHomeId(); if (home == null) return false;
+  if (isOversight(u)) return true;
+  if (u.department_id == null) return false;
+  if (INST_HOME_TOOLS.includes(tool)) return u.department_id === home && deptMods(home).includes(tool);
+  return tool === 'inst_intake' && deptMods(u.department_id).includes('inst_intake');
+}
+const instTool = (u, tool) => { if (!hasTool(u, tool)) forbid('This tool is not switched on for your department.'); };
+// An engineer: an active person of the home department who has the route group's tool (inst_register: register and import routes;
+// inst_jobs: job, visit and site-visit routes). The coordinator and CEO are not engineers; routes that allow them say so.
+const isEngineer = (u, tool) => !!u && !!u.active && u.department_id != null && u.department_id === instHomeId() && hasTool(u, tool);
+// Reception (any department with Service calls), never the coordinator or CEO; for a job, only calls its own department sent.
+const isRec = (u, j) => !!u && !!u.active && !isOversight(u) && hasTool(u, 'inst_intake') && (j == null || (j.from_department_id != null && j.from_department_id === u.department_id));
+const canSeeJobFull = (u, _j) => isOversight(u) || isEngineer(u, 'inst_jobs'); // every job, in full (the job itself does not matter)
+const canSeeCall = (u, j) => !canSeeJobFull(u, j) && isRec(u, j); // the 3.3 summary view only
+// Approval is the coordinator's or the CEO's (whoever acts first), never on a plan they wrote themselves. No lead approves (spec 3.1, 3.2).
+const canDecidePlan = (u, plan) => isOversight(u) && u.id !== plan.author_id;
+const canBook = (u) => isOversight(u);
+const bookedOn = (uid, vid, roles = ['booked']) => !!q.get(`SELECT 1 FROM inst_visit_people WHERE visit_id=? AND user_id=? AND removed_at IS NULL AND role IN (${roles.map(() => '?').join(',')})`, vid, uid, ...roles);
+const canWorkVisit = (u, v) => isOversight(u) || (isEngineer(u, 'inst_jobs') && bookedOn(u.id, v.id));
+// A report that arrives anyway, for the coordinator to accept: 'not_booked' (an engineer not booked on the visit) or 'left_installation' (booked
+// on it or went, no longer in the home department, the visit no more than 14 days ago); null when neither applies.
+function canSendLateReport(u, v) {
+  if (isEngineer(u, 'inst_jobs')) return bookedOn(u.id, v.id) ? null : 'not_booked';
+  if (u && u.department_id !== instHomeId() && bookedOn(u.id, v.id, ['booked', 'went'])) {
+    const since = localDay(new Date(Date.now() - 14 * 864e5));
+    if (String(v.planned_date || '') >= since) return 'left_installation';
+  }
+  return null;
+}
+const instVisitDepts = () => String(instSetting('inst_visit_departments')).split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0);
+// R-6: Installation's summary view of another department's project: a live, non-lab project of a visit department that has a link row, or any
+// project a device or job of the register names through its (validated) project_id.
+function canSeeInstProject(u, p) {
+  if (isOversight(u)) return true;
+  if (!isEngineer(u, 'inst_jobs') && !isEngineer(u, 'inst_register')) return false;
+  if (!p.archived && p.job_type !== 'lab' && instVisitDepts().includes(p.department_id) && q.get(`SELECT 1 FROM inst_project_links WHERE project_id=?`, p.id)) return true;
+  return !!q.get(`SELECT 1 FROM inst_devices WHERE project_id=? UNION ALL SELECT 1 FROM inst_jobs WHERE project_id=? LIMIT 1`, p.id, p.id);
+}
+// The site-visit tag on a project's stages: the project's own department (and oversight), for projects of the visit departments.
+const canSeeTag = (u, p) => canAccessDept(u, p.department_id) && instVisitDepts().includes(p.department_id);
+
+// One department only (14.3): a save that would leave Jobs or Clinics & devices on a department other than the one already holding them, or on
+// two departments of one batch, is refused. A hand-edited database that already holds two is not made worse, and is not blocked either.
+function instOneHome(d, c, batch) {
+  if (!c.active || !holdsInstHome(c.modules)) return;
+  const other = q.all(`SELECT modules FROM departments WHERE active=1 AND id<>?`, d.id).some((x) => holdsInstHome(x.modules));
+  if (other || (batch && [...batch].some((id) => id !== d.id))) bad('Jobs and Clinics & devices can be on in one department only.');
+  if (batch) batch.add(d.id);
+}
+// After every department save: what the tools-off catch needs to put things back (4.7 step 6). inst_tools_on_at once Jobs is on somewhere,
+// inst_tools_home its department, inst_intake_depts the departments with Service calls. While the tools are off for every department (a 1.2
+// save dropped them) the remembered lists are left as they are, so Restore can still put them back.
+function instAfterDeptSave() {
+  const home = q.get(INST_HOME_SQL); if (!home) return;
+  if (!getSet('inst_tools_on_at')) putSet('inst_tools_on_at', now());
+  putSet('inst_tools_home', home.key);
+  putSet('inst_intake_depts', q.all(`SELECT key FROM departments WHERE active=1 AND instr(','||modules||',', ',inst_intake,')>0 ORDER BY sort, id`).map((r) => r.key).join(','));
+  q.run(`DELETE FROM settings WHERE key='inst_tools_off_told'`);
+}
+// The tools-off catch (4.7 step 6, R-5): Jobs was switched on once, and now no active department holds it.
+const instToolsOff = () => !!getSet('inst_tools_on_at') && !instOn();
+// At every start: the coordinator is told once (a normal note). The flag is cleared when the tools are on again (a start, a save or Restore),
+// so a later drop is told again. No email from here (the mail code further down has not run at start-up), as for the email catch above.
+if (!instToolsOff()) q.run(`DELETE FROM settings WHERE key='inst_tools_off_told'`);
+else if (!getSet('inst_tools_off_told')) {
+  const coordinators = q.all(`SELECT id FROM users WHERE active=1 AND role='admin'`).map((r) => r.id);
+  notify(coordinators, 'inst_settings', 'Installation tools are switched off for every department — switch them back on?', 'Open Setup → Departments & tools to switch Jobs and Clinics & devices back on, or leave them off.', '#/setup/departments', { deferEmail: true });
+  putSet('inst_tools_off_told', now());
+}
+const addTool = (id, tool) => { const d = dept(id); if (!d || hasMod(d.modules, tool)) return false; const m = (d.modules || DEFAULT_MODULES).split(',').filter(Boolean).concat(tool);
+  q.run(`UPDATE departments SET modules=? WHERE id=?`, ALL_MODULES.filter((x) => m.includes(x)).concat(m.filter((x) => !ALL_MODULES.includes(x))).join(','), id); return true; };
+// Restore: Jobs and Clinics & devices back on the department that held them, Service calls on each department that had it. Additive only.
+route('POST', '/api/inst/restore-tools', (ctx) => {
+  if (!isOversight(ctx.user)) forbid();
+  if (instToolsOff()) {
+    const home = q.get(`SELECT id FROM departments WHERE key=? AND active=1`, getSet('inst_tools_home', 'installation')) || q.get(`SELECT id FROM departments WHERE key='installation' AND active=1`);
+    if (!home) throw new HttpError(409, 'The department that held the Installation tools is gone. Switch them on in Setup → Departments & tools.');
+    tx(() => {
+      for (const t of INST_HOME_TOOLS) addTool(home.id, t);
+      for (const key of getSet('inst_intake_depts').split(',').filter(Boolean)) { const r = q.get(`SELECT id FROM departments WHERE key=? AND active=1`, key); if (r) addTool(r.id, 'inst_intake'); }
+      instAfterDeptSave();
+      log(ctx.user, 'inst_tools_restored', { entity_type: 'department', entity_id: home.id, department_id: home.id, detail: 'Installation tools switched back on' });
+    });
+  }
+  return { ok: true, tools_off: instToolsOff() };
+});
+// "Leave them off": the catch forgets that the tools were ever on, until a save switches Jobs on again.
+route('POST', '/api/inst/tools-leave-off', (ctx) => {
+  if (!isOversight(ctx.user)) forbid();
+  if (getSet('inst_tools_on_at')) {
+    q.run(`DELETE FROM settings WHERE key IN ('inst_tools_on_at','inst_tools_off_told')`);
+    log(ctx.user, 'inst_tools_left_off', { detail: 'Installation tools left switched off' });
+  }
+  return { ok: true, tools_off: instToolsOff() };
+});
+
+// ---- 14.9 the alert registries. The entity types of Installation's notifications: each is accepted by POST /api/notifications/read (OPEN_TYPES),
+// so opening it clears its urgent alerts, and is cleared for everyone with clearMajor(type, id) when it is dealt with. Seen by records inst_job.
+//   inst_job:<job>       new job, passed call, put back, engineer-opened job; the job-still-New reminder   (taken, sent on, cancelled or declined)
+//   inst_plan:<plan>     plan to approve, plan returned, plan reminder                                    (decided, withdrawn or superseded)
+//   inst_book:<plan>     "Book the visit"; the approved-not-booked reminder                               (a visit booked under it, or the job cancelled)
+//   inst_visit:<visit>   booked for you, ask to move, could not, needs decision, report missing, sign later (moved or kept, decided, reported, signed)
+//   inst_device:<device> device left switched off as unsafe                                               (back In use, or marked handled)
+//   inst_line:<line>     part not available                                                               (in hand or not needed, new version approved, job cancelled)
+//   inst_alert:<alert>   warranty and service alerts                                                      (answered or auto-closed)
+const INST_ENTITY_TYPES = ['inst_job', 'inst_plan', 'inst_book', 'inst_visit', 'inst_device', 'inst_line', 'inst_alert'];
+// Links (no new #/x view: an unknown view would be open to everyone). linkGate's dept and project branches gate them: the home department (and
+// oversight) for Jobs and Clinics & devices, the caller's own department for Service calls, the project's department for the stage tag.
+const instLink = {
+  job: (id) => `#/dept/${instHomeId()}/inst_jobs?item=${Number(id)}`,
+  register: (query = '') => `#/dept/${instHomeId()}/inst_register${query ? '?' + query : ''}`,
+  call: (deptId, id) => `#/dept/${Number(deptId)}/inst_intake?item=${Number(id)}`,
+  stages: (projectId) => `#/project/${Number(projectId)}/levels`,
+};
+// Seen by (C8): the sender of the call and the people of both departments involved (with no lead, none of them but oversight see the list).
+const instJobSeen = (j) => ({ author: j.created_by, depts: [j.from_department_id, instHomeId()] });
+
+// ---- the Jobs home (5.1). Task 9 fills the sections; the Installation renderer reads this, never /api/departments/<id>/workspace (14.5).
+route('GET', '/api/inst/home', (ctx) => {
+  instTool(ctx.user, 'inst_jobs');
+  return { sections: {} };
 });
 
 // ---------------------------------------------------------------- files: papers, documents, attachments
@@ -2350,12 +2492,12 @@ function linkDept(link, projDepts) {
   if (m[1] === 'dept') return Number(m[2]);
   return projDepts.get(Number(m[2])) ?? null;
 }
-const OPEN_TYPES = ['request', 'problem', 'submission', 'entry']; // 'entry': a journal entry waiting to be posted (ruling R4)
+const OPEN_TYPES = ['request', 'problem', 'submission', 'entry', ...INST_ENTITY_TYPES]; // 'entry': a journal entry waiting to be posted (ruling R4); inst_*: Installation (spec 14.9)
 route('POST', '/api/notifications/read', (ctx) => {
   // C7: { entity_type, entity_id } = the person opened that request, problem or submission: its major notifications are read
   if (ctx.body.entity_type !== undefined) {
     const t = ctx.body.entity_type, id = int(ctx.body.entity_id);
-    if (!OPEN_TYPES.includes(t) || !id || typeof ctx.body.entity_id === 'boolean') bad('Name the request, problem, submission or journal entry that was opened.');
+    if (!OPEN_TYPES.includes(t) || !id || typeof ctx.body.entity_id === 'boolean') bad('Name the item that was opened.');
     return { ok: true, marked: Number(q.run(`UPDATE notifications SET read=1, read_at=? WHERE user_id=? AND read=0 AND major=1 AND entity_type=? AND entity_id=?`, now(), ctx.user.id, t, id).changes) };
   }
   // C4: read_at is set once, when the row is first read; marking an already read row again never makes it younger.
@@ -2376,7 +2518,7 @@ route('POST', '/api/notifications/read', (ctx) => {
 // tab, or an explicit Open (the banner, a notification in the bell). The app then sends POST /api/seen. A file (paper or document) is opened
 // only when it is viewed or downloaded, which serveFile records itself (fix round M1: POST /api/seen does not take files). Only items the
 // person may open are recorded, by the same rules as the pages that list them (never the app's word).
-const SEEN_TYPES = ['request', 'problem', 'submission'];
+const SEEN_TYPES = ['request', 'problem', 'submission', 'inst_job'];
 const SEEN_MAX = 500; // items in one POST /api/seen (the app sends at most 200)
 const idsJson = (ids) => JSON.stringify([...new Set(ids)]);
 // Which of these ids (all of one type) may this person open? A Map id -> since (the item's own start: a submission's submitted_at; '' for
@@ -2384,9 +2526,18 @@ const idsJson = (ids) => JSON.stringify([...new Set(ids)]);
 // request: the coordinator and CEO; its two departments (their Requests pages); the department of its project (the project drawer).
 // problem: the coordinator and CEO; its department and the one it was escalated to; the department of its project.
 // submission: whoever may open its project (canAccessDept).
+// inst_job (Installation, spec 14.9): the coordinator and CEO; the home department while it holds Jobs; and the department that sent the call,
+// while it holds Service calls.
 function openableIds(u, type, ids) {
   const ok = new Map(); if (!ids.length) return ok;
   const list = `(SELECT value FROM json_each(?))`;
+  if (type === 'inst_job') {
+    const home = instHomeId(), mine = u.department_id != null ? deptMods(u.department_id) : [];
+    const homeOk = home != null && u.department_id === home && mine.includes('inst_jobs'), sentOk = mine.includes('inst_intake');
+    for (const j of q.all(`SELECT id, from_department_id FROM inst_jobs WHERE id IN ${list}`, idsJson(ids)))
+      if (isOversight(u) || homeOk || (sentOk && j.from_department_id != null && j.from_department_id === u.department_id)) ok.set(j.id, '');
+    return ok;
+  }
   if (type === 'submission') {
     for (const s of q.all(`SELECT s.id, s.submitted_at, p.department_id FROM submissions s JOIN projects p ON p.id=s.project_id WHERE s.id IN ${list}`, idsJson(ids)))
       if (canAccessDept(u, s.department_id)) ok.set(s.id, s.submitted_at || '');
@@ -2436,7 +2587,7 @@ route('POST', '/api/seen', (ctx) => {
   const byType = new Map();
   for (const it of items) {
     const t = it && typeof it === 'object' ? it.entity_type : undefined, id = it && typeof it === 'object' ? posId(it.entity_id) : null;
-    if (!SEEN_TYPES.includes(t) || !id) bad('Name the request, problem or submission that was opened.');
+    if (!SEEN_TYPES.includes(t) || !id) bad('Name the item that was opened.');
     if (!byType.has(t)) byType.set(t, new Set()); byType.get(t).add(id);
   }
   let recorded = 0, refused = 0; // recorded: rows actually written (a first open, or a refreshed stale one)
@@ -2567,14 +2718,18 @@ route('DELETE', '/api/templates/:id', (ctx) => {
 });
 // The checked new values of one department from a request body (name, colour, tools, active). Throws a 400 for a bad entry.
 // Shared by the one-department route and the whole-page batch, so both follow exactly the same rules.
-function deptChanges(d, b) {
+// batch (the whole-page save only): a Set the entries share, for the Installation one-department rule across the batch (instOneHome).
+function deptChanges(d, b, batch) {
   let mods = d.modules;
   if (Array.isArray(b.modules)) { const m = b.modules.filter((x) => ALL_MODULES.includes(x)); if (!m.length) bad('Give the department at least one tool.'); mods = ALL_MODULES.filter((x) => m.includes(x)).join(','); }
-  return { name: str(b.name ?? d.name, 80) || d.name, color: /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : d.color, modules: mods, active: b.active === undefined ? d.active : (b.active ? 1 : 0) };
+  const c = { name: str(b.name ?? d.name, 80) || d.name, color: /^#[0-9a-fA-F]{6}$/.test(b.color || '') ? b.color : d.color, modules: mods, active: b.active === undefined ? d.active : (b.active ? 1 : 0) };
+  instOneHome(d, c, batch);
+  return c;
 }
 function saveDept(user, d, c) {
   q.run(`UPDATE departments SET name=?, color=?, modules=?, active=? WHERE id=?`, c.name, c.color, c.modules, c.active, d.id);
   log(user, 'department_updated', { entity_type: 'department', entity_id: d.id, department_id: d.id, detail: d.name });
+  instAfterDeptSave();
 }
 route('PATCH', '/api/departments/:id', (ctx) => {
   requireAdmin(ctx.user); const d = dept(int(ctx.params.id)) || notFound('Department not found.');
@@ -2587,14 +2742,14 @@ route('PATCH', '/api/departments', (ctx) => {
   requireAdmin(ctx.user);
   const list = ctx.body.departments;
   if (!Array.isArray(list) || !list.length) bad('Send the departments to save.');
-  const seen = new Set();
+  const seen = new Set(), instHomes = new Set();
   const checked = list.map((b) => {
     if (!b || typeof b !== 'object' || int(b.id) == null) bad('Each department needs its id.');
     const id = int(b.id);
     const fail = (msg) => { throw new HttpError(400, msg, { department_id: id }); };
     const d = dept(id); if (!d) fail(`Department ${id}: Department not found.`);
     if (seen.has(id)) fail(`${d.name}: listed twice.`); seen.add(id);
-    try { return [d, deptChanges(d, b)]; } catch (e) { if (e instanceof HttpError) fail(`${d.name}: ${e.message}`); throw e; }
+    try { return [d, deptChanges(d, b, instHomes)]; } catch (e) { if (e instanceof HttpError) fail(`${d.name}: ${e.message}`); throw e; }
   });
   tx(() => { for (const [d, c] of checked) saveDept(ctx.user, d, c); });
   return { ok: true, saved: checked.length };
