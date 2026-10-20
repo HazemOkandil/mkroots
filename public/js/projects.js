@@ -6,6 +6,7 @@ import { reqRow, escRow, seenOf } from './requests.js';
 import { loadFinance, finTabLoading } from './accounting.js';
 import { loadShots } from './marketing.js';
 import { dropzone, withFile } from './upload.js';
+import { drawSignature } from './sign-pad.js';
 
 // the verified counts of the open project (GET /api/projects/:id)
 function projectProgress(d) {
@@ -155,8 +156,6 @@ function checkRow(name, s, templateId, o) {
 const tidy = cleanName;
 // The messages about the signature itself: typing again clears them (an unrelated server error stays, U11).
 const SIG_MSG = /^Type your (full name|name exactly)|^The signature could not be|^Sign onto this project first/;
-// right to left when the first letter is Arabic (the same rule as dir="auto" for these names)
-const rtlFirst = (s) => { const m = /[A-Za-z\u00c0-\u024f\u0600-\u06ff\u0750-\u077f\u08a0-\u08ff\ufb50-\ufdff\ufe70-\ufeff]/.exec(s); return !!m && hasArabic(m[0]); };
 function syncSigPreview(input) {
   const box = input.closest('.sig-type'); if (!box) return;
   const name = tidy(input.value), n = box.querySelector('.sig-name');
@@ -167,39 +166,11 @@ function syncSigPreview(input) {
 }
 document.addEventListener('input', (ev) => { const t = ev.target; if (t.matches && t.matches('.sig-type input[name=signature_name]')) syncSigPreview(t); });
 
-// The signature as a PNG data URL: the name in the handwriting font and the stamp line, on a transparent 600x200 canvas at 2x (1200x400).
-// The same stored format and size limit as the 1.1 drawn signature, so validSig and a rollback to 1.1 are unchanged. It is drawn only once
-// the handwriting font has loaded, so the image never shows a fallback font.
-const SIG_W = 600, SIG_H = 200, SIG_MAX = 200000; // SIG_MAX: validSig in server.js
-const PLEX = '"IBM Plex Sans", "IBM Plex Sans Arabic", sans-serif';
+// The signature PNG (600x200 at 2x, transparent, drawn only once its fonts have loaded) is drawn by sign-pad.js, the one signature
+// drawing (Installation spec 11.3 change 10). This wrapper stamps the preview box and passes the box's own colours (pre-flight F2).
 async function signaturePng(box, name) {
   const stampEl = box.querySelector('.sig-stamp'), stamp = sigStamp(); stampEl.textContent = stamp;
-  const ar = hasArabic(name), want = ar ? 'Aref Ruqaa' : 'Dancing Script';
-  const hand = ar ? '"Aref Ruqaa", "Dancing Script"' : '"Dancing Script", "Aref Ruqaa"';
-  // fonts.load() fetches every family of its list that could draw the text, so each handwriting is asked for on its own: the name's own one,
-  // and Dancing Script for an Arabic name only when it has letters Aref Ruqaa does not claim (M4: an Arabic name needs one file)
-  const rest = ar ? [...name].filter((c) => !hasArabic(c) && !/[\s()]/.test(c)).join('') : '';
-  const loads = [document.fonts.load(`56px "${want}"`, name), document.fonts.load(`16px ${PLEX}`, stamp)];
-  if (rest) loads.push(document.fonts.load('56px "Dancing Script"', rest));
-  let faces = [];
-  try { faces = (await Promise.all(loads)).flat(); } catch { faces = []; }
-  // both the handwriting (the name) and IBM Plex (the stamp line, fix round 1 M8) must really be loaded: never a fallback font in the PNG
-  const loaded = (re) => faces.some((f) => re.test(f.family.replace(/["']/g, '')) && f.status === 'loaded');
-  if (!loaded(new RegExp(`^${want}$`)) || !loaded(/^IBM Plex Sans( Arabic)?$/)) throw new Error('The signature could not be drawn because its font did not load. Check the connection and try again.');
-  const ink = getComputedStyle(box.querySelector('.sig-name')).color, muted = getComputedStyle(stampEl).color;
-  const draw = (k) => {
-    const c = document.createElement('canvas'); c.width = SIG_W * k; c.height = SIG_H * k;
-    const g = c.getContext('2d'); g.scale(k, k); g.textAlign = 'center'; g.textBaseline = 'alphabetic';
-    let size = 64; g.font = `${size}px ${hand}`;
-    while (size > 28 && g.measureText(name).width > SIG_W - 48) { size -= 4; g.font = `${size}px ${hand}`; } // a long name gets smaller; fillText squeezes the rest
-    g.direction = rtlFirst(name) ? 'rtl' : 'ltr'; g.fillStyle = ink; g.fillText(name, SIG_W / 2, 114, SIG_W - 48);
-    g.strokeStyle = muted; g.lineWidth = 1; g.beginPath(); g.moveTo(24, 140.5); g.lineTo(SIG_W - 24, 140.5); g.stroke();
-    g.font = `16px ${PLEX}`; g.direction = rtlFirst(stamp) ? 'rtl' : 'ltr'; g.fillStyle = muted; g.fillText(stamp, SIG_W / 2, 172, SIG_W - 48);
-    return c.toDataURL('image/png');
-  };
-  let url = draw(2); if (url.length > SIG_MAX) url = draw(1);
-  if (url.length > SIG_MAX) throw new Error('The signature could not be drawn. Try a shorter spelling of your name, or ask the coordinator.');
-  return url;
+  return drawSignature(name, stamp, { ink: getComputedStyle(box.querySelector('.sig-name')).color, muted: getComputedStyle(stampEl).color });
 }
 // The proof for a sign-on or a submission: the typed name, checked against the account name first (nothing is sent on a mismatch), and its PNG.
 async function typedSignature(f) {

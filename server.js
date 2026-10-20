@@ -234,7 +234,13 @@ let txDepth = 0;
 function savepoint(name, fn) {
   db.exec(`SAVEPOINT ${name}`); txDepth++;
   let r;
-  try { r = fn(); } catch (e) { txDepth--; db.exec(`ROLLBACK TO ${name}`); db.exec(`RELEASE ${name}`); throw e; }
+  try { r = fn(); } catch (e) {
+    txDepth--;
+    // Task 1 carry N1: if the rollback itself fails, the caller still gets the ORIGINAL error, and the savepoint is still released
+    try { db.exec(`ROLLBACK TO ${name}`); } catch (e2) { console.error(`  Could not roll back ${name}: ${e2.message}`); }
+    try { db.exec(`RELEASE ${name}`); } catch { /* gone with the transaction */ }
+    throw e;
+  }
   txDepth--; db.exec(`RELEASE ${name}`);
   return r;
 }
@@ -1466,7 +1472,7 @@ route('PUT', '/api/projects/:id/stages', (ctx) => {
     if (!known || known.length !== current.length || [...known].sort((a, b) => a - b).some((v, i) => v !== current[i])) throw new HttpError(409, 'The stages changed while you were looking. Reload and try again.');
   }
   // 2. a stage that already has progress is never removed by this save (DELETE /api/levels/:id stays the way to remove one on purpose).
-  for (const l of mine.values()) if (!kept.has(l.id) && l.progress > 0) throw new HttpError(409, `Stage ${l.name} already has progress and can't be removed here.`);
+  for (const l of mine.values()) if (!kept.has(l.id) && l.progress > 0) throw new HttpError(409, `"${l.name}" already has progress, so it can't be removed here. Remove it on the Levels tab.`);
   const added = [], changed = [], tells = [];
   tx(() => {
     // review M8: new stages are inserted before the omitted ones are removed, so a new stage never takes a removed stage's id
@@ -1506,6 +1512,69 @@ if (QA) { // test-only (ruling F27): what the recording hook saw, and switches t
     if (b.fail_hook !== undefined) qaHooks.failHook = str(b.fail_hook, 100);
     if (b.write !== undefined) qaHooks.write = !!b.write;
     return { ok: true };
+  });
+}
+
+// The scheduler (Site spec 17.8; Installation spec 11.3). Every 60 s each registered job whose time has passed today runs once for today,
+// in server local time (localDay). Each job stores site_job_<name>_last = the day it last ran for, written BEFORE it runs, so a job never
+// runs twice for one day, even when it fails or a tick comes again while it is still busy. A day that was missed is not replayed: on
+// start-up one tick catches up for today only. The interval and that start-up tick are started in the server.listen callback, after
+// every section has registered its jobs (pre-flight ruling F1), and never in QA mode, where tests drive the clock through
+// POST /api/test/site-jobs. Each job runs in its own try/catch: an error is logged and never stops the others.
+// >>> site-schedule (pure, no server state: tests/unit/site-schedule.test.mjs runs this block from the source)
+// SCHED_MS (tests only, like SWEEP_MS): missing, non-finite or <= 0 means 60 s; the rest is kept within 100 ms .. 1 h.
+const schedMs = (v) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? Math.min(3600000, Math.max(100, n)) : 60000; };
+const schedEvery = (ms) => (ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`);
+const clockHM = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+// Due when its 'HH:MM' has passed today, it has not run for today or a later day, and (for a working-days job) today is a working day.
+// A job without a valid time never runs. Days and times are text in a fixed format, so they compare as text.
+const jobDue = ({ at, days, today, time, last, workDay }) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(at ?? '')) && time >= at
+  && !(last && last >= today) && (days !== 'work' || workDay);
+// <<< site-schedule
+const SCHED_MS = schedMs(process.env.SCHED_MS);
+const SCHED_JOBS = Object.create(null); // by name, in registration order
+// spec: { at: () => 'HH:MM' (read on every tick, so a Setup change applies the same day), days: 'all' | 'work', run: (now: Date) => void,
+// hold?: () => boolean (true: not now, try again on the next tick, without marking the day) }
+function registerJob(name, spec) {
+  if (!/^[a-z][a-z0-9_]*$/.test(name) || SCHED_JOBS[name]) throw new Error(`Scheduler: the job name ${name} is not valid or is used twice.`);
+  if (typeof spec.at !== 'function' || typeof spec.run !== 'function') throw new Error(`Scheduler: the job ${name} needs at() and run().`);
+  SCHED_JOBS[name] = { name, at: spec.at, days: spec.days === 'work' ? 'work' : 'all', run: spec.run, hold: spec.hold || null };
+}
+function schedulerTick(now = new Date()) {
+  const today = localDay(now), time = clockHM(now), ran = [];
+  for (const job of Object.values(SCHED_JOBS)) {
+    try {
+      const key = `site_job_${job.name}_last`;
+      if (!jobDue({ at: job.at(), days: job.days, today, time, last: getSet(key, ''), workDay: isWorkDay(today) })) continue;
+      if (job.hold && job.hold()) continue;
+      putSet(key, today);
+      ran.push(job.name);
+      const r = job.run(now);
+      if (r && typeof r.then === 'function') r.catch((e) => console.error(`  Scheduled job ${job.name} failed: ${(e && e.message) || e}`));
+    } catch (e) { console.error(`  Scheduled job ${job.name} failed: ${(e && e.message) || e}`); }
+  }
+  return ran;
+}
+// The 03:30 clean-up (Site spec 17.8): later sections push their steps here (idem keys, unattached photos). Each step has its own
+// try/catch. Like the hourly sweep's deletions, it waits while a backup is copying the uploads (hold), and runs on a later tick.
+const CLEANUPS = []; // (now: Date) => void
+registerJob('cleanup', {
+  at: () => '03:30', days: 'all', hold: () => backupRunning,
+  run: (now) => { for (const c of CLEANUPS) { try { c(now); } catch (e) { console.error(`  Clean-up (${c.name || 'step'}) failed: ${e.message}`); } } },
+});
+if (QA) { // test-only (Site spec 17.5, Installation spec 11.3 change 5): run one job, or one tick, as if the clock read `now`
+  route('POST', '/api/test/site-jobs', (ctx) => {
+    if (!isOversight(ctx.user)) forbid();
+    const b = ctx.body, at = (v) => {
+      const t = v === undefined || v === null || v === '' ? new Date() : new Date(String(v));
+      if (isNaN(t)) bad('Send the time as a date and time, for example 2026-10-20T04:00:00.');
+      return t;
+    };
+    if (b.tick !== undefined) return { ran: schedulerTick(at(b.tick)) };
+    const job = typeof b.job === 'string' ? SCHED_JOBS[b.job] : undefined;
+    if (!job) bad('Unknown job.');
+    job.run(at(b.now));
+    return { ok: true, job: job.name };
   });
 }
 
@@ -3466,7 +3535,16 @@ server.listen(PORT, HOST, () => {
   if (lan) console.log(`  On your network:   http://${lan.address}:${PORT}   (share this with your team)`);
   console.log(`  Data folder:       ${DATA_DIR}   (back this folder up)`);
   if (TEST_COPY) console.log('  TEST COPY:         email and backups are switched off.');
+  // The scheduler starts here, after every section has registered its jobs and every helper (localDay) exists (pre-flight ruling F1).
+  // QA mode: no interval and no start-up tick; tests drive time through POST /api/test/site-jobs.
+  if (QA) console.log('  Scheduler: off (QA mode)');
+  else {
+    console.log(`  Scheduler: on (every ${schedEvery(SCHED_MS)})`);
+    setInterval(() => schedulerTick(), SCHED_MS).unref();
+  }
+  console.log(`  Scheduler jobs: ${Object.keys(SCHED_JOBS).join(', ')}`);
   console.log('');
+  if (!QA) { try { schedulerTick(); } catch (e) { console.error('  Scheduler start-up check failed:', e.message); } } // catch-up, today only
 });
 
 // Clean shutdown (Ctrl+C, stop, the console window being closed): finish the requests in progress, fold the write-ahead log into

@@ -233,7 +233,8 @@ test('I-1: PUT never removes a stage that already has progress', async () => {
   const started = await newLevel(id, 'Demolition started'), idle = await newLevel(id, 'Idle stage');
   assert.equal((await smem.req('PATCH', `/api/levels/${started}`, { progress: 30 })).status, 200);
   const r = await admin.req('PUT', `/api/projects/${id}/stages`, { stages: [{ name: 'Only new' }], known_ids: [started, idle] });
-  assert.equal(r.status, 409); assert.equal(r.json.error, "Stage Demolition started already has progress and can't be removed here.");
+  // Task 1 carry N2: the name in quotes, and where to remove it on purpose
+  assert.equal(r.status, 409); assert.equal(r.json.error, `"Demolition started" already has progress, so it can't be removed here. Remove it on the Levels tab.`);
   assert.deepEqual(levelIds(id), [started, idle]);
   // without known_ids (an API caller) the guard holds too; a stage at 0% can go
   assert.equal((await ceo.req('PUT', `/api/projects/${id}/stages`, { stages: [{ name: 'Only new' }] })).status, 409);

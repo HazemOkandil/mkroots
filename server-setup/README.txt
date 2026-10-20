@@ -104,6 +104,8 @@ None of these are set on the office laptop. On a server, set them in /etc/system
 - SWEEP_MS (default 3600000 = 1 hour, kept between 100 ms and 1 hour): how often the clean-up runs
   (notifications read over 24 h ago, more than 300 per person, expired sessions, sign-ins over
   180 days) and open requests are checked for the 12 h reminder. For tests only.
+- SCHED_MS (default 60000 = 60 s, kept between 100 ms and 1 hour): how often the scheduler looks at the
+  clock for its daily jobs (the 03:30 clean-up and, later, the morning jobs). For tests only.
 - PIECE_IDLE_MS (default 60000 = 60 s, kept between 1 s and 10 minutes): an upload piece that receives
   nothing for this long is cut off so it can resume. For tests only.
 - REQUIRE_EXISTING_DB (default off): 1 = refuse to start when dentflow.db is missing or has no users
