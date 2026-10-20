@@ -226,7 +226,28 @@ const optDate = (v, label) => {
   if (!t || isNaN(t) || t.toISOString().slice(0, 10) !== s) bad(label + ' must be a real date (YYYY-MM-DD).');
   return s;
 };
-const tx = (fn) => { db.exec('BEGIN'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } };
+// TX-START
+// tx(fn): fn's writes all happen or none do. Inside another tx() (or a hook's savepoint, which opens through savepoint() too) it is a
+// SAVEPOINT, so a nested failure undoes only its own part (Task 1 review M1). txDepth counts the open levels: node:sqlite's isTransaction
+// needs Node 22.16 and Roots' floor is 22.13. fn must be synchronous.
+let txDepth = 0;
+function savepoint(name, fn) {
+  db.exec(`SAVEPOINT ${name}`); txDepth++;
+  let r;
+  try { r = fn(); } catch (e) { txDepth--; db.exec(`ROLLBACK TO ${name}`); db.exec(`RELEASE ${name}`); throw e; }
+  txDepth--; db.exec(`RELEASE ${name}`);
+  return r;
+}
+const tx = (fn) => {
+  if (txDepth > 0) return savepoint(`tx${txDepth}`, fn);
+  db.exec('BEGIN'); txDepth++;
+  let r;
+  try { r = fn(); } catch (e) { txDepth--; db.exec('ROLLBACK'); throw e; }
+  txDepth--;
+  try { db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* nothing left to roll back */ } throw e; }
+  return r;
+};
+// TX-END
 const validSig = (s) => s.length <= 200000 && /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(s);
 // C1 (acceptance round 1, Task A6): signing is by typed name. The page renders the name into the PNG above and also sends signature_name,
 // the typed text, which must be the account's own name read the forgiving way below. The same code as nameKey in public/js/format.js
@@ -615,8 +636,9 @@ if (DEMO && !q.get(`SELECT id FROM projects LIMIT 1`)) {
   p('Capital Dental — Chairs & Imaging', 'Dr. Yara Fathy', 'Four chairs, compressor, suction and OPG.', d.installation, 'brief');
   const p5 = p('Nile Dental Center — Fit-out', 'Dr. Mona Adel', 'Two-floor clinic fit-out, six chairs.', d.site, 'in_progress');
   ['Demolition', 'MEP rough-in', 'Chair installation', 'Finishing'].forEach((n, i) => q.run(
-    `INSERT INTO levels (project_id,name,progress,start_date,end_date,sort) VALUES (?,?,?,?,?,?)`,
-    p5, n, [100, 60, 15, 0][i], `2026-${String(8 + Math.floor(i / 2)).padStart(2, '0')}-0${1 + (i % 2) * 5}`, `2026-${String(9 + Math.floor(i / 2)).padStart(2, '0')}-2${i}`, i));
+    `INSERT INTO levels (project_id,name,progress,start_date,end_date,sort,updated_at,completed_at) VALUES (?,?,?,?,?,?,?,?)`,
+    p5, n, [100, 60, 15, 0][i], `2026-${String(8 + Math.floor(i / 2)).padStart(2, '0')}-0${1 + (i % 2) * 5}`, `2026-${String(9 + Math.floor(i / 2)).padStart(2, '0')}-2${i}`, i,
+    ...(i === 0 ? Array(2).fill(now()) : [null, null]))); // Task 1 review M9: the finished stage carries the moment it was done
   const sig = 'data:image/svg+xml;base64,' + Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="240" height="90"><path d="M20 60 C 40 10, 70 10, 80 55 S 120 20, 150 55 S 200 30, 220 60" fill="none" stroke="#D4AF37" stroke-width="3" stroke-linecap="round"/></svg>`).toString('base64');
   q.run(`INSERT INTO project_members (project_id,user_id,signature,signed_at) VALUES (?,?,?,?)`, p1, dMem, sig, now());
   const t = Object.fromEntries(q.all(`SELECT name,id FROM task_templates WHERE department_id=?`, d.design).map(r => [r.name, r.id]));
@@ -1053,6 +1075,7 @@ route('GET', '/api/projects/:id', (ctx) => {
       FROM submissions s JOIN users u ON u.id=s.submitted_by LEFT JOIN users v ON v.id=s.verified_by LEFT JOIN files f ON f.id=s.file_id
       WHERE s.project_id=? ORDER BY s.submitted_at DESC, s.id DESC`, p.id), (s) => ({ author: s.submitted_by, depts: [p.department_id], since: s.submitted_at })),
     levels: q.all(`SELECT l.*, u.name AS updated_by_name FROM levels l LEFT JOIN users u ON u.id=l.updated_by WHERE l.project_id=? ORDER BY l.sort, l.id`, p.id),
+    stage_templates: q.get(`SELECT COUNT(*) n FROM stage_templates WHERE department_id=? AND active=1`, p.department_id).n, // review I-3: Set up stages only when there is one to use
     papers: withSeen(ctx.user, 'file', q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id), fileSeen),
     escalations: problemRows(ctx.user, q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by
       LEFT JOIN departments t ON t.id=e.escalated_to_department_id WHERE e.project_id=? ORDER BY (e.status='open') DESC, e.created_at DESC`, p.id)),
@@ -1344,21 +1367,21 @@ function stagePreview(templateId, startDay) {
 // email; it runs after the caller's write. Hooks are registered in one place, below.
 const PROGRESS_HOOKS = []; // (l, p, prev, next, user) => void | (() => void)
 const START_HOOKS = []; // (p, user, how: 'phase' | 'progress') => void | (() => void)
-const qaHooks = { calls: [], fail: false, failHook: '' }; // only ever used when QA
-// Runs one hook inside its own savepoint (inside or outside a tx()). A hook that throws has its writes rolled back, is logged (console and
-// an activity row 'hook_failed' whose detail names the hook, ruling F17) and returns undefined: the save that called it never fails.
-function runHook(name, fn) {
-  db.exec('SAVEPOINT hook');
+const qaHooks = { calls: [], fail: false, failHook: '', write: false }; // only ever used when QA
+// Runs one hook inside its own savepoint (inside or outside a tx(); a hook may itself call tx(), which then nests as a savepoint). A hook
+// that throws has its writes rolled back, is logged (console and an activity row 'hook_failed' whose detail names the hook, ruling F17,
+// with the project and department when given, review M5) and returns undefined: the save that called it never fails.
+function runHook(name, fn, where = {}) {
   try {
-    if (QA && qaHooks.failHook && qaHooks.failHook === name) throw new Error('made to fail by the QA switch fail_hook');
-    const r = fn();
-    db.exec('RELEASE hook');
-    return r;
+    return savepoint('hook', () => {
+      if (QA && qaHooks.failHook && qaHooks.failHook === name) throw new Error('made to fail by the QA switch fail_hook');
+      return fn();
+    });
   } catch (e) {
-    try { db.exec('ROLLBACK TO hook'); db.exec('RELEASE hook'); } catch (e2) { console.error(`  Hook ${name}: the rollback failed: ${e2.message}`); }
     const msg = (e && e.message) || String(e);
     console.error(`  Hook ${name} failed: ${msg}`);
-    try { log(null, 'hook_failed', { detail: `${name}: ${msg}` }); } catch (e3) { console.error(`  Hook ${name}: could not log the failure: ${e3.message}`); }
+    try { log(null, 'hook_failed', { detail: `${name}: ${msg}`, project_id: where.project_id ?? null, department_id: where.department_id ?? null }); }
+    catch (e3) { console.error(`  Hook ${name}: could not log the failure: ${e3.message}`); }
     return undefined;
   }
 }
@@ -1371,20 +1394,23 @@ function afterProgress(l, p, prev, next, user, mails) {
   if (next >= 100) q.run(`UPDATE levels SET completed_at=COALESCE(completed_at, ?) WHERE id=?`, now(), l.id);
   else q.run(`UPDATE levels SET completed_at=NULL WHERE id=?`, l.id);
   mktOnProgress(l, p, prev, next, user);
-  const out = mails || [];
-  for (const h of PROGRESS_HOOKS) { const m = runHook(h.name || 'progressHook', () => h(l, p, prev, next, user)); if (typeof m === 'function') out.push(m); }
+  const out = mails || [], where = { project_id: p.id, department_id: p.department_id };
+  // review M4: the same value saved again changes nothing, so the hooks are not run (mktOnProgress above behaves as in 1.2)
+  if (prev !== next) for (const h of PROGRESS_HOOKS) { const m = runHook(h.name || 'progressHook', () => h(l, p, prev, next, user), where); if (typeof m === 'function') out.push(m); }
   if (prev === 0 && next > 0 && !projectStarted(p.id, l.id)) afterProjectStart(p, user, 'progress', out);
   if (!mails) sendLater(out);
 }
 function afterProjectStart(p, user, how, mails) {
-  const out = mails || [];
-  for (const h of START_HOOKS) { const m = runHook(h.name || 'startHook', () => h(p, user, how)); if (typeof m === 'function') out.push(m); }
+  const out = mails || [], where = { project_id: p.id, department_id: p.department_id };
+  for (const h of START_HOOKS) { const m = runHook(h.name || 'startHook', () => h(p, user, how), where); if (typeof m === 'function') out.push(m); }
   if (!mails) sendLater(out);
 }
 // ---- the hook registry: every hook is added here, and only here
 if (QA) { // ruling F27: the recording hook exists only on a QA server
-  PROGRESS_HOOKS.push(function qaHookLog(l, p, prev, next) { qaHooks.calls.push({ hook: 'progress', prev, next, project_id: p.id, level_id: l.id }); if (qaHooks.fail) throw new Error('QA hook made to fail'); });
-  START_HOOKS.push(function qaHookLog(p, user, how) { qaHooks.calls.push({ hook: 'start', how, project_id: p.id }); if (qaHooks.fail) throw new Error('QA hook made to fail'); });
+  // write: the hook also writes an activity row through tx() (nested as a savepoint), so a test can see a hook's writes kept or rolled back
+  const qaWrite = (p, kind) => { if (qaHooks.write) tx(() => log(null, 'qa_hook_write', { project_id: p.id, detail: kind })); };
+  PROGRESS_HOOKS.push(function qaHookLog(l, p, prev, next) { qaHooks.calls.push({ hook: 'progress', prev, next, project_id: p.id, level_id: l.id }); qaWrite(p, 'progress'); if (qaHooks.fail) throw new Error('QA hook made to fail'); });
+  START_HOOKS.push(function qaHookLog(p, user, how) { qaHooks.calls.push({ hook: 'start', how, project_id: p.id }); qaWrite(p, 'start'); if (qaHooks.fail) throw new Error('QA hook made to fail'); });
 }
 
 route('GET', '/api/stage-templates', (ctx) => {
@@ -1426,13 +1452,24 @@ route('PUT', '/api/projects/:id/stages', (ctx) => {
     if (sd && ed && ed < sd) bad('The end date is before the start date.');
     let tii = null;
     if (!id && o.template_item_id !== undefined && o.template_item_id !== null && o.template_item_id !== '') {
-      tii = int(o.template_item_id); if (!tii || !q.get(`SELECT id FROM stage_template_items WHERE id=?`, tii)) bad('Template stage not found.');
+      // review M7: only a line of an active template of this project's department (Installation's visit matching relies on these ids)
+      tii = int(o.template_item_id);
+      if (!tii || !q.get(`SELECT i.id FROM stage_template_items i JOIN stage_templates t ON t.id=i.template_id WHERE i.id=? AND t.department_id=? AND t.active=1`, tii, p.department_id)) bad('Template stage not found.');
     }
     return { id, name, sd, ed, tii };
   });
+  // Review I-1 (data safety), two guards, both 409 and both before anything is written:
+  // 1. known_ids (the set-up form sends the level ids it saw): the project's stages must still be exactly those;
+  if (ctx.body.known_ids !== undefined) {
+    const known = Array.isArray(ctx.body.known_ids) ? ctx.body.known_ids.map(int) : null;
+    const current = [...mine.keys()].sort((a, b) => a - b);
+    if (!known || known.length !== current.length || [...known].sort((a, b) => a - b).some((v, i) => v !== current[i])) throw new HttpError(409, 'The stages changed while you were looking. Reload and try again.');
+  }
+  // 2. a stage that already has progress is never removed by this save (DELETE /api/levels/:id stays the way to remove one on purpose).
+  for (const l of mine.values()) if (!kept.has(l.id) && l.progress > 0) throw new HttpError(409, `Stage ${l.name} already has progress and can't be removed here.`);
   const added = [], changed = [], tells = [];
   tx(() => {
-    for (const l of mine.values()) if (!kept.has(l.id)) tells.push(removeLevel(l, p, ctx.user));
+    // review M8: new stages are inserted before the omitted ones are removed, so a new stage never takes a removed stage's id
     rows.forEach((r, i) => {
       if (r.id) {
         const l = mine.get(r.id), moved = l.name !== r.name || l.start_date !== r.sd || l.end_date !== r.ed;
@@ -1443,6 +1480,7 @@ route('PUT', '/api/projects/:id/stages', (ctx) => {
         added.push({ id, name: r.name });
       }
     });
+    for (const l of mine.values()) if (!kept.has(l.id)) tells.push(removeLevel(l, p, ctx.user));
     for (const a of added) mktOnLevelAdded(a, p, ctx.user, true); // silent: Marketing hears once, below
     log(ctx.user, 'stages_set_up', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id,
       detail: `${p.name}: ${added.length} added, ${changed.length} changed, ${tells.length} removed` });
@@ -1466,6 +1504,7 @@ if (QA) { // test-only (ruling F27): what the recording hook saw, and switches t
     if (b.clear) qaHooks.calls = [];
     if (b.fail !== undefined) qaHooks.fail = !!b.fail;
     if (b.fail_hook !== undefined) qaHooks.failHook = str(b.fail_hook, 100);
+    if (b.write !== undefined) qaHooks.write = !!b.write;
     return { ok: true };
   });
 }
@@ -2007,7 +2046,9 @@ route('PATCH', '/api/departments', (ctx) => {
 route('DELETE', '/api/departments/:id', (ctx) => {
   requireAdmin(ctx.user); const d = dept(int(ctx.params.id)) || notFound('Department not found.');
   if (deptUsage(d.id)) { q.run(`UPDATE departments SET active=0 WHERE id=?`, d.id); log(ctx.user, 'department_removed', { entity_type: 'department', entity_id: d.id, detail: d.name + ' (hidden, its history is kept)' }); return { hidden: true }; }
-  tx(() => { q.run(`DELETE FROM task_templates WHERE department_id=?`, d.id); q.run(`DELETE FROM departments WHERE id=?`, d.id); });
+  // review I-2: its stage templates are setup data like its checklist items; they go in the same tx (items cascade, levels.template_item_id
+  // becomes NULL). 1.2 does not know the table, so on a rolled-back install it cannot delete such a department (Task 21 rollback notes).
+  tx(() => { q.run(`DELETE FROM task_templates WHERE department_id=?`, d.id); q.run(`DELETE FROM stage_templates WHERE department_id=?`, d.id); q.run(`DELETE FROM departments WHERE id=?`, d.id); });
   log(ctx.user, 'department_removed', { entity_type: 'department', entity_id: d.id, detail: d.name });
   return { deleted: true };
 });

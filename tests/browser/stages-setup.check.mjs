@@ -37,10 +37,14 @@ test('set up stages from a template at 390 px', { timeout: 120000 }, async () =>
     await page.waitFor(`!!document.querySelector('#modal-root form[data-form=stagesSetup] select[name=template_id] option[value]:not([value=""])')`, 8000);
     assert.deepEqual(await page.eval(`[...document.querySelectorAll('#modal-root select[name=template_id] option')].filter((o) => o.value).map((o) => o.textContent.trim())`), ['Standard clinic fit-out', 'Short job (4 stages)']);
     assert.deepEqual(await visiblePrimaries(page, '#modal-root'), ['Save stages']);
+    // review M6: while the newest preview is on its way, Save stages is off (the preview answer is held back 800 ms here)
+    await page.eval(`(() => { const f = window.fetch; window.fetch = async (u, o) => { if (/\\/stages\\/preview$/.test(String(u))) await new Promise((r) => setTimeout(r, 800)); return f.call(window, u, o); }; })()`);
     await page.eval(`(() => { const f = document.querySelector('#modal-root form[data-form=stagesSetup]'); const s = f.querySelector('select[name=template_id]');
       s.value = [...s.options].find((o) => o.textContent.trim() === 'Short job (4 stages)').value; s.dispatchEvent(new Event('change', { bubbles: true }));
       const dt = f.querySelector('input[name=start_date]'); dt.value = '2026-10-15'; dt.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    assert.equal(await page.eval(`document.querySelector('#modal-root form[data-form=stagesSetup] [type=submit]').disabled`), true, 'Save is off while the preview loads');
     await page.waitFor(`document.querySelectorAll('#modal-root [data-stage-row]').length === 4`, 8000);
+    assert.equal(await page.eval(`document.querySelector('#modal-root form[data-form=stagesSetup] [type=submit]').disabled`), false, 'Save is on once it has arrived');
     const rows = await page.eval(`[...document.querySelectorAll('#modal-root [data-stage-row]')].map((r) => [r.querySelector('[name=stage_name]').value, r.querySelector('[name=stage_start]').value, r.querySelector('[name=stage_end]').value])`);
     assert.deepEqual(rows, [['Survey', '2026-10-15', '2026-10-17'], ['Demolition', '2026-10-18', '2026-10-21'], ['MEP rough-in', '2026-10-22', '2026-10-29'], ['Finishing', '2026-10-31', '2026-11-07']]);
     assert.equal(await noHorizontalScroll(page), true, 'no sideways scroll with the preview open at 390');
@@ -64,6 +68,22 @@ test('set up stages from a template at 390 px', { timeout: 120000 }, async () =>
     assert.equal(await noHorizontalScroll(page), true, 'no sideways scroll at 1440');
     assert.deepEqual(clean(page), []);
     assert.deepEqual(d.errors(), []);
+  } finally { await d.stop(); }
+});
+
+test('review I-3: a department without stage templates (Installation) keeps 1.2\'s gold Add level and no Set up stages', { timeout: 120000 }, async () => {
+  const d = await startDemo({ testCopy: false });
+  try {
+    const admin = await as(d, 'admin');
+    const inst = withDb(d.dataDir, (db) => db.prepare("SELECT id FROM departments WHERE key='installation'").get().id);
+    const id = (await createProject(admin, { name: 'Installation no templates', department_id: inst })).json.id;
+    const page = await edge.newPage({ width: 1440, height: 900 });
+    await page.goto(d.base + '/'); await signIn(page, d, 'admin');
+    await page.eval(`location.hash = '#/project/${id}/levels'`);
+    await page.waitFor(`!!document.querySelector('.drawer [data-act=add-level]')`, 8000);
+    assert.equal(await page.eval(`!!document.querySelector('[data-act=stagesSetup]')`), false);
+    assert.deepEqual(await visiblePrimaries(page, '.drawer'), ['Add level']);
+    assert.deepEqual(clean(page), []);
   } finally { await d.stop(); }
 });
 

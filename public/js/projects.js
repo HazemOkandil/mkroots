@@ -102,8 +102,9 @@ function drawerBody(d, tab, o) {
   }
   if (tab === 'levels') {
     const today = new Date(); today.setHours(0, 0, 0, 0);
-    // ruling F9: with no levels yet, the next step is Set up stages (stages.js), the tab's one gold button; Add level stays, quiet
-    const setup = isOversight() && !o.archived && !d.levels.length;
+    // ruling F9: with no levels yet and a stage template to use (review I-3), the next step is Set up stages (stages.js), the tab's one gold
+    // button, and Add level stays, quiet; a department without templates keeps 1.2's gold Add level
+    const setup = isOversight() && !o.archived && !d.levels.length && d.stage_templates > 0;
     const rows = d.levels.map((l) => {
       const s = l.start_date ? new Date(l.start_date + 'T00:00:00') : null, e = l.end_date ? new Date(l.end_date + 'T00:00:00') : null;
       const late = e && l.progress < 100 && e < today; let todayPos = null;

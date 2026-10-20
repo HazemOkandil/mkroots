@@ -100,7 +100,7 @@ test('preview refuses a lead, an unknown template and a missing date', async () 
 
 test('PUT stages sets up a project from the template: template_item_id kept, one note to the department, one to Marketing', async () => {
   const pv = (await admin.req('POST', `/api/projects/${pid}/stages/preview`, { template_id: shortId, start_date: '2026-10-15' })).json.stages;
-  const r = await admin.req('PUT', `/api/projects/${pid}/stages`, { stages: pv });
+  const r = await admin.req('PUT', `/api/projects/${pid}/stages`, { stages: pv, known_ids: [] }); // as the form sends it: it saw no levels
   assert.equal(r.status, 200, r.text);
   const lv = (await admin.req('GET', `/api/projects/${pid}`)).json.levels;
   assert.equal(lv.length, 4); assert.ok(lv.every((l) => l.template_item_id > 0));
@@ -125,6 +125,9 @@ test('PUT stages: renames and dates update in place (ids kept), an omitted stage
   assert.equal(notes(smemId, removed).length, 1); assert.equal(notes(mktId, removed).length, 1);
   assert.equal(sql((db) => db.prepare('SELECT COUNT(*) n FROM mkt_shots WHERE level_id=?').get(lv[3].id).n), 0);
   assert.equal(notes(smemId, `Stages set up on ${pname}: 3 stages`).length, 0, 'no new stage, no set-up note');
+  // review M2: a renamed kept stage is told as PATCH /api/levels/:id tells it; an unchanged one is not
+  assert.equal(notes(smemId, `Timeline changed: Survey and handover — ${pname}`).length, 1);
+  assert.equal(notes(smemId, `Timeline changed: ${lv[1].name} — ${pname}`).length, 0);
   assert.equal((await admin.req('PUT', `/api/projects/${pid}/stages`, { stages: [{ name: 'X', start_date: '2026-10-20', end_date: '2026-10-19' }] })).json.error, 'The end date is before the start date.');
   assert.equal((await admin.req('GET', `/api/projects/${pid}`)).json.levels.length, 3, 'a refused save changes nothing');
 });
@@ -202,6 +205,139 @@ test('ruling F20: leaving brief for any phase starts the project once; later sta
   const calls = (await admin.req('GET', '/api/test/hook-log')).json.calls;
   assert.deepEqual(calls.filter((c) => c.hook === 'start').map((c) => [c.how, c.project_id]), [['phase', p4]]);
   assert.deepEqual(calls.filter((c) => c.hook === 'progress').map((c) => [c.project_id, c.prev, c.next]), [[p4, 0, 20], [p3id, 0, 10]]);
+});
+
+// ---------------------------------------------------------------- fix round 1 (task-1-review.md)
+const deptId = (key) => sql((db) => db.prepare('SELECT id FROM departments WHERE key=?').get(key).id);
+const levelIds = (projectId) => sql((db) => db.prepare('SELECT id FROM levels WHERE project_id=? ORDER BY id').all(projectId).map((r) => r.id));
+const failedRows = (projectId) => sql((db) => db.prepare(`SELECT department_id, detail FROM activity WHERE action='hook_failed' AND project_id=?`).all(projectId));
+
+test('I-1: a set-up save from a dialog that saw other stages is refused with 409, and nothing changes', async () => {
+  const id = await newProject('Stale dialog project');
+  const pv = (await admin.req('POST', `/api/projects/${id}/stages/preview`, { template_id: shortId, start_date: '2026-10-15' })).json.stages;
+  const lvl = await newLevel(id, 'Added meanwhile'); // the CEO adds a level while the dialog is open
+  assert.equal((await smem.req('PATCH', `/api/levels/${lvl}`, { progress: 50 })).status, 200);
+  const r = await admin.req('PUT', `/api/projects/${id}/stages`, { stages: pv, known_ids: [] });
+  assert.equal(r.status, 409); assert.equal(r.json.error, 'The stages changed while you were looking. Reload and try again.');
+  assert.deepEqual(levelIds(id), [lvl]); assert.equal(level(lvl).progress, 50);
+  assert.equal(sql((db) => db.prepare('SELECT COUNT(*) n FROM mkt_shots WHERE level_id=?').get(lvl).n), 3, 'its photo requests are still there');
+  // a known_ids that is not a list is refused the same way
+  assert.equal((await admin.req('PUT', `/api/projects/${id}/stages`, { stages: pv, known_ids: 'all' })).status, 409);
+  // with the ids it really saw, the save goes ahead (and keeps the started stage)
+  const ok = await admin.req('PUT', `/api/projects/${id}/stages`, { stages: [{ id: lvl, name: 'Added meanwhile' }, ...pv], known_ids: [lvl] });
+  assert.equal(ok.status, 200, ok.text); assert.equal(levelIds(id).length, 5);
+});
+
+test('I-1: PUT never removes a stage that already has progress', async () => {
+  const id = await newProject('Started stage project');
+  const started = await newLevel(id, 'Demolition started'), idle = await newLevel(id, 'Idle stage');
+  assert.equal((await smem.req('PATCH', `/api/levels/${started}`, { progress: 30 })).status, 200);
+  const r = await admin.req('PUT', `/api/projects/${id}/stages`, { stages: [{ name: 'Only new' }], known_ids: [started, idle] });
+  assert.equal(r.status, 409); assert.equal(r.json.error, "Stage Demolition started already has progress and can't be removed here.");
+  assert.deepEqual(levelIds(id), [started, idle]);
+  // without known_ids (an API caller) the guard holds too; a stage at 0% can go
+  assert.equal((await ceo.req('PUT', `/api/projects/${id}/stages`, { stages: [{ name: 'Only new' }] })).status, 409);
+  assert.equal((await ceo.req('PUT', `/api/projects/${id}/stages`, { stages: [{ id: started, name: 'Demolition started' }, { name: 'Only new' }] })).status, 200);
+  assert.equal(level(idle), undefined); assert.ok(level(started));
+});
+
+test('M8: new stages are added before omitted ones are removed, so a new stage never takes a removed id', async () => {
+  const id = await newProject('Id reuse project');
+  const old = await newLevel(id, 'Old stage'); // the newest level in the database: its id is the highest
+  const r = await admin.req('PUT', `/api/projects/${id}/stages`, { stages: [{ name: 'New stage' }], known_ids: [old] });
+  assert.equal(r.status, 200, r.text);
+  const [fresh] = levelIds(id);
+  assert.ok(fresh > old, `the new stage's id ${fresh} is above the removed ${old}`);
+});
+
+test('M7: PUT takes template lines only from active templates of the project\'s department', async () => {
+  const item = sql((db) => db.prepare('SELECT id FROM stage_template_items WHERE template_id=? ORDER BY sort').get(shortId).id);
+  const design = (await createProject(admin, { name: 'Design with Site line', department_id: deptId('design') })).json.id;
+  let r = await admin.req('PUT', `/api/projects/${design}/stages`, { stages: [{ name: 'Survey', template_item_id: item }] });
+  assert.equal(r.status, 400); assert.equal(r.json.error, 'Template stage not found.');
+  const site = await newProject('Switched-off template project');
+  sql((db) => db.prepare('UPDATE stage_templates SET active=0 WHERE id=?').run(shortId));
+  try {
+    r = await admin.req('PUT', `/api/projects/${site}/stages`, { stages: [{ name: 'Survey', template_item_id: item }] });
+    assert.equal(r.status, 400); assert.equal(r.json.error, 'Template stage not found.');
+  } finally { sql((db) => db.prepare('UPDATE stage_templates SET active=1 WHERE id=?').run(shortId)); }
+  r = await admin.req('PUT', `/api/projects/${site}/stages`, { stages: [{ name: 'Survey', template_item_id: item }] });
+  assert.equal(r.status, 200, r.text); assert.equal(r.json.levels[0].template_item_id, item);
+});
+
+test('no Marketing summary for a lab job or for a department outside the content feed', async () => {
+  const pv = (await admin.req('POST', `/api/projects/${pid}/stages/preview`, { template_id: shortId, start_date: '2026-10-15' })).json.stages;
+  const lab = (await createProject(admin, { name: 'Lab stages case', department_id: SITE, job_type: 'lab' })).json.id;
+  assert.equal((await admin.req('PUT', `/api/projects/${lab}/stages`, { stages: pv })).status, 200);
+  assert.equal(notes(smemId, 'Stages set up on Lab stages case: 4 stages').length, 1, 'the department is still told');
+  assert.equal(notes(mktId, 'Photo requests for 4 new stages on Lab stages case').length, 0);
+  assert.equal(sql((db) => db.prepare('SELECT COUNT(*) n FROM mkt_shots WHERE project_id=? AND level_id IS NOT NULL').get(lab).n), 0);
+  const sales = (await createProject(admin, { name: 'Sales stages project', department_id: deptId('sales') })).json.id;
+  assert.equal((await admin.req('PUT', `/api/projects/${sales}/stages`, { stages: [{ name: 'Visit' }, { name: 'Quote' }] })).status, 200);
+  assert.equal(notes(mktId, 'Photo requests for 2 new stages on Sales stages project').length, 0);
+});
+
+test('I-2: deleting an unused department deletes its stage templates in the same step', async () => {
+  const r = await admin.req('POST', '/api/departments', { name: 'Stage template dept' });
+  assert.equal(r.status, 200, r.text);
+  const did = r.json.id ?? sql((db) => db.prepare("SELECT id FROM departments WHERE name='Stage template dept'").get().id);
+  sql((db) => { const t = db.prepare(`INSERT INTO stage_templates (department_id,name,created_at) VALUES (?,?,?)`).run(did, 'Temp', '2026-10-20T00:00:00.000Z').lastInsertRowid;
+    db.prepare('INSERT INTO stage_template_items (template_id,name,days) VALUES (?,?,?)').run(t, 'Only stage', 2); });
+  const del = await admin.req('DELETE', `/api/departments/${did}`);
+  assert.equal(del.status, 200, del.text); assert.equal(del.json.deleted, true);
+  assert.equal(sql((db) => db.prepare('SELECT COUNT(*) n FROM stage_templates WHERE department_id=?').get(did).n), 0);
+  assert.equal(sql((db) => db.prepare("SELECT COUNT(*) n FROM stage_template_items WHERE name='Only stage'").get().n), 0);
+  assert.equal(d.errors().length, 0);
+});
+
+test('I-3: the project payload counts the department\'s active stage templates', async () => {
+  assert.equal((await admin.req('GET', `/api/projects/${pid}`)).json.stage_templates, 2);
+  const inst = (await createProject(admin, { name: 'Installation stages view', department_id: deptId('installation') })).json.id;
+  assert.equal((await admin.req('GET', `/api/projects/${inst}`)).json.stage_templates, 0);
+});
+
+test('M9: the demo stage seeded at 100% carries completed_at', async () => {
+  const row = sql((db) => db.prepare(`SELECT l.completed_at, l.updated_at FROM levels l JOIN projects p ON p.id=l.project_id WHERE p.name LIKE 'Nile Dental Center%' AND l.progress=100`).get());
+  assert.ok(row.completed_at); assert.equal(row.completed_at, row.updated_at);
+});
+
+test('M4: saving the same progress again runs no progress hook', async () => {
+  await admin.req('POST', '/api/test/hook-log', { clear: true, fail: false, fail_hook: '', write: false });
+  const now = level(firstLevel).progress;
+  assert.equal((await smem.req('PATCH', `/api/levels/${firstLevel}`, { progress: now })).status, 200);
+  assert.deepEqual((await admin.req('GET', '/api/test/hook-log')).json.calls, []);
+});
+
+test('M2/M5: a failing START hook never fails a phase move or a first-stage save; each failure row names the project and department', async () => {
+  await admin.req('POST', '/api/test/hook-log', { clear: true, fail: true });
+  try {
+    const byPhase = await newProject('Failing start by phase');
+    const r1 = await slead.req('PATCH', `/api/projects/${byPhase}`, { phase: 'in_progress' });
+    assert.equal(r1.status, 200); assert.equal(sql((db) => db.prepare('SELECT phase FROM projects WHERE id=?').get(byPhase).phase), 'in_progress');
+    assert.deepEqual(failedRows(byPhase).map((x) => [x.department_id, x.detail]), [[SITE, 'qaHookLog: QA hook made to fail']]);
+    const byStage = await newProject('Failing start by stage'), lvl = await newLevel(byStage, 'Survey');
+    assert.equal((await smem.req('PATCH', `/api/levels/${lvl}`, { progress: 30 })).status, 200);
+    assert.equal(level(lvl).progress, 30);
+    assert.equal(failedRows(byStage).length, 2, 'the progress hook and the start hook each left a row');
+    assert.deepEqual((await admin.req('GET', '/api/test/hook-log')).json.calls.filter((c) => c.project_id === byStage).map((c) => [c.hook, c.how ?? null]), [['progress', null], ['start', 'progress']]);
+  } finally { await admin.req('POST', '/api/test/hook-log', { fail: false }); }
+});
+
+test('M1/M2: a hook may call tx(); its writes are kept when it succeeds and rolled back when it fails', async () => {
+  const writes = (projectId) => sql((db) => db.prepare(`SELECT detail FROM activity WHERE action='qa_hook_write' AND project_id=? ORDER BY id`).all(projectId).map((r) => r.detail));
+  await admin.req('POST', '/api/test/hook-log', { clear: true, fail: false, fail_hook: '', write: true });
+  try {
+    const good = await newProject('Hook writes kept'), gl = await newLevel(good, 'Survey');
+    assert.equal((await smem.req('PATCH', `/api/levels/${gl}`, { progress: 10 })).status, 200);
+    assert.deepEqual(writes(good), ['progress', 'start']);
+    assert.equal(failedRows(good).length, 0);
+    await admin.req('POST', '/api/test/hook-log', { fail: true });
+    const bad = await newProject('Hook writes undone'), bl = await newLevel(bad, 'Survey');
+    assert.equal((await smem.req('PATCH', `/api/levels/${bl}`, { progress: 10 })).status, 200);
+    assert.equal(level(bl).progress, 10, 'the save itself stands');
+    assert.deepEqual(writes(bad), [], 'both hooks wrote, threw, and their writes were rolled back');
+    assert.equal(failedRows(bad).length, 2);
+  } finally { await admin.req('POST', '/api/test/hook-log', { clear: true, fail: false, write: false }); }
 });
 
 test('the hook-log routes are for the coordinator and CEO', async () => {
