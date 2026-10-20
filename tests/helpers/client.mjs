@@ -4,11 +4,17 @@ export const DEMO = {
   slead: 'site.lead@dentflow.local', smem: 'site.engineer@dentflow.local', ilead: 'installation@dentflow.local',
   sales: 'sales@dentflow.local', mkt: 'marketing@dentflow.local', acc: 'accounting@dentflow.local', rec: 'reception@dentflow.local',
 };
+// Installation 1.6 Task 3: the two Installation engineers. Task 5 seeds them (--inst-demo). Until then these two names must not be
+// listed by Object.keys/values(DEMO), because the 1.2 suites sign in every listed person (passwords, compat-1-1, screens), so they are
+// defined as properties that exist but are not enumerable. Task 5 makes them ordinary entries when the accounts exist.
+Object.defineProperty(DEMO, 'ieng1', { value: 'tarek@dentflow.local', enumerable: false });
+Object.defineProperty(DEMO, 'ieng2', { value: 'hossam@dentflow.local', enumerable: false });
 export const DEMO_PW = 'demo1234';
 // C1 (Task A6): signing is by typed name, so a test that signs sends the person's account name as signature_name (client.name).
 export const NAMES = {
   admin: 'Coordinator', ceo: 'Chief Executive', dlead: 'Taher (Design lead)', dmem: 'Nour (Designer)', slead: 'Karim (Site lead)', smem: 'Omar (Site engineer)',
   ilead: 'Mona (Installation lead)', sales: 'Hana (Sales)', mkt: 'Salma (Marketing)', acc: 'Youssef (Accounting)', rec: 'Rania (Reception)',
+  ieng1: 'Tarek (Installation)', ieng2: 'Hossam (Installation)',
 };
 export const ADMIN = { email: 'admin@dentflow.local', first: 'admin1234', pw: 'TestAdmin!2026x' };
 const TEMP_PW = 'TempUser!2026a';

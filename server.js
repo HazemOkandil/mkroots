@@ -555,7 +555,8 @@ const DEPTS = [
 const deptUsage = (id) => q.get(`SELECT (SELECT COUNT(*) FROM users WHERE department_id=?) + (SELECT COUNT(*) FROM projects WHERE department_id=?)
   + (SELECT COUNT(*) FROM requests WHERE from_department_id=? OR to_department_id=?) + (SELECT COUNT(*) FROM escalations WHERE department_id=? OR escalated_to_department_id=?)
   + (SELECT COUNT(*) FROM files WHERE department_id=?) + (SELECT COUNT(*) FROM logs WHERE department_id=?)
-  ${q.get(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='mkt_shots'`) ? `+ (SELECT COUNT(*) FROM mkt_shots WHERE assigned_department_id=${Number(id)})` : ''} AS n`, id, id, id, id, id, id, id, id).n;
+  ${q.get(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='mkt_shots'`) ? `+ (SELECT COUNT(*) FROM mkt_shots WHERE assigned_department_id=${Number(id)})` : ''}
+  ${q.get(`SELECT 1 FROM sqlite_master WHERE type='table' AND name='inst_jobs'`) ? `+ (SELECT COUNT(*) FROM inst_jobs WHERE from_department_id=${Number(id)})` : ''} AS n`, id, id, id, id, id, id, id, id).n; // Installation calls too (spec 11.3 change 7): such a department is hidden, never deleted. The table is checked on each call because the first call is made before the Installation section creates it.
 if (!q.get(`SELECT id FROM departments LIMIT 1`)) {
   DEPTS.forEach(([key, name, color, mods], i) => q.run(`INSERT INTO departments (key,name,color,sort,modules) VALUES (?,?,?,?,?)`, key, name, color, i, mods));
   const design = q.get(`SELECT id FROM departments WHERE key='design'`).id;
@@ -1578,6 +1579,459 @@ if (QA) { // test-only (Site spec 17.5, Installation spec 11.3 change 5): run on
   });
 }
 
+// ===== INSTALLATION =====
+// Installation Engineers 1.6 (docs/specs/2026-10-12-installation-engineers-design.md). Everything here is added and idempotent at every start, in
+// this one section, after the site section, and no column is added to any table that 1.2 already has (spec 4.1, 4.2). Task 3 builds the tables
+// (4.3 with the plan's deltas R-6, R-7, R-8), the constants (4.5), the settings (4.6), the start-up steps 1, 3, 4 and 5, and the "Service &
+// warranty" email category. Everything is OFF until a person switches the tools on in Setup; nothing in this section changes what 1.2 does.
+//
+// The dates: the pure functions of the schedule block (spec 14.7). Task 6 adds the rest of the block; Task 3 needs the first two.
+// >>> inst-schedule (pure, no server state: tests/unit/inst-schedule.test.mjs runs this block from the source)
+const INST_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const instRealDay = (s) => {
+  if (typeof s !== 'string' || !INST_DAY_RE.test(s)) return false;
+  const t = Date.parse(s + 'T00:00:00Z');
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === s;
+};
+// `day` plus n whole months; when that month is shorter, its last day (31 January + 1 month = 28 February). null for an unreal day or n.
+function addMonths(day, n) {
+  if (!instRealDay(day) || !Number.isInteger(n)) return null;
+  const y = Number(day.slice(0, 4)), m = Number(day.slice(5, 7)), d = Number(day.slice(8, 10));
+  const t = y * 12 + (m - 1) + n, ny = Math.floor(t / 12), nm = ((t % 12) + 12) % 12;
+  if (ny < 0 || ny > 9999) return null;
+  const last = new Date(Date.UTC(ny, nm + 1, 0)).getUTCDate();
+  return `${String(ny).padStart(4, '0')}-${String(nm + 1).padStart(2, '0')}-${String(Math.min(d, last)).padStart(2, '0')}`;
+}
+// A warranty's end: the day before the same date `months` later (1 month from 31 January runs to 27 February). null when it cannot be worked out.
+function warrantyEnd(start, months) {
+  if (!Number.isInteger(months) || months < 1) return null;
+  const e = addMonths(start, months); if (!e) return null;
+  return new Date(Date.parse(e + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
+}
+// <<< inst-schedule
+
+// ---- 4.3 the tables, in dependency order. Deltas of the plan: no inst_shared_files (R-6); inst_project_links has no visit1_level_id and gains
+// started_at (R-7); inst_clinics gains phone_key and phone2_key, indexed (R-8); inst_jobs keeps snag_id, which stays NULL (R-10). Every reference
+// to a row the app hard-deletes (files, call-log rows, levels, departments) is nullable with ON DELETE SET NULL (4.1).
+db.exec(`
+CREATE TABLE IF NOT EXISTS inst_clinics (id INTEGER PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'clinic', name TEXT NOT NULL,
+  doctor TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', phone2 TEXT NOT NULL DEFAULT '',
+  phone_key TEXT NOT NULL DEFAULT '', phone2_key TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '',
+  area TEXT NOT NULL DEFAULT '', city TEXT NOT NULL DEFAULT '', map_link TEXT NOT NULL DEFAULT '', hours TEXT NOT NULL DEFAULT '',
+  notes TEXT NOT NULL DEFAULT '', check_details INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'manual',
+  import_id INTEGER, active INTEGER NOT NULL DEFAULT 1, merged_into INTEGER REFERENCES inst_clinics(id),
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL,
+  voided_by INTEGER REFERENCES users(id), voided_at TEXT, void_reason TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_inst_clinics_name ON inst_clinics(name);
+CREATE INDEX IF NOT EXISTS idx_inst_clinics_phone ON inst_clinics(phone_key);
+CREATE INDEX IF NOT EXISTS idx_inst_clinics_phone2 ON inst_clinics(phone2_key);
+
+CREATE TABLE IF NOT EXISTS inst_clinic_events (id INTEGER PRIMARY KEY, clinic_id INTEGER NOT NULL REFERENCES inst_clinics(id),
+  action TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', detail TEXT, other_clinic_id INTEGER REFERENCES inst_clinics(id),
+  project_id INTEGER REFERENCES projects(id), import_id INTEGER, user_id INTEGER REFERENCES users(id),
+  source TEXT NOT NULL DEFAULT 'manual', created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_inst_clinic_events ON inst_clinic_events(clinic_id, created_at);
+
+CREATE TABLE IF NOT EXISTS inst_project_links (project_id INTEGER PRIMARY KEY REFERENCES projects(id),
+  clinic_id INTEGER REFERENCES inst_clinics(id), visits TEXT NOT NULL DEFAULT 'on', visits_off_reason TEXT NOT NULL DEFAULT '',
+  visit2_level_id INTEGER REFERENCES levels(id) ON DELETE SET NULL,
+  visit1_skip TEXT NOT NULL DEFAULT '', visit2_skip TEXT NOT NULL DEFAULT '', armed_at TEXT NOT NULL, started_at TEXT, devices_prompted_at TEXT,
+  linked_by INTEGER REFERENCES users(id), linked_at TEXT, updated_by INTEGER REFERENCES users(id), updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_inst_links_clinic ON inst_project_links(clinic_id);
+
+CREATE TABLE IF NOT EXISTS inst_categories (key TEXT PRIMARY KEY, label TEXT NOT NULL, service_months INTEGER, counter_kind TEXT,
+  needs TEXT NOT NULL DEFAULT '', xray INTEGER NOT NULL DEFAULT 0, sort INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
+
+CREATE TABLE IF NOT EXISTS inst_devices (id INTEGER PRIMARY KEY, clinic_id INTEGER NOT NULL REFERENCES inst_clinics(id),
+  project_id INTEGER REFERENCES projects(id), parent_id INTEGER REFERENCES inst_devices(id), category TEXT NOT NULL,
+  brand TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', serial TEXT NOT NULL DEFAULT '', serial_key TEXT NOT NULL DEFAULT '',
+  serial_unknown INTEGER NOT NULL DEFAULT 0, udi TEXT NOT NULL DEFAULT '', year_made INTEGER, room TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'in_use', status_note TEXT NOT NULL DEFAULT '', replaced_by_id INTEGER REFERENCES inst_devices(id),
+  supplied_by TEXT NOT NULL DEFAULT 'unknown', channel TEXT NOT NULL DEFAULT 'unknown', agent_name TEXT NOT NULL DEFAULT '',
+  agent_phone TEXT NOT NULL DEFAULT '', invoice_no TEXT NOT NULL DEFAULT '', invoice_date TEXT, delivery_date TEXT, install_date TEXT,
+  expected_delivery_date TEXT, expected_install_date TEXT,
+  handover_date TEXT, installed_by TEXT NOT NULL DEFAULT 'unknown', installer_names TEXT NOT NULL DEFAULT '', firmware TEXT NOT NULL DEFAULT '',
+  it_note TEXT NOT NULL DEFAULT '', power_protection TEXT NOT NULL DEFAULT 'unknown', earthing_checked TEXT NOT NULL DEFAULT 'unknown',
+  water_source TEXT NOT NULL DEFAULT 'unknown', site_needs TEXT NOT NULL DEFAULT '',
+  xray_licence_no TEXT NOT NULL DEFAULT '', xray_licence_expiry TEXT, xray_last_qa TEXT,
+  service_months INTEGER, service_by TEXT NOT NULL DEFAULT 'either', counter_kind TEXT, last_counter REAL,
+  last_service_date TEXT, next_service_date TEXT, service_alerted_for TEXT, expected_alerted_for TEXT, item_code TEXT,
+  verified_by INTEGER REFERENCES users(id), verified_at TEXT, verified_visit_id INTEGER, verified_how TEXT,
+  possible_dup_of INTEGER REFERENCES inst_devices(id), possible_dup_reason TEXT NOT NULL DEFAULT '',
+  source TEXT NOT NULL DEFAULT 'manual', import_id INTEGER, import_row INTEGER,
+  notes TEXT NOT NULL DEFAULT '', created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL,
+  updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL,
+  voided_by INTEGER REFERENCES users(id), voided_at TEXT, void_reason TEXT NOT NULL DEFAULT '', merged_into INTEGER REFERENCES inst_devices(id));
+CREATE INDEX IF NOT EXISTS idx_inst_devices_clinic ON inst_devices(clinic_id);
+CREATE INDEX IF NOT EXISTS idx_inst_devices_serial ON inst_devices(serial_key);
+CREATE INDEX IF NOT EXISTS idx_inst_devices_next ON inst_devices(next_service_date);
+CREATE INDEX IF NOT EXISTS idx_inst_devices_project ON inst_devices(project_id);
+CREATE INDEX IF NOT EXISTS idx_inst_devices_import ON inst_devices(import_id);
+
+CREATE TABLE IF NOT EXISTS inst_warranties (id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES inst_devices(id),
+  kind TEXT NOT NULL, provider TEXT NOT NULL DEFAULT '', basis TEXT NOT NULL DEFAULT 'install', start_date TEXT, months INTEGER, end_date TEXT,
+  scope TEXT NOT NULL DEFAULT 'parts_labour', terms TEXT NOT NULL DEFAULT '', agent_only INTEGER NOT NULL DEFAULT 0,
+  needs_activation INTEGER NOT NULL DEFAULT 0, activated_on TEXT, reference TEXT NOT NULL DEFAULT '', visit_part_id INTEGER,
+  status TEXT NOT NULL DEFAULT 'active', alerted_for TEXT, import_id INTEGER,
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, updated_by INTEGER REFERENCES users(id), updated_at TEXT NOT NULL,
+  voided_by INTEGER REFERENCES users(id), voided_at TEXT, void_reason TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_inst_warranties_end ON inst_warranties(status, end_date);
+CREATE INDEX IF NOT EXISTS idx_inst_warranties_device ON inst_warranties(device_id);
+
+CREATE TABLE IF NOT EXISTS inst_device_events (id INTEGER PRIMARY KEY, device_id INTEGER NOT NULL REFERENCES inst_devices(id),
+  event_date TEXT NOT NULL, action TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', detail TEXT, job_id INTEGER, visit_id INTEGER,
+  import_id INTEGER, user_id INTEGER REFERENCES users(id), source TEXT NOT NULL DEFAULT 'manual', client_created_at TEXT, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_inst_dev_events ON inst_device_events(device_id, event_date);
+
+CREATE TABLE IF NOT EXISTS inst_jobs (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, origin TEXT NOT NULL,
+  clinic_id INTEGER NOT NULL REFERENCES inst_clinics(id), project_id INTEGER REFERENCES projects(id), site_visit_no INTEGER,
+  site_mode TEXT, due_by TEXT, due_reason TEXT NOT NULL DEFAULT '',
+  level_id INTEGER REFERENCES levels(id) ON DELETE SET NULL, snag_id INTEGER, alert_id INTEGER, follow_up_of INTEGER REFERENCES inst_jobs(id),
+  log_id INTEGER REFERENCES logs(id) ON DELETE SET NULL, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'new', status_at TEXT NOT NULL, urgency INTEGER NOT NULL DEFAULT 3,
+  caller_name TEXT NOT NULL DEFAULT '', caller_phone TEXT NOT NULL DEFAULT '', best_time TEXT NOT NULL DEFAULT '', intake_note TEXT NOT NULL DEFAULT '',
+  from_department_id INTEGER REFERENCES departments(id) ON DELETE SET NULL, created_by INTEGER REFERENCES users(id),
+  taken_by INTEGER REFERENCES users(id), taken_at TEXT, current_plan_id INTEGER, approved_plan_id INTEGER, remind_key TEXT,
+  cancel_reason TEXT NOT NULL DEFAULT '', sender_note TEXT NOT NULL DEFAULT '', cancelled_by INTEGER REFERENCES users(id), cancelled_at TEXT,
+  close_note TEXT NOT NULL DEFAULT '', unsigned_reason TEXT NOT NULL DEFAULT '', closed_by INTEGER REFERENCES users(id), closed_at TEXT,
+  done_at TEXT, client_created_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_inst_site_visit ON inst_jobs(project_id, site_visit_no)
+  WHERE site_visit_no IS NOT NULL AND status NOT IN ('cancelled','declined');
+CREATE INDEX IF NOT EXISTS idx_inst_jobs_status ON inst_jobs(status);
+CREATE INDEX IF NOT EXISTS idx_inst_jobs_clinic ON inst_jobs(clinic_id);
+CREATE INDEX IF NOT EXISTS idx_inst_jobs_project ON inst_jobs(project_id);
+
+CREATE TABLE IF NOT EXISTS inst_job_devices (job_id INTEGER NOT NULL REFERENCES inst_jobs(id), device_id INTEGER NOT NULL REFERENCES inst_devices(id),
+  note TEXT NOT NULL DEFAULT '', added_by INTEGER REFERENCES users(id), added_at TEXT NOT NULL,
+  removed_by INTEGER REFERENCES users(id), removed_at TEXT, PRIMARY KEY(job_id, device_id));
+
+CREATE TABLE IF NOT EXISTS inst_job_lines (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES inst_jobs(id), kind TEXT NOT NULL,
+  text TEXT NOT NULL, qty REAL, unit TEXT, part_no TEXT NOT NULL DEFAULT '', device_id INTEGER REFERENCES inst_devices(id),
+  source TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', state_note TEXT NOT NULL DEFAULT '', link_id INTEGER,
+  supplier TEXT NOT NULL DEFAULT '', expected_date TEXT, request_id INTEGER,
+  plan_answer TEXT, plan_note TEXT NOT NULL DEFAULT '', plan_id INTEGER, added_how TEXT NOT NULL DEFAULT 'intake', added_visit_id INTEGER,
+  sort INTEGER NOT NULL DEFAULT 0, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL,
+  updated_by INTEGER REFERENCES users(id), updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_inst_lines_job ON inst_job_lines(job_id, kind);
+
+CREATE TABLE IF NOT EXISTS inst_plans (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES inst_jobs(id), version INTEGER NOT NULL,
+  author_id INTEGER NOT NULL REFERENCES users(id), found TEXT NOT NULL DEFAULT '', cause TEXT NOT NULL DEFAULT '', fix TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL, outcome_note TEXT NOT NULL DEFAULT '', cover TEXT NOT NULL DEFAULT 'unknown', price_note TEXT NOT NULL DEFAULT '',
+  price_agreed INTEGER, no_visit INTEGER NOT NULL DEFAULT 0, visit_date TEXT, time_from TEXT, time_to TEXT, duration_hours REAL,
+  visits_needed INTEGER NOT NULL DEFAULT 1, fix_by TEXT, people TEXT NOT NULL DEFAULT '[]', note_to_approver TEXT NOT NULL DEFAULT '',
+  devices_snapshot TEXT NOT NULL DEFAULT '[]', lines_snapshot TEXT NOT NULL DEFAULT '[]', asks_snapshot TEXT NOT NULL DEFAULT '[]',
+  warranty_snapshot TEXT NOT NULL DEFAULT '[]',
+  status TEXT NOT NULL DEFAULT 'sent', approval_mode TEXT NOT NULL DEFAULT 'decided', decided_by INTEGER REFERENCES users(id), decided_at TEXT,
+  decision_note TEXT NOT NULL DEFAULT '', sender_note TEXT NOT NULL DEFAULT '',
+  warranty_changed_ack INTEGER NOT NULL DEFAULT 0, warranty_edits_ack INTEGER NOT NULL DEFAULT 0, agent_only_ack INTEGER NOT NULL DEFAULT 0,
+  client_created_at TEXT, created_at TEXT NOT NULL, UNIQUE(job_id, version));
+
+CREATE TABLE IF NOT EXISTS inst_job_msgs (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES inst_jobs(id),
+  author_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL, audience TEXT NOT NULL DEFAULT 'internal', body TEXT NOT NULL,
+  client_created_at TEXT, created_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS inst_job_events (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES inst_jobs(id), visit_id INTEGER,
+  user_id INTEGER REFERENCES users(id), action TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', detail TEXT, client_created_at TEXT, created_at TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_inst_job_events ON inst_job_events(job_id, created_at);
+
+CREATE TABLE IF NOT EXISTS inst_visits (id INTEGER PRIMARY KEY, job_id INTEGER NOT NULL REFERENCES inst_jobs(id), seq INTEGER NOT NULL,
+  plan_id INTEGER, status TEXT NOT NULL DEFAULT 'booked', planned_date TEXT NOT NULL, time_from TEXT, time_to TEXT, duration_hours REAL,
+  book_note TEXT NOT NULL DEFAULT '', booked_by INTEGER REFERENCES users(id), booked_at TEXT NOT NULL,
+  move_count INTEGER NOT NULL DEFAULT 0, move_reason TEXT NOT NULL DEFAULT '',
+  started_by INTEGER REFERENCES users(id), started_at TEXT, client_started_at TEXT, no_before_reason TEXT NOT NULL DEFAULT '',
+  reported_by INTEGER REFERENCES users(id), reported_at TEXT, client_reported_at TEXT, visit_day TEXT, visit_day_flag INTEGER NOT NULL DEFAULT 0,
+  work_done TEXT NOT NULL DEFAULT '', findings TEXT NOT NULL DEFAULT '', tests TEXT NOT NULL DEFAULT '', outcome TEXT,
+  next_steps TEXT NOT NULL DEFAULT '', agent_ticket TEXT NOT NULL DEFAULT '', could_not_reason TEXT NOT NULL DEFAULT '',
+  cancel_reason TEXT NOT NULL DEFAULT '', late INTEGER NOT NULL DEFAULT 0, decision_reason TEXT NOT NULL DEFAULT '',
+  decision_note TEXT NOT NULL DEFAULT '', decided_by INTEGER REFERENCES users(id), decided_at TEXT, missing_notified TEXT, reassign_notified TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, UNIQUE(job_id, seq));
+CREATE INDEX IF NOT EXISTS idx_inst_visits_date ON inst_visits(status, planned_date);
+
+CREATE TABLE IF NOT EXISTS inst_visit_people (visit_id INTEGER NOT NULL REFERENCES inst_visits(id), user_id INTEGER NOT NULL REFERENCES users(id),
+  role TEXT NOT NULL, added_by INTEGER REFERENCES users(id), added_at TEXT NOT NULL, removed_by INTEGER REFERENCES users(id), removed_at TEXT,
+  PRIMARY KEY(visit_id, user_id, role));
+
+CREATE TABLE IF NOT EXISTS inst_visit_devices (id INTEGER PRIMARY KEY, visit_id INTEGER NOT NULL REFERENCES inst_visits(id),
+  device_id INTEGER NOT NULL REFERENCES inst_devices(id), client_key TEXT NOT NULL DEFAULT '', result TEXT NOT NULL,
+  work_note TEXT NOT NULL DEFAULT '', counter_value REAL, counter_unit TEXT, next_service_date TEXT, next_service_reason TEXT NOT NULL DEFAULT '',
+  verified_on_site INTEGER NOT NULL DEFAULT 0, firmware_after TEXT NOT NULL DEFAULT '', left_off_unsafe INTEGER NOT NULL DEFAULT 0,
+  install_detail TEXT, not_installed_reason TEXT NOT NULL DEFAULT '');
+
+CREATE TABLE IF NOT EXISTS inst_visit_parts (id INTEGER PRIMARY KEY, visit_id INTEGER NOT NULL REFERENCES inst_visits(id),
+  device_id INTEGER REFERENCES inst_devices(id), job_line_id INTEGER, part TEXT NOT NULL, part_no TEXT NOT NULL DEFAULT '', qty REAL NOT NULL,
+  unit TEXT NOT NULL, new_serial TEXT NOT NULL DEFAULT '', old_serial TEXT NOT NULL DEFAULT '', old_part TEXT NOT NULL DEFAULT '',
+  covered TEXT NOT NULL DEFAULT 'warranty', part_warranty_months INTEGER, in_plan INTEGER NOT NULL DEFAULT 0,
+  outside_reason TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '');
+
+CREATE TABLE IF NOT EXISTS inst_visit_asks (visit_id INTEGER NOT NULL REFERENCES inst_visits(id), line_id INTEGER NOT NULL REFERENCES inst_job_lines(id),
+  result TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', PRIMARY KEY(visit_id, line_id));
+
+CREATE TABLE IF NOT EXISTS inst_visit_checks (id INTEGER PRIMARY KEY, visit_id INTEGER NOT NULL REFERENCES inst_visits(id),
+  device_id INTEGER REFERENCES inst_devices(id), need TEXT NOT NULL, result TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+  location TEXT NOT NULL DEFAULT '', responsible TEXT NOT NULL DEFAULT 'site', request_id INTEGER);
+
+CREATE TABLE IF NOT EXISTS inst_signoffs (id INTEGER PRIMARY KEY, visit_id INTEGER NOT NULL UNIQUE REFERENCES inst_visits(id),
+  statement_kind TEXT, statement_version INTEGER, statement TEXT NOT NULL DEFAULT '', signer_name TEXT NOT NULL DEFAULT '', signer_role TEXT NOT NULL DEFAULT '',
+  signer_reason TEXT NOT NULL DEFAULT '', signer_note TEXT NOT NULL DEFAULT '', signature TEXT, summary TEXT NOT NULL, summary_hash TEXT NOT NULL,
+  drift TEXT, checks TEXT, name_matches INTEGER, remark TEXT NOT NULL DEFAULT '', no_sign_reason TEXT NOT NULL DEFAULT '',
+  no_sign_note TEXT NOT NULL DEFAULT '', signed_later INTEGER NOT NULL DEFAULT 0, covers TEXT, covered_by INTEGER REFERENCES inst_signoffs(id),
+  site_confirm_user_id INTEGER REFERENCES users(id),
+  phone_confirm_name TEXT NOT NULL DEFAULT '', phone_confirm_by INTEGER REFERENCES users(id), phone_confirm_at TEXT,
+  collected_by INTEGER NOT NULL REFERENCES users(id), signed_at TEXT, client_signed_at TEXT, late INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+
+CREATE TABLE IF NOT EXISTS inst_photos (id INTEGER PRIMARY KEY, clinic_id INTEGER NOT NULL REFERENCES inst_clinics(id),
+  project_id INTEGER REFERENCES projects(id), step TEXT NOT NULL, stored_name TEXT NOT NULL, thumb_name TEXT NOT NULL DEFAULT '',
+  original_name TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL, size INTEGER NOT NULL, width INTEGER, height INTEGER,
+  compressed INTEGER NOT NULL DEFAULT 1, source TEXT NOT NULL DEFAULT 'unknown', taken_at TEXT, exif_taken_at TEXT,
+  sha256 TEXT NOT NULL DEFAULT '', outside_window INTEGER NOT NULL DEFAULT 0, received_late INTEGER NOT NULL DEFAULT 0,
+  attached_type TEXT, attached_id INTEGER, uploaded_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, scan TEXT,
+  deleted_by INTEGER REFERENCES users(id), deleted_at TEXT, delete_reason TEXT);
+CREATE INDEX IF NOT EXISTS idx_inst_photos_att ON inst_photos(attached_type, attached_id);
+
+CREATE TABLE IF NOT EXISTS inst_links (id INTEGER PRIMARY KEY, file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+  file_title TEXT NOT NULL DEFAULT '', entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, paper_type TEXT NOT NULL DEFAULT 'other',
+  linked_by INTEGER REFERENCES users(id), linked_at TEXT NOT NULL, unlinked_by INTEGER REFERENCES users(id), unlinked_at TEXT);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_inst_links ON inst_links(file_id, entity_type, entity_id) WHERE unlinked_at IS NULL AND file_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_inst_links_entity ON inst_links(entity_type, entity_id);
+
+CREATE TABLE IF NOT EXISTS inst_alerts (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, clinic_id INTEGER NOT NULL REFERENCES inst_clinics(id),
+  due_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', outcome TEXT, outcome_note TEXT NOT NULL DEFAULT '', job_id INTEGER,
+  handled_by INTEGER REFERENCES users(id), handled_at TEXT, final_reminded_at TEXT, silent INTEGER NOT NULL DEFAULT 0, import_id INTEGER,
+  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS inst_alert_items (id INTEGER PRIMARY KEY, alert_id INTEGER NOT NULL REFERENCES inst_alerts(id),
+  device_id INTEGER NOT NULL REFERENCES inst_devices(id), warranty_id INTEGER REFERENCES inst_warranties(id), item_date TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS idx_inst_alerts_open ON inst_alerts(status, kind);
+
+CREATE TABLE IF NOT EXISTS inst_imports (id INTEGER PRIMARY KEY, file_id INTEGER REFERENCES files(id) ON DELETE SET NULL,
+  file_name TEXT NOT NULL, file_sha256 TEXT NOT NULL, sheet TEXT, header_row INTEGER, mapping TEXT, options TEXT, clinic_decisions TEXT,
+  status TEXT NOT NULL DEFAULT 'uploaded', preview_token TEXT, totals TEXT, created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+  mapped_by INTEGER REFERENCES users(id), mapped_at TEXT, checked_by INTEGER REFERENCES users(id), checked_at TEXT,
+  imported_by INTEGER REFERENCES users(id), imported_at TEXT, undone_by INTEGER REFERENCES users(id), undone_at TEXT,
+  undo_reason TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS inst_import_rows (import_id INTEGER NOT NULL REFERENCES inst_imports(id), row_no INTEGER NOT NULL,
+  raw TEXT, parsed TEXT, result TEXT NOT NULL, messages TEXT, clinic_id INTEGER, device_id INTEGER, warranty_ids TEXT, filled TEXT,
+  PRIMARY KEY(import_id, row_no));
+CREATE TABLE IF NOT EXISTS inst_import_layouts (id INTEGER PRIMARY KEY, header_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+  mapping TEXT NOT NULL, options TEXT, active INTEGER NOT NULL DEFAULT 1, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, used_at TEXT);
+`);
+
+// ---- 4.5 constants. A device category: [key, label, default service interval in months (null = none), default site needs, counter, X-ray].
+const INST_CATEGORIES = [
+  ['chair_unit', 'Dental chair unit', 6, 'power,water,drain,air,suction,data,floor_box', null, 0],
+  ['handpiece', 'Handpiece or motor', null, '', null, 0],
+  ['compressor', 'Compressor', 6, 'power,ventilation,drain', 'hours', 0],
+  ['suction', 'Suction unit', 6, 'power,suction,drain', null, 0],
+  ['amalgam_separator', 'Amalgam separator', null, '', null, 0],
+  ['autoclave', 'Autoclave', 12, 'power,water,drain', 'cycles', 0],
+  ['water_treatment', 'Water treatment (distiller, RO)', 6, '', null, 0],
+  ['steri_support', 'Ultrasonic cleaner, washer, sealer, handpiece care', 12, '', null, 0],
+  ['xray_intraoral', 'Intraoral X-ray', 12, 'power,wall_fixing,shielding', null, 1],
+  ['opg', 'Panoramic (OPG)', 12, 'power,data,shielding,wall_fixing', 'exposures', 1],
+  ['ceph', 'Cephalometric', 12, 'power,data,shielding,wall_fixing', 'exposures', 1],
+  ['cbct', 'CBCT', 12, 'power,data,shielding,wall_fixing', 'exposures', 1],
+  ['sensor', 'Sensor or PSP scanner', 12, '', null, 0],
+  ['intraoral_scanner', 'Intraoral scanner', 12, 'data', null, 0],
+  ['cad_cam', 'Milling unit, lab scanner, 3D printer', 12, 'power,data', null, 0],
+  ['motor', 'Endo, implant or surgical motor', 12, '', null, 0],
+  ['curing_light', 'Curing light, scaler, small device', null, '', null, 0],
+  ['microscope', 'Microscope or laser', 12, '', null, 0],
+  ['power_protection', 'Stabiliser or UPS', 12, 'power', null, 0],
+  ['it_imaging', 'Imaging PC, server or switch', null, 'data', null, 0],
+  ['emergency', 'Oxygen, AED, emergency suction', 12, '', null, 0],
+  ['other', 'Other', null, '', null, 0],
+];
+const SITE_NEEDS = ['power', 'circuit', 'earthing', 'water', 'drain', 'air', 'suction', 'data', 'floor_box', 'wall_fixing', 'shielding', 'ventilation'];
+const INST_ROOMS = [...Array.from({ length: 12 }, (_, i) => `Operatory ${i + 1}`), 'X-ray room', 'Sterilisation', 'Plant room', 'Lab', 'Reception', 'Office', 'Other'];
+
+// ---- 4.7 step 3: the categories, once (a category switched off, renamed or re-timed in Setup is never reset by a later start)
+if (!getSet('inst_categories_v1')) {
+  tx(() => INST_CATEGORIES.forEach(([key, label, months, needs, counter, xray], i) =>
+    q.run(`INSERT OR IGNORE INTO inst_categories (key,label,service_months,counter_kind,needs,xray,sort,active) VALUES (?,?,?,?,?,?,?,1)`, key, label, months, counter, needs, xray, i)));
+  putSet('inst_categories_v1', '1');
+}
+
+// ---- 4.7 step 4: the email type "service" (Service & warranty). Once: a stored list that lacks it gets it appended. The default list, used when
+// nothing is stored, holds it too (queueEmail and GET /api/settings read this one constant).
+const EMAIL_TYPES_DEFAULT = 'requests,problems,submissions,service';
+if (!getSet('inst_email_v1')) {
+  const stored = q.get(`SELECT value FROM settings WHERE key='email_types'`);
+  if (stored && !String(stored.value).split(',').includes('service')) putSet('email_types', stored.value ? stored.value + ',service' : 'service');
+  putSet('inst_email_v1', '1');
+}
+// 4.7 step 6: a 1.5 (or 1.2) Setup -> Email save writes the list it knows, which drops "service". The board and Setup offer it back.
+const instEmailOff = () => !!getSet('inst_email_v1') && !getSet('email_types', EMAIL_TYPES_DEFAULT).split(',').includes('service');
+route('POST', '/api/inst/restore-email', (ctx) => {
+  if (!isOversight(ctx.user)) forbid();
+  if (instEmailOff()) {
+    putSet('email_types', [...getSet('email_types', EMAIL_TYPES_DEFAULT).split(',').filter(Boolean), 'service'].join(','));
+    log(ctx.user, 'inst_email_restored', { detail: 'Service & warranty emails switched back on' });
+  }
+  return { ok: true, email_off: instEmailOff() };
+});
+
+// ---- 4.7 step 5, every start
+if (!getSet('inst_first_start')) putSet('inst_first_start', now());
+// A warranty's end date where it is empty and the start and the months are known; a device's next service where it is empty and the interval
+// and a last service, handover or install date are known. Only empty values are filled, so a typed date is never rewritten.
+tx(() => {
+  for (const w of q.all(`SELECT id, start_date, months FROM inst_warranties WHERE end_date IS NULL AND start_date IS NOT NULL AND months IS NOT NULL`)) {
+    const end = warrantyEnd(w.start_date, w.months);
+    if (end) q.run(`UPDATE inst_warranties SET end_date=? WHERE id=? AND end_date IS NULL`, end, w.id);
+  }
+  for (const dv of q.all(`SELECT id, service_months, COALESCE(NULLIF(last_service_date,''), NULLIF(handover_date,''), NULLIF(install_date,'')) AS base
+      FROM inst_devices WHERE next_service_date IS NULL AND service_months IS NOT NULL`)) {
+    const next = dv.base ? addMonths(dv.base, dv.service_months) : null;
+    if (next) q.run(`UPDATE inst_devices SET next_service_date=? WHERE id=? AND next_service_date IS NULL`, next, dv.id);
+  }
+});
+
+// ---- 4.6 the settings. Stored with putSet, read and written only through GET/PUT /api/inst/settings (PATCH /api/settings cuts values to 500
+// characters and does not know these keys). Each key: its default, its check (returns the normalised text, or throws 400), the label in its
+// error message (label) and the label in the note the other coordinator/CEO gets (note): written out, never derived (pre-flight F19).
+const timeKey = (label) => (v) => { const s = typeof v === 'string' ? v.trim() : ''; if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s)) bad(`${label} must be a time like 07:00.`); return s; };
+const numKey = (label, lo, hi) => (v) => {
+  const s = typeof v === 'number' ? String(v) : (typeof v === 'string' ? v.trim() : '');
+  if (!/^\d{1,6}$/.test(s) || Number(s) < lo || Number(s) > hi) bad(`${label} must be a whole number from ${lo} to ${hi}.`);
+  return String(Number(s));
+};
+const flagKey = (label) => (v) => { const s = typeof v === 'number' ? String(v) : (typeof v === 'string' ? v.trim() : ''); if (s !== '0' && s !== '1') bad(`${label} must be 0 or 1.`); return s; };
+const idList = (v) => (typeof v === 'number' ? String(v) : typeof v === 'string' ? v : '').split(',').map((x) => x.trim());
+const instDefaultDept = (key) => String((q.get(`SELECT id FROM departments WHERE key=?`, key) || {}).id ?? '');
+// 4.6 inst_visit_stages. ctx.visitDepts: the departments whose templates may be chosen (the setting as it will be after this save).
+const STAGES_READ = 'The visit stages could not be read. Save them again from Setup.', STAGES_CHOOSE = 'Choose stages from the active stage templates.';
+function checkVisitStages(v, ctx) {
+  if (typeof v !== 'string') bad(STAGES_READ);
+  if (v.trim() === '') return '';
+  if (v.length > 8000) bad('The visit stages are too long.');
+  let o; try { o = JSON.parse(v); } catch { bad(STAGES_READ); }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) bad(STAGES_READ);
+  const keys = Object.keys(o);
+  if (!keys.length || keys.some((k) => k !== '1' && k !== '2')) bad(STAGES_READ);
+  const depts = ctx.visitDepts, inList = depts.length ? depts.map(() => '?').join(',') : 'NULL';
+  const out = {}, seen = { 1: new Set(), 2: new Set() }, seenItems = { 1: new Set(), 2: new Set() };
+  for (const n of ['1', '2']) {
+    if (o[n] === undefined) continue;
+    const s = o[n]; if (!s || typeof s !== 'object' || Array.isArray(s)) bad(STAGES_READ);
+    let on = true;
+    if (s.on !== undefined) { if (s.on === true || s.on === 1) on = true; else if (s.on === false || s.on === 0) on = false; else bad(STAGES_READ); }
+    let label = '';
+    if (s.label !== undefined && s.label !== null) { if (typeof s.label !== 'string') bad(STAGES_READ); label = s.label.trim(); if (label.length > 80) bad('A visit name can be at most 80 characters.'); }
+    const mode = s.mode === undefined ? (n === '1' ? 'check' : 'install') : s.mode;
+    if (mode !== 'check' && mode !== 'install') bad('Choose Check or Install for each site visit.');
+    const items = [];
+    if (s.items !== undefined) {
+      if (!Array.isArray(s.items) || s.items.length > 40) bad(STAGES_CHOOSE);
+      for (const it of s.items) {
+        const id = it && typeof it === 'object' && !Array.isArray(it) && typeof it.id === 'number' ? it.id : NaN;
+        const live = Number.isInteger(id) ? q.get(`SELECT i.id, i.name FROM stage_template_items i JOIN stage_templates t ON t.id=i.template_id WHERE i.id=? AND t.active=1 AND t.department_id IN (${inList})`, id, ...depts) : null;
+        if (!live) bad(STAGES_CHOOSE);
+        if (seenItems[n].has(live.id)) continue;
+        seenItems[n].add(live.id); items.push({ id: live.id, name: live.name }); seen[n].add(nameKey(live.name));
+      }
+    }
+    const names = [];
+    if (s.names !== undefined) {
+      if (!Array.isArray(s.names)) bad(STAGES_READ);
+      if (s.names.length > 10) bad('Add at most 10 extra stage names to a visit.');
+      for (const nm of s.names) {
+        const t = typeof nm === 'string' ? nm.trim() : '';
+        if (t.length < 1 || t.length > 120) bad('An extra stage name must be 1 to 120 characters.');
+        if (seen[n].has(nameKey(t))) continue;
+        seen[n].add(nameKey(t)); names.push(t);
+      }
+    }
+    const none = [];
+    if (s.none !== undefined) {
+      if (!Array.isArray(s.none) || s.none.length > 100) bad(STAGES_CHOOSE);
+      for (const t of s.none) {
+        if (typeof t !== 'number' || !Number.isInteger(t) || !q.get(`SELECT id FROM stage_templates WHERE id=? AND active=1 AND department_id IN (${inList})`, t, ...depts)) bad(STAGES_CHOOSE);
+        if (!none.includes(t)) none.push(t);
+      }
+    }
+    out[n] = { on, label, mode, items, names, none };
+  }
+  // "The same item or nameKey may not appear in both visits" (4.6)
+  if (out[1] && out[2] && ([...seenItems[1]].some((id) => seenItems[2].has(id)) || [...seen[1]].some((k) => seen[2].has(k)))) bad('The same stage cannot be in both visits.');
+  return JSON.stringify(out);
+}
+const showStages = (v) => (v ? 'chosen' : 'not chosen yet');
+const showDepts = (v) => String(v).split(',').map((x) => (dept(Number(x)) || {}).name || x).join(', ');
+const INST_SETTINGS = {
+  inst_visit_stages: { def: '', label: 'Visit stages', note: 'visit stages', show: showStages, check: checkVisitStages },
+  inst_visit_departments: { def: instDefaultDept('site'), label: 'Visit departments', note: 'visit departments', show: showDepts, check: (v) => {
+    const ids = idList(v);
+    if (ids.some((x) => !/^\d{1,9}$/.test(x))) bad('Choose active departments for the site visits.');
+    const uniq = [...new Set(ids.map(Number))].sort((a, b) => a - b);
+    if (!uniq.length || uniq.some((id) => !activeDept(id))) bad('Choose active departments for the site visits.');
+    return uniq.join(',');
+  } },
+  inst_visit_needs_approval: { def: '1', label: 'Site visits need approval', note: 'site visits need approval', check: flagKey('Site visits need approval') },
+  inst_coming_up_pct: { def: '80', label: 'Coming up %', note: 'coming up %', check: numKey('Coming up %', 50, 99) },
+  inst_visit1_by_days: { def: '3', label: 'Visit by days', note: 'visit by days', check: numKey('Visit by days', 1, 10) },
+  inst_warranty_alert_days: { def: '30', label: 'Warranty alert days', note: 'warranty alert days', check: numKey('Warranty alert days', 7, 120) },
+  inst_warranty_final_days: { def: '7', label: 'Final reminder days', note: 'final reminder days', check: numKey('Final reminder days', 0, 30) },
+  inst_mkroots_warranty_months: { def: '0', label: 'MK Roots warranty months', note: 'MK Roots warranty months', check: numKey('MK Roots warranty months', 0, 60) },
+  inst_service_lead_days: { def: '14', label: 'Service reminder days', note: 'service reminder days', check: numKey('Service reminder days', 0, 60) },
+  inst_close_unsigned_by: { def: 'oversight', label: 'Who may close without sign-off', note: 'who may close without sign-off', ceoOnly: true,
+    ceoMsg: 'Only the CEO can change who may close a job without sign-off.',
+    check: (v) => { const s = typeof v === 'string' ? v.trim() : ''; if (s !== 'oversight' && s !== 'ceo') bad('Who may close without sign-off must be oversight or ceo.'); return s; } },
+  inst_stopped_reminder_hours: { def: '2', label: 'Clinic stopped reminder hours', note: 'clinic stopped reminder hours', check: numKey('Clinic stopped reminder hours', 1, 12) },
+  inst_morning_time: { def: '07:00', label: 'Morning alert time', note: 'morning alert time', check: timeKey('Morning alert time') },
+  inst_quiet_from: { def: '20:00', label: 'Quiet hours start', note: 'quiet hours start', check: timeKey('Quiet hours start') },
+  inst_quiet_to: { def: '08:00', label: 'Quiet hours end', note: 'quiet hours end', check: timeKey('Quiet hours end') },
+  inst_photo_min_before: { def: '1', label: 'Minimum before photos', note: 'minimum before photos', check: numKey('Minimum before photos', 1, 3) },
+  inst_photo_min_after: { def: '1', label: 'Minimum after photos', note: 'minimum after photos', check: numKey('Minimum after photos', 1, 3) },
+  inst_order_department: { def: instDefaultDept('reception'), label: 'Parts orders go to', note: 'parts orders go to', show: showDepts, check: (v) => {
+    const s = typeof v === 'number' ? String(v) : (typeof v === 'string' ? v.trim() : '');
+    if (!/^\d{1,9}$/.test(s) || !activeDept(Number(s)) || !deptMods(Number(s)).includes('requests')) bad('Choose a department that has Requests.');
+    return String(Number(s));
+  } },
+  site_offline_app: { def: '1', label: 'Site offline app', note: 'site offline app', check: flagKey('Site offline app') },
+};
+const instSetting = (key) => getSet(key, INST_SETTINGS[key].def);
+// F12: what Setup's preview line needs: the live, non-lab projects of the visit departments that are not delivered (in progress), and how
+// many of those have already started (left brief, or a stage above 0%).
+function instPreview() {
+  const ids = String(instSetting('inst_visit_departments')).split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0);
+  if (!ids.length) return { in_progress: 0, started: 0 };
+  const rows = q.all(`SELECT id FROM projects WHERE department_id IN (${ids.map(() => '?').join(',')}) AND archived=0 AND COALESCE(job_type,'')<>'lab' AND phase<>'delivered'`, ...ids);
+  return { in_progress: rows.length, started: rows.filter((r) => projectStarted(r.id)).length };
+}
+route('GET', '/api/inst/settings', (ctx) => {
+  if (!isOversight(ctx.user)) forbid();
+  const o = {}; for (const k of Object.keys(INST_SETTINGS)) o[k] = instSetting(k);
+  o.stages_set_at = getSet('inst_visit_stages_set_at', '');
+  o.email_off = instEmailOff();
+  o.tools_off = false; // Task 4 fills this (4.7 step 6, tools)
+  o.preview = instPreview();
+  return o;
+});
+route('PUT', '/api/inst/settings', (ctx) => {
+  const user = ctx.user; if (!isOversight(user)) forbid();
+  const b = ctx.body; if (!b || typeof b !== 'object' || Array.isArray(b)) bad('Send the settings to save.');
+  const keys = Object.keys(b);
+  for (const k of keys) if (!Object.hasOwn(INST_SETTINGS, k)) bad('That setting does not exist.');
+  // every sent key is checked first (the visit departments before the stages, which are chosen from their templates); nothing is saved until all pass
+  const next = {}, check = (k, c) => { const spec = INST_SETTINGS[k]; next[k] = spec.check(b[k], c); if (spec.ceoOnly && user.role !== 'ceo' && next[k] !== instSetting(k)) forbid(spec.ceoMsg); };
+  if (keys.includes('inst_visit_departments')) check('inst_visit_departments', {});
+  const visitDepts = String(next.inst_visit_departments ?? instSetting('inst_visit_departments')).split(',').map(Number).filter((x) => Number.isInteger(x) && x > 0);
+  for (const k of keys) if (k !== 'inst_visit_departments') check(k, { visitDepts });
+  const changed = keys.filter((k) => next[k] !== instSetting(k)), mails = [];
+  tx(() => {
+    for (const k of changed) {
+      const spec = INST_SETTINGS[k], show = spec.show || ((x) => x), was = instSetting(k);
+      putSet(k, next[k]);
+      if (k === 'inst_visit_stages') putSet('inst_visit_stages_set_at', now());
+      log(user, 'inst_settings', { detail: `${k}: ${show(was)} → ${show(next[k])}` });
+      const m = notify(oversightIds(), 'inst_settings', `${user.name} changed Setup → Installation: ${spec.note} ${show(was)} → ${show(next[k])}`, '', '#/setup?tab=installation', user.id, { deferEmail: true });
+      if (typeof m === 'function') mails.push(m);
+    }
+  });
+  sendLater(mails);
+  return { ok: true, changed };
+});
+
 // ---------------------------------------------------------------- files: papers, documents, attachments
 function fileAccess(user, f) {
   if (isOversight(user)) return true;
@@ -2202,7 +2656,9 @@ route('DELETE', '/api/sessions/:sid', (ctx) => {
 // ---------------------------------------------------------------- email (company mail server, SMTP)
 const tls = require('tls');
 const EMAIL_CATS = { request: 'requests', problem: 'problems', security: 'problems', submission: 'submissions', verified: 'submissions', returned: 'submissions', file: 'file_access',
-  project: 'updates', signed: 'updates', phase: 'updates', level: 'updates', progress: 'updates', paper: 'updates', document: 'updates' };
+  project: 'updates', signed: 'updates', phase: 'updates', level: 'updates', progress: 'updates', paper: 'updates', document: 'updates',
+  // Installation 1.6 (spec 14.9): jobs and visits go with Requests, warranty and service reminders have their own category, the rest is "everything else"
+  inst_job: 'requests', inst_visit: 'requests', inst_warranty: 'service', inst_service: 'service', inst_import: 'updates', inst_device: 'updates', inst_settings: 'updates' };
 const mailCfg = () => ({ host: getSet('smtp_host'), port: int(getSet('smtp_port', '')) || (getSet('smtp_secure', 'starttls') === 'ssl' ? 465 : 587), secure: getSet('smtp_secure', 'starttls'), user: getSet('smtp_user'),
   pass: getSet('smtp_pass'), from: getSet('smtp_from'), strict: getSet('smtp_strict', '1') === '1' });
 function smtpSend(cfg, to, subject, text) {
@@ -2248,7 +2704,7 @@ function smtpSend(cfg, to, subject, text) {
 function queueEmail(userIds, type, title, body, link, majorIds = []) {
   if (TEST_COPY) return;
   const cfg = mailCfg(); if (!cfg.host || !cfg.from || !userIds.length) return;
-  const cats = getSet('email_types', 'requests,problems,submissions').split(',');
+  const cats = getSet('email_types', EMAIL_TYPES_DEFAULT).split(',');
   const ids = cats.includes(EMAIL_CATS[type] || 'updates') ? userIds : userIds.filter((id) => majorIds.includes(id)); if (!ids.length) return;
   const rows = q.all(`SELECT id, email FROM users WHERE active=1 AND email_notify=1 AND id IN (${ids.map(() => '?').join(',')})`, ...ids).filter((r) => !/@dentflow\.local$/.test(r.email) && emailAllowed(r.email)); // C5: alert emails only go to company addresses
   if (!rows.length) return;
@@ -2405,7 +2861,7 @@ const SETTING_KEYS = ['ceo_overview', 'public_url', 'smtp_host', 'smtp_port', 's
 route('GET', '/api/settings', (ctx) => {
   requireAdmin(ctx.user);
   const o = {}; for (const k of SETTING_KEYS) o[k] = getSet(k, '');
-  o.email_types = o.email_types || 'requests,problems,submissions'; o.smtp_secure = o.smtp_secure || 'starttls'; o.smtp_strict = o.smtp_strict || '1'; o.backup_keep = o.backup_keep || '30';
+  o.email_types = o.email_types || EMAIL_TYPES_DEFAULT; o.smtp_secure = o.smtp_secure || 'starttls'; o.smtp_strict = o.smtp_strict || '1'; o.backup_keep = o.backup_keep || '30';
   o.has_smtp_pass = !!getSet('smtp_pass'); o.email_last_ok = getSet('email_last_ok'); o.email_last_error = getSet('email_last_error'); o.backup_last = getSet('backup_last');
   o.email_domains = emailDomains().join(','); // C5: always at least one
   o.data_dir = DATA_DIR; o.hidden_departments = q.all(`SELECT id,name FROM departments WHERE active=0 ORDER BY sort`);
