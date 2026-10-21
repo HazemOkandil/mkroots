@@ -71,3 +71,16 @@ export async function mkDevice(c, over = {}) {
   if (r.status !== 200) throw new Error('mkDevice: ' + r.status + ' ' + r.text);
   return r.json.id;
 }
+
+// ---- Task 9: jobs. A call through the API (a repair, "Partly working", one doctor's request); `over` names the clinic and changes the rest.
+export async function mkCall(c, over = {}) {
+  const r = await c.req('POST', '/api/inst/jobs', { kind: 'repair', urgency: 3, asks: ['The chair does not work'], ...over });
+  if (r.status !== 200) throw new Error('mkCall: ' + r.status + ' ' + r.text);
+  return r.json.id;
+}
+// "I'll take this"
+export async function take(c, id) {
+  const r = await c.req('POST', `/api/inst/jobs/${id}/take`);
+  if (r.status !== 200) throw new Error('take: ' + r.status + ' ' + r.text);
+  return r.json;
+}

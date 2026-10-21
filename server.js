@@ -2665,12 +2665,6 @@ const instNotify = (ids, type, title, body, link, ...rest) => {
 // Seen by (C8): the sender of the call and the people of both departments involved (with no lead, none of them but oversight see the list).
 const instJobSeen = (j) => ({ author: j.created_by, depts: [j.from_department_id, instHomeId()] });
 
-// ---- the Jobs home (5.1). Task 9 fills the sections; the Installation renderer reads this, never /api/departments/<id>/workspace (14.5).
-route('GET', '/api/inst/home', (ctx) => {
-  instTool(ctx.user, 'inst_jobs');
-  return { sections: {} };
-});
-
 // ---- the register, part I (Task 6; spec 4.4, 4.8 Register, 6.12, 7.1-7.2, 8.7, 14.6.12): clinics, devices, warranties, their histories, search
 // and Reception's lookup. Nothing is deleted: a wrong row is voided (who, when, why) or merged; the two histories (inst_clinic_events,
 // inst_device_events) are only ever added to. Every route asks the Task 4 helpers who may act, so the off state and the tool rules live there.
@@ -3047,7 +3041,11 @@ route('POST', '/api/inst/clinics', (ctx) => {
   const u = ctx.user, b = ctx.body, full = regAccess(u);
   if (!full && !isRec(u)) forbid(INST_NO_TOOL);
   const row = validateClinic(b, full ? 'manual' : 'call');
+  // Task 9 (Task 6 review M9): for Reception, adding a clinic is a lookup: it counts toward the 60 a minute, and the clinics the duplicate guard
+  // names, or the one it adds, may be used for 30 minutes (so the call it is typing can name it)
+  if (!full) lookupTick(u);
   const possible = possibleClinics(row);
+  if (!full) lookupSeen(u, possible.map((p) => p.id));
   if (possible.length && b.force !== true) throw new HttpError(409, `Possible same clinic: ${possible.map((p) => `${clinicNo(p.id)} ${p.name}`).join(', ')}`, { possible });
   const id = tx(() => {
     const t = now();
@@ -3057,6 +3055,7 @@ route('POST', '/api/inst/clinics', (ctx) => {
     if (possible.length) log(u, 'inst_clinic_forced', { entity_type: 'inst_clinic', entity_id: id, detail: `${clinicNo(id)} ${row.name}: a different clinic from ${possible.map((p) => clinicNo(p.id)).join(', ')}` });
     return id;
   });
+  if (!full) lookupSeen(u, [id]);
   return { id, no: clinicNo(id) };
 });
 
@@ -3535,28 +3534,41 @@ route('GET', '/api/inst/search', (ctx) => {
 // clinic of a call their department sent. 60 calls a minute per person.
 const LOOKUP_SEEN = new Map(); // user id -> Map(clinic id -> ms when the lookup gave it)
 const LOOKUP_CALLS = new Map(); // user id -> the times of their calls in the last minute
-function lookupRows(clinics) {
+// One lookup by this person: 429 past 60 a minute. Task 9 (Task 6 review M9): Reception's "Possible same clinic" answer while adding a clinic
+// counts too, so the duplicate guard is no way around the limit.
+function lookupTick(u) {
+  const t = Date.now(), calls = (LOOKUP_CALLS.get(u.id) || []).filter((x) => t - x < 60000);
+  if (calls.length >= 60) { LOOKUP_CALLS.set(u.id, calls); throw new HttpError(429, 'Too many lookups. Wait a minute and try again.'); }
+  calls.push(t); LOOKUP_CALLS.set(u.id, calls);
+}
+// The clinics this person's lookup gave in the last 30 minutes (Map id -> ms); remember(ids) adds clinics it was just given.
+function lookupSeen(u, remember = []) {
+  const t = Date.now(), seen = LOOKUP_SEEN.get(u.id) || new Map();
+  for (const [k, at] of seen) if (t - at > 30 * 60000) seen.delete(k);
+  for (const id of remember) seen.set(id, t);
+  LOOKUP_SEEN.set(u.id, seen);
+  return seen;
+}
+// withIds: the device ids too, only for one clinic asked by ?clinic= (the New service call ticks its devices: spec 5.8); never in a search.
+function lookupRows(clinics, { withIds = false } = {}) {
   const ids = clinics.map((c) => c.id), today = localDay(), cats = instCategories();
   const devs = ids.length ? q.all(`SELECT id, clinic_id, category, brand, model, room FROM inst_devices WHERE clinic_id IN (SELECT value FROM json_each(?)) AND ${LIVE_DEVICE}
     AND status NOT IN ('removed','replaced') ORDER BY room COLLATE NOCASE, id`, JSON.stringify(ids)) : [];
   const ws = warrantiesOf(devs.map((x) => x.id));
   return clinics.map((c) => ({ id: c.id, name: c.name, doctor: c.doctor, area: c.area, phone: c.phone,
-    devices: devs.filter((x) => x.clinic_id === c.id).map((x) => ({ category: (cats.get(x.category) || {}).label || x.category, brand: x.brand, model: x.model, room: x.room, in_warranty: inWarranty(ws.get(x.id), today) })) }));
+    devices: devs.filter((x) => x.clinic_id === c.id).map((x) => ({ ...(withIds ? { id: x.id } : {}), category: (cats.get(x.category) || {}).label || x.category, brand: x.brand, model: x.model, room: x.room, in_warranty: inWarranty(ws.get(x.id), today) })) }));
 }
 route('GET', '/api/inst/lookup', (ctx) => {
   const u = ctx.user, full = regAccess(u);
   if (!full && !isRec(u)) forbid(INST_NO_TOOL);
-  const t = Date.now(), calls = (LOOKUP_CALLS.get(u.id) || []).filter((x) => t - x < 60000);
-  if (calls.length >= 60) { LOOKUP_CALLS.set(u.id, calls); throw new HttpError(429, 'Too many lookups. Wait a minute and try again.'); }
-  calls.push(t); LOOKUP_CALLS.set(u.id, calls);
-  const seen = LOOKUP_SEEN.get(u.id) || new Map();
-  for (const [k, at] of seen) if (t - at > 30 * 60000) seen.delete(k);
+  lookupTick(u);
+  const t = Date.now(), seen = lookupSeen(u);
   const sp = new URL(ctx.req.url, 'http://x').searchParams;
   const live = `SELECT id, name, doctor, area, phone, phone_key, phone2_key FROM inst_clinics WHERE voided_at IS NULL AND active=1`;
   if (sp.get('clinic') !== null) {
     const c = q.get(`${live} AND id=?`, int(sp.get('clinic')));
     if (!c || (!full && !seen.has(c.id) && !q.get(`SELECT 1 FROM inst_jobs WHERE clinic_id=? AND from_department_id=?`, c.id, u.department_id))) notFound('Clinic not found.');
-    return { clinics: lookupRows([c]) };
+    return { clinics: lookupRows([c], { withIds: true }) };
   }
   const text = westernDigits(str(sp.get('q'), 120)), digits = text.replace(/\D/g, ''), letters = nameKey(text).replace(/[^\p{L}]/gu, '');
   let rows;
@@ -3565,7 +3577,6 @@ route('GET', '/api/inst/lookup', (ctx) => {
   else bad('Type at least 3 letters or 6 digits.');
   rows = rows.slice(0, 10);
   for (const c of rows) seen.set(c.id, t);
-  LOOKUP_SEEN.set(u.id, seen);
   return { clinics: lookupRows(rows) };
 });
 
@@ -3743,7 +3754,8 @@ route('GET', '/api/inst/projects/:id', (ctx) => {
     visits: visitsOf(l),
     clinic: c ? { id: c.id, name: c.name } : null,
     devices: devs.map((dv) => ({ ...deviceCard(dv, ws.get(dv.id), cats, today, alertDays), expected_delivery_date: dv.expected_delivery_date, delivery_date: dv.delivery_date,
-      expected_install_date: dv.expected_install_date, install_date: dv.install_date, handover_date: dv.handover_date })),
+      expected_install_date: dv.expected_install_date, install_date: dv.install_date, handover_date: dv.handover_date,
+      install_job: openInstallJob(dv.id) })), // Task 9: the open installation job it is on (Plan installation leaves it out), or null
     jobs: q.all(`SELECT id, kind, title, status, created_at FROM inst_jobs WHERE project_id=? ORDER BY id DESC LIMIT 100`, p.id).map((j) => ({ ...j, no: jobNo(j.id) })),
     papers: instReadsAll(p) ? q.all(`SELECT id, title, original_name, created_at FROM files WHERE kind='paper' AND project_id=? ORDER BY created_at DESC, id DESC`, p.id) : [],
   };
@@ -3928,6 +3940,633 @@ route('POST', '/api/inst/links/:id/unlink', (ctx) => {
     paperEvent({ type: l.entity_type, id: l.entity_id }, 'paper_unlinked', u, paperNote(l.file_title, l.paper_type));
   });
   return { ok: true };
+});
+
+// ---- Jobs (Task 9; spec 3.3, 4.4 inst_jobs, inst_job_devices, inst_job_lines (the doctor's requests), inst_job_msgs, 4.8 Jobs, 5.1, 5.2, 5.8,
+// 5.9, 6.1-6.3, 6.12 Plan installation, 9.2, 9.3, 14.6.1-14.6.3, with R-8 and R-10): a doctor's call becomes a job, an engineer takes it, asks
+// questions, puts it back; oversight declines or cancels it; Reception follows the calls its department sent, as the summary view only (C11).
+// Every move is checked here (moveJob); nothing is deleted (a cancel or a decline is the status with the reason, who and when). Urgent alerts
+// (C7) use the entity inst_job and are cleared for everyone with clearMajor when the job is taken, cancelled or declined, always before the
+// next alert for it (R1 order). The plan, the visits and the sign-off arrive with Tasks 10-12; they use moveJob, jobEvent, JOB_WORD and visitWhen.
+const JOB_STATUS = Object.freeze(['new', 'checking', 'awaiting_approval', 'returned', 'approved', 'scheduled', 'on_site', 'signoff_wait', 'follow_up', 'done', 'closed_unsigned', 'declined', 'cancelled']);
+const JOB_FINAL = ['done', 'closed_unsigned', 'declined', 'cancelled'];
+// 14.6.1 the allowed moves (R-8: no with_coordinator); anything else answers 409
+const JOB_MOVES = Object.freeze({
+  new: ['checking', 'declined', 'cancelled'],
+  checking: ['new', 'awaiting_approval', 'approved', 'cancelled'],
+  awaiting_approval: ['approved', 'scheduled', 'done', 'returned', 'declined', 'checking', 'cancelled'],
+  returned: ['awaiting_approval', 'cancelled'],
+  approved: ['scheduled', 'cancelled'],
+  scheduled: ['scheduled', 'on_site', 'done', 'signoff_wait', 'follow_up', 'approved', 'cancelled'],
+  on_site: ['done', 'signoff_wait', 'follow_up', 'approved'],
+  signoff_wait: ['done', 'follow_up', 'closed_unsigned'],
+  follow_up: ['scheduled', 'done', 'signoff_wait', 'cancelled'],
+  done: [], closed_unsigned: [], declined: [], cancelled: [],
+});
+// The status words of 6.1 without their details (the 409 messages use these; JOB_WORD adds who, when and the visit)
+const JOB_BASE = { new: 'New — to check', checking: 'Being checked', awaiting_approval: 'Waiting for approval', returned: 'Returned — see note', approved: 'Approved — to book',
+  scheduled: 'Visit booked', on_site: 'On site', signoff_wait: 'Waiting for sign-off', follow_up: 'Needs another visit', done: 'Done', closed_unsigned: 'Closed — not signed',
+  declined: 'Declined', cancelled: 'Cancelled' };
+// 6.1 the colour of each word: amber waiting, gold tint in progress, red returned, green done, blue-grey final
+const JOB_TONE = { new: 'amber', checking: 'gold', awaiting_approval: 'amber', returned: 'red', approved: 'gold', scheduled: 'gold', on_site: 'gold', signoff_wait: 'amber',
+  follow_up: 'amber', done: 'green', closed_unsigned: 'blue-grey', declined: 'blue-grey', cancelled: 'blue-grey' };
+const JOB_KINDS = { repair: 'Repair', service: 'Service', install: 'Install', site_visit: 'Site visit', warranty_check: 'Warranty check', other: 'Other' };
+const URGENCY_WORD = Object.freeze({ 1: 'Can wait', 3: 'Partly working', 5: 'Clinic stopped' });
+const UNSIGNED_WORD = { refused: 'refused', unreachable: 'could not reach the doctor', not_on_site: 'doctor not on site', disputed: 'disputes the work', other: 'other' };
+const ASK_HOW = { intake: '', check: 'added during the check', later: 'added later', after_approval: 'added after approval', on_site: 'added on site' };
+const JOB_ASKS_NEEDED = ['repair', 'service', 'install']; // the doctor's words are required for these (6.2 step 4)
+const MSG_KINDS = ['question', 'answer', 'note'];
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// "Thu 15 Oct 10:00" (a visit's day and its start; the start may be missing)
+const visitWhen = (day, from) => {
+  if (!instRealDay(day)) return '';
+  const d = new Date(instDayMs(day)), t = /^\d{2}:\d{2}/.test(String(from || '')) ? ' ' + String(from).slice(0, 5) : '';
+  return `${WEEKDAYS[d.getUTCDay()]} ${d.getUTCDate()} ${INST_MONTHS[d.getUTCMonth()]}${t}`;
+};
+const firstName = (n) => String(n || '').trim().split(/\s+/)[0] || '';
+const clockOf = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; }; // local time
+const whoName = (id) => (id ? (q.get(`SELECT name FROM users WHERE id=?`, id) || {}).name || '' : '');
+// What JOB_WORD needs beyond the job row: who checks it, the booked (or started) visit, who signed. first: first names only (Reception, 3.3).
+function jobExtras(j, first = false) {
+  const x = {};
+  if (j.taken_by) x.checker = first ? firstName(whoName(j.taken_by)) : whoName(j.taken_by);
+  const v = q.get(`SELECT * FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site') ORDER BY (status='on_site') DESC, planned_date, seq LIMIT 1`, j.id);
+  if (v) {
+    x.visit = { day: v.planned_date, from: v.time_from || '', people: q.all(`SELECT u.name FROM inst_visit_people p JOIN users u ON u.id=p.user_id WHERE p.visit_id=? AND p.role='booked'
+      AND p.removed_at IS NULL ORDER BY p.added_at, u.id`, v.id).map((r) => firstName(r.name)) };
+    if (v.status === 'on_site') x.on_site_since = v.started_at;
+  }
+  if (j.status === 'done') {
+    const pl = j.approved_plan_id ? q.get(`SELECT no_visit FROM inst_plans WHERE id=?`, j.approved_plan_id) : null;
+    if (pl && pl.no_visit) x.by_phone = true;
+    else {
+      const s = q.get(`SELECT s.signer_name FROM inst_signoffs s JOIN inst_visits v ON v.id=s.visit_id WHERE v.job_id=? AND s.signature IS NOT NULL AND s.signature<>'' ORDER BY v.seq DESC LIMIT 1`, j.id);
+      if (s) x.signer = s.signer_name;
+    }
+  }
+  return x;
+}
+// The status word of 6.1: "Being checked by Tarek", "Visit booked: Thu 15 Oct 10:00 · Tarek", "On site since 10:12", "Done — signed by Dr Hany (doctor)"…
+function JOB_WORD(job, x = {}) {
+  switch (job.status) {
+    case 'checking': return x.checker ? `Being checked by ${x.checker}` : JOB_BASE.checking;
+    case 'scheduled': return x.visit ? `Visit booked: ${visitWhen(x.visit.day, x.visit.from)}${x.visit.people && x.visit.people.length ? ' · ' + x.visit.people.join(', ') : ''}` : JOB_BASE.scheduled;
+    case 'on_site': return x.on_site_since ? `On site since ${clockOf(x.on_site_since)}` : JOB_BASE.on_site;
+    case 'done': return x.by_phone ? 'Done — solved by phone' : x.signer ? `Done — signed by ${x.signer} (doctor)` : JOB_BASE.done;
+    case 'closed_unsigned': return `Closed — not signed (${UNSIGNED_WORD[job.unsigned_reason] || job.unsigned_reason || 'no reason given'})`;
+    default: return JOB_BASE[job.status] || job.status;
+  }
+}
+// moveJob(job, to, { guardFrom, set }): the one way a job's status changes. A move not in 14.6.1 is 409 "This job cannot move from <word> to
+// <word>."; the UPDATE is guarded by the status it was read with (guardFrom), so of two people acting at once only one moves it. set: other
+// columns written with the move. Sets status_at (the start of the new waiting period). Returns false when someone else moved it first.
+function moveJob(job, to, { guardFrom = job.status, set = {} } = {}) {
+  if (!JOB_STATUS.includes(to)) bad('Unknown job status.');
+  if (!(JOB_MOVES[guardFrom] || []).includes(to)) throw new HttpError(409, `This job cannot move from ${JOB_BASE[guardFrom] || guardFrom} to ${JOB_BASE[to]}.`);
+  const t = now(), cols = { ...set, status: to, status_at: t, updated_at: t }, k = Object.keys(cols);
+  return Number(q.run(`UPDATE inst_jobs SET ${k.map((c) => c + '=?').join(',')} WHERE id=? AND status=?`, ...k.map((c) => cols[c]), job.id, guardFrom).changes) > 0;
+}
+// A line in the job's own history (History on the job page)
+const jobEvent = (jobId, action, o = {}) => Number(q.run(`INSERT INTO inst_job_events (job_id,visit_id,user_id,action,note,detail,client_created_at,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+  jobId, o.visit_id ?? null, o.user ? o.user.id : null, action, o.note || '', o.detail == null ? null : JSON.stringify(o.detail), o.client_created_at || null, now()).lastInsertRowid);
+const instJob = (id) => (id ? q.get(`SELECT * FROM inst_jobs WHERE id=?`, id) : null) || notFound('Job not found.');
+// The job routes: the engineers with Jobs, and the coordinator and CEO (Reception's routes say so themselves)
+const jobsAccess = (u) => instAdmin(u) || isEngineer(u, 'inst_jobs');
+const instJobs = (u) => { if (!jobsAccess(u)) forbid(INST_NO_TOOL); };
+const keepMail = (mails, m) => { if (typeof m === 'function') mails.push(m); };
+// The open installation job a device is on (4.4: an install job, or an install site visit, not finished), or null
+function openInstallJob(deviceId) {
+  const r = q.get(`SELECT j.id FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? AND jd.removed_at IS NULL
+    AND (j.kind='install' OR (j.kind='site_visit' AND j.site_mode='install')) AND j.${OPEN_JOB} ORDER BY j.id LIMIT 1`, deviceId);
+  return r ? { id: r.id, no: jobNo(r.id) } : null;
+}
+// A repeat fault (5.2): another repair of this device finished within 90 days before this job
+function repeatFault(deviceId, j, today) {
+  const r = q.get(`SELECT j.id, COALESCE(j.done_at, j.closed_at, j.updated_at) AS at FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id
+    WHERE jd.device_id=? AND j.id<>? AND j.kind='repair' AND j.status IN ('done','closed_unsigned') AND j.created_at<=? ORDER BY at DESC, j.id DESC LIMIT 1`, deviceId, j.id, j.created_at);
+  if (!r) return null;
+  const days = daysBetween(localDay(new Date(r.at)), today);
+  if (days < 0 || days > 90) return null;
+  return { job_id: r.id, word: `Repaired ${days === 0 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`} — ${jobNo(r.id)}` };
+}
+// Who sent the job (the person who typed the call), and the link that person opens: Reception its Service calls tab, everyone else the job.
+function senderOf(j) { return j.created_by ? q.get(`SELECT * FROM users WHERE id=?`, j.created_by) || null : null; }
+const linkFor = (person, j) => (person && !canSeeJobFull(person, j) && j.from_department_id != null && isRec(person, j) ? instLink.call(j.from_department_id, j.id) : instLink.job(j.id));
+function tellSender(j, title, body, actor, mails) {
+  const s = senderOf(j); if (!s || (actor && s.id === actor.id)) return;
+  keepMail(mails, instNotify([s.id], 'inst_job', title, body, linkFor(s, j), actor ? actor.id : undefined, { deferEmail: true, entity: ['inst_job', j.id] }));
+}
+// The alert of a new job (9.2): every engineer, urgent; for a call Reception sent, the coordinator too (normal). An engineer's own call (R-8): he
+// is checking it, and the coordinator gets the urgent alert, with Cancel on the job page.
+function tellNewJob(u, j, clinic, firstAsk, mails, { engineer, rec }) {
+  const link = instLink.job(j.id), entity = ['inst_job', j.id];
+  if (engineer) { keepMail(mails, instNotify(coordinatorIds(), 'inst_job', `${u.name} opened ${jobNo(j.id)} himself: ${clinic.name}`, firstAsk, link, u.id, { major: true, deferEmail: true, entity })); return; }
+  keepMail(mails, instNotify(instPeople(), 'inst_job', `New job ${jobNo(j.id)}: ${clinic.name} · ${URGENCY_WORD[j.urgency]}`, firstAsk, link, u.id, { major: true, deferEmail: true, entity }));
+  if (rec) keepMail(mails, instNotify(coordinatorIds(), 'inst_job', `Service call from ${deptName(u.department_id)}: ${jobNo(j.id)} ${clinic.name}`, firstAsk, link, u.id, { deferEmail: true, entity }));
+}
+// The doctor's requests of a form: 0-10 lines of 1-500 characters; `need`: at least one (repair, service, install)
+function readAsks(v, need) {
+  if (v !== undefined && v !== null && !Array.isArray(v)) bad('Write what the doctor said.');
+  const list = (v || []).map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean);
+  if (need && !list.length) bad('Write what the doctor said.');
+  if (list.length > 10) bad('Add at most 10 requests.');
+  if (list.some((x) => x.length > 500)) bad('Each request can be at most 500 characters.');
+  return list;
+}
+function readUrgency(v, def) {
+  if ((v === undefined || v === null || v === '') && def) return def;
+  const n = typeof v === 'number' || (typeof v === 'string' && /^\d$/.test(v.trim())) ? Number(v) : NaN;
+  if (![1, 3, 5].includes(n)) bad('Choose how urgent it is.');
+  return n;
+}
+// The devices ticked on a call: live devices of this clinic (or none: "Not sure which device")
+function readJobDevices(v, clinicId) {
+  if (v === undefined || v === null) return [];
+  if (!Array.isArray(v) || v.length > 40) bad('Choose devices of this clinic.');
+  const ids = [...new Set(v.map(int))];
+  for (const id of ids) if (!id || !q.get(`SELECT 1 FROM inst_devices WHERE id=? AND clinic_id=? AND ${LIVE_DEVICE}`, id, clinicId)) bad('Choose devices of this clinic.');
+  return ids;
+}
+// The job, its devices and its requests, in the caller's transaction
+function insertJob(u, row, deviceIds, asks) {
+  const t = now();
+  const id = insertRow('inst_jobs', { ...row, status_at: t, created_at: t, updated_at: t });
+  for (const d of deviceIds) q.run(`INSERT INTO inst_job_devices (job_id,device_id,added_by,added_at) VALUES (?,?,?,?)`, id, d, u.id, t);
+  asks.forEach((text, i) => q.run(`INSERT INTO inst_job_lines (job_id,kind,text,added_how,sort,created_by,created_at) VALUES (?,'ask',?,'intake',?,?,?)`, id, text, i, u.id, t));
+  return id;
+}
+
+// -- the two shapes Reception reads (F16). callRow: one line of its list, exactly these 11 fields (3.3). callSummary: one call: callRow plus its
+// "for the caller" thread and, for the sender and its department's lead (and oversight), Seen by (C8). Never plans, prices, serials, decline
+// reasons, internal messages, papers, visit photos or the doctor's signature.
+function callRow(j) {
+  const c = clinicById(j.clinic_id) || {}, x = jobExtras(j, true);
+  return { clinic: c.name || '', doctor: c.doctor || '', engineers: [...new Set([x.checker, ...(x.visit ? x.visit.people : [])].filter(Boolean))], id: j.id,
+    kind: JOB_KINDS[j.kind] || j.kind, no: jobNo(j.id), sender_note: j.sender_note || '', status_word: JOB_WORD(j, x), updated_at: j.updated_at,
+    urgency_word: URGENCY_WORD[j.urgency] || '', visit_when: x.visit ? visitWhen(x.visit.day, x.visit.from) : '' };
+}
+function callSummary(j, u) {
+  const msgs = q.all(`SELECT m.id, m.kind, m.body, m.author_id, m.created_at, u.name FROM inst_job_msgs m JOIN users u ON u.id=m.author_id WHERE m.job_id=? AND m.audience='sender' ORDER BY m.id`, j.id)
+    .map((m) => ({ id: m.id, kind: m.kind, body: m.body, by: firstName(m.name), mine: m.author_id === u.id, at: m.created_at }));
+  const out = { ...callRow(j), msgs };
+  const [seen] = withSeen(u, 'inst_job', [j], instJobSeen);
+  if (seen.seen_by) out.seen_by = seen.seen_by;
+  return out;
+}
+// The text of a note to Reception about its call (14.9): the status word and "What to tell the doctor", nothing else
+const callNoteText = (j) => { const r = callRow(j); return [r.status_word, r.sender_note].filter(Boolean).join(' · '); };
+
+// -- the job as Installation and oversight read it (5.2)
+const STEPS = ['Call', 'Check', 'Approval', 'Visit', 'Signed'];
+const stepOf = (s) => ({ new: 1, checking: 1, returned: 1, awaiting_approval: 2, approved: 3, scheduled: 3, on_site: 3, follow_up: 3, signoff_wait: 4, done: 5 }[s] ?? null);
+function jobDeviceCards(j, today) {
+  const alertDays = alertDaysNow(), cats = instCategories();
+  const rows = q.all(`SELECT d.*, jd.note AS job_note FROM inst_job_devices jd JOIN inst_devices d ON d.id=jd.device_id WHERE jd.job_id=? AND jd.removed_at IS NULL ORDER BY d.room COLLATE NOCASE, d.id`, j.id);
+  const ws = warrantiesOf(rows.map((d) => d.id));
+  return rows.map((dv) => {
+    const w = ws.get(dv.id) || [], cat = cats.get(dv.category) || {}, needs = String(dv.site_needs || cat.needs || '').split(',');
+    const warnings = [], rf = repeatFault(dv.id, j, today);
+    if (rf) warnings.push(rf.word);
+    if (needs.includes('power') && dv.power_protection === 'none') warnings.push('No stabiliser recorded');
+    if (needs.includes('water') && dv.water_source === 'mains') warnings.push('Tap water recorded');
+    return { ...deviceCard(dv, w, cats, today, alertDays), install_date: dv.install_date, installed_by: dv.installed_by, delivery_date: dv.delivery_date,
+      expected_delivery_date: dv.expected_delivery_date, expected_install_date: dv.expected_install_date, last_service_date: dv.last_service_date, next_service_date: dv.next_service_date,
+      agent_only: w.some((x) => x.agent_only), agent_name: dv.agent_name, agent_phone: dv.agent_phone, job_note: dv.job_note, warnings, repeat_fault: !!rf,
+      history: q.all(`SELECT action, note, event_date, created_at FROM inst_device_events WHERE device_id=? ORDER BY created_at DESC, id DESC LIMIT 5`, dv.id) };
+  });
+}
+const waitingQuestion = (msgs) => { let qi = -1, ai = -1; msgs.forEach((m, i) => { if (m.kind === 'question') qi = i; else if (m.kind === 'answer') ai = i; }); return qi > ai; };
+function jobFull(u, j) {
+  const today = localDay(), x = jobExtras(j), c = clinicById(j.clinic_id) || {};
+  const devices = jobDeviceCards(j, today);
+  const asks = q.all(`SELECT l.*, u.name AS by_name FROM inst_job_lines l LEFT JOIN users u ON u.id=l.created_by WHERE l.job_id=? AND l.kind='ask' ORDER BY l.sort, l.id`, j.id)
+    .map((a) => ({ id: a.id, text: a.text, added_how: a.added_how, added_word: ASK_HOW[a.added_how] || '', plan_answer: a.plan_answer, plan_note: a.plan_note, by_name: a.by_name || '', created_at: a.created_at }));
+  const msgs = q.all(`SELECT m.*, u.name AS by_name FROM inst_job_msgs m JOIN users u ON u.id=m.author_id WHERE m.job_id=? ORDER BY m.id`, j.id)
+    .map((m) => ({ id: m.id, kind: m.kind, audience: m.audience, body: m.body, by_name: m.by_name, mine: m.author_id === u.id, created_at: m.created_at,
+      photos: instPhotoList(`p.attached_type='msg' AND p.attached_id=?`, [m.id]) }));
+  const events = q.all(`SELECT e.*, u.name AS by_name FROM inst_job_events e LEFT JOIN users u ON u.id=e.user_id WHERE e.job_id=? ORDER BY e.created_at DESC, e.id DESC LIMIT 100`, j.id)
+    .map((e) => ({ id: e.id, action: e.action, note: e.note, by_name: e.by_name || '', created_at: e.created_at }));
+  let project = null;
+  if (j.project_id) {
+    const p = q.get(`SELECT * FROM projects WHERE id=?`, j.project_id);
+    if (p && canSeeInstProject(u, p)) project = { id: p.id, name: p.name, doctor: p.doctor, phase: p.phase, archived: !!p.archived, department_name: deptName(p.department_id),
+      stages: q.all(`SELECT id, name, progress FROM levels WHERE project_id=? ORDER BY sort, id`, p.id), visits: visitsOf(q.get(`SELECT * FROM inst_project_links WHERE project_id=?`, p.id)),
+      papers: instReadsAll(p) ? q.all(`SELECT id, title, original_name, created_at FROM files WHERE kind='paper' AND project_id=? ORDER BY created_at DESC, id DESC LIMIT 50`, p.id) : [] };
+  }
+  const tags = [];
+  if (j.urgency === 5 && !JOB_FINAL.includes(j.status)) tags.push('Clinic stopped');
+  if (waitingQuestion(msgs)) tags.push('Question waiting');
+  if (devices.some((dv) => dv.repeat_fault)) tags.push('Repeat fault');
+  if (asks.some((a) => a.added_how === 'after_approval')) tags.push('Request added after approval');
+  const over = instAdmin(u), eng = isEngineer(u, 'inst_jobs'), open = !JOB_FINAL.includes(j.status), checker = j.taken_by ? q.get(`SELECT id, name, active, department_id FROM users WHERE id=?`, j.taken_by) : null;
+  const checkerAway = !!checker && !(checker.active && checker.department_id === instHomeId());
+  const [seen] = withSeen(u, 'inst_job', [j], instJobSeen);
+  const from = j.from_department_id ? deptName(j.from_department_id) : '';
+  return {
+    view: 'full',
+    job: { id: j.id, no: jobNo(j.id), kind: j.kind, kind_word: JOB_KINDS[j.kind] || j.kind, title: j.title, origin: j.origin, status: j.status, status_word: JOB_WORD(j, x),
+      tone: JOB_TONE[j.status] || 'blue-grey', urgency: j.urgency, urgency_word: URGENCY_WORD[j.urgency] || '', details: j.details, intake_note: j.intake_note,
+      step: stepOf(j.status), steps: STEPS, status_at: j.status_at, created_at: j.created_at, updated_at: j.updated_at, created_by_name: whoName(j.created_by), from_department_name: from,
+      taken_by: j.taken_by, taken_by_name: checker ? checker.name : '', follow_up_of: j.follow_up_of, project_id: j.project_id, cancel_reason: j.cancel_reason, sender_note: j.sender_note,
+      cancelled_by_name: whoName(j.cancelled_by), cancelled_at: j.cancelled_at },
+    clinic: { id: c.id, no: clinicNo(c.id), name: c.name, doctor: c.doctor, phone: c.phone, phone2: c.phone2, area: c.area, address: c.address, map_link: c.map_link, check_details: c.check_details },
+    caller: { name: j.caller_name, phone: j.caller_phone, best_time: j.best_time, log_id: j.log_id, from_department_id: j.from_department_id },
+    devices, asks, msgs, events, project, tags, photos: instPhotoList(`p.attached_type='job' AND p.attached_id=?`, [j.id]),
+    ...(seen.seen_by ? { seen_by: seen.seen_by } : {}),
+    can: { take: j.status === 'new', put_back: j.status === 'checking' && (j.taken_by === u.id || over), take_over: j.taken_by !== u.id && (j.status === 'returned' || (j.status === 'checking' && checkerAway)),
+      ask: open && (over || (eng && j.taken_by === u.id && (j.status === 'checking' || j.status === 'returned'))), cancel: over && (JOB_MOVES[j.status] || []).includes('cancelled'),
+      decline: over && j.status === 'new', again: !open, for_caller: j.from_department_id != null, oversee: over },
+  };
+}
+// Opening the job page records "opened" for this person's unread notifications of the job and of its plans, bookings, visits and lines
+// (14.9), so their banners clear for this viewer only.
+function markJobRead(u, j) {
+  const plans = q.all(`SELECT id FROM inst_plans WHERE job_id=?`, j.id).map((r) => r.id), visits = q.all(`SELECT id FROM inst_visits WHERE job_id=?`, j.id).map((r) => r.id);
+  const lines = q.all(`SELECT id FROM inst_job_lines WHERE job_id=?`, j.id).map((r) => r.id), t = now();
+  for (const [type, list] of [['inst_job', [j.id]], ['inst_plan', plans], ['inst_book', plans], ['inst_visit', visits], ['inst_line', lines]]) {
+    if (list.length) q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE user_id=? AND read=0 AND entity_type=? AND entity_id IN (SELECT value FROM json_each(?))`, t, u.id, type, JSON.stringify(list));
+  }
+}
+// A job as a card (the Jobs home, the list): the urgency word, the clinic and doctor, kind, devices, how long ago, the first two requests
+function jobCard(j, cats) {
+  const c = clinicById(j.clinic_id) || {};
+  const devs = q.all(`SELECT d.id, d.category, d.brand, d.model, d.room FROM inst_job_devices jd JOIN inst_devices d ON d.id=jd.device_id WHERE jd.job_id=? AND jd.removed_at IS NULL ORDER BY d.id LIMIT 6`, j.id);
+  return { id: j.id, no: jobNo(j.id), title: j.title, kind: j.kind, kind_word: JOB_KINDS[j.kind] || j.kind, status: j.status, status_word: JOB_WORD(j, jobExtras(j)), tone: JOB_TONE[j.status] || 'blue-grey',
+    urgency: j.urgency, urgency_word: URGENCY_WORD[j.urgency] || '', clinic_id: j.clinic_id, clinic: c.name || '', doctor: c.doctor || '', project_id: j.project_id,
+    devices: devs.map((d) => [deviceNo(d.id), (cats.get(d.category) || {}).label || d.category, `${d.brand} ${d.model}`.trim(), d.room].filter(Boolean).join(' · ')),
+    asks: q.all(`SELECT text FROM inst_job_lines WHERE job_id=? AND kind='ask' ORDER BY sort, id LIMIT 2`, j.id).map((r) => r.text),
+    created_at: j.created_at, status_at: j.status_at, updated_at: j.updated_at };
+}
+
+// GET /api/inst/home (5.1, Eng; the coordinator and CEO see it too): the Jobs screen's sections. Every list is sent (empty ones too); the page hides
+// the empty ones. "Site visits coming up" arrives with Task 13; there is no "Snags for us" (R-10).
+route('GET', '/api/inst/home', (ctx) => {
+  const u = ctx.user; instTool(u, 'inst_jobs');
+  const today = localDay(), cats = instCategories(), card = (j) => jobCard(j, cats), week = addDays(today, 7);
+  const recent = new Date(Date.now() - 2 * 864e5).toISOString();
+  const myVisits = (from, to) => q.all(`SELECT j.*, v.id AS visit_id, v.planned_date, v.time_from FROM inst_visits v JOIN inst_jobs j ON j.id=v.job_id
+    JOIN inst_visit_people p ON p.visit_id=v.id AND p.user_id=? AND p.role='booked' AND p.removed_at IS NULL WHERE v.status IN ('booked','on_site') AND v.planned_date BETWEEN ? AND ?
+    ORDER BY v.planned_date, v.time_from, v.id LIMIT 100`, u.id, from, to);
+  const visit = (r) => ({ ...card(r), visit_id: r.visit_id, day: r.planned_date, when: visitWhen(r.planned_date, r.time_from) });
+  const needs = [
+    ...myVisits(today, today).map((r) => ({ ...visit(r), why: 'Visit today' })),
+    ...q.all(`SELECT * FROM inst_jobs WHERE status='returned' AND taken_by=? ORDER BY status_at LIMIT 50`, u.id).map((r) => ({ ...card(r), why: 'Returned' })),
+    // an answer to my question in the last two days, on an open job
+    ...q.all(`SELECT * FROM inst_jobs j WHERE j.${OPEN_JOB} AND EXISTS (SELECT 1 FROM inst_job_msgs mq JOIN inst_job_msgs ma ON ma.job_id=mq.job_id AND ma.id>mq.id AND ma.kind='answer'
+      AND ma.author_id<>? AND ma.created_at>=? WHERE mq.job_id=j.id AND mq.kind='question' AND mq.author_id=?) ORDER BY j.updated_at DESC LIMIT 50`, u.id, recent, u.id).map((r) => ({ ...card(r), why: 'Answer to your question' })),
+  ];
+  const linkDepts = instVisitDepts();
+  const toList = linkDepts.length ? q.all(`SELECT p.id, p.name, p.doctor, l.clinic_id FROM inst_project_links l JOIN projects p ON p.id=l.project_id WHERE l.clinic_id IS NOT NULL AND p.archived=0
+      AND COALESCE(p.job_type,'')<>'lab' AND p.phase<>'delivered' AND p.department_id IN (${linkDepts.map(() => '?').join(',')})
+      AND NOT EXISTS (SELECT 1 FROM inst_devices d WHERE d.project_id=p.id AND d.voided_at IS NULL AND d.merged_into IS NULL) ORDER BY p.id DESC LIMIT 50`, ...linkDepts)
+    .map((p) => ({ ...p, quotation: q.get(`SELECT id, title, original_name FROM files WHERE kind='paper' AND project_id=? ORDER BY created_at DESC, id DESC LIMIT 1`, p.id) || null })) : [];
+  // planned or delivered devices to be installed within 14 days (or already late) and on no installation job, by project
+  const toInstall = new Map();
+  for (const dv of q.all(`SELECT d.id, d.project_id, d.expected_install_date FROM inst_devices d JOIN projects p ON p.id=d.project_id WHERE d.status IN ('planned','delivered')
+      AND d.voided_at IS NULL AND d.merged_into IS NULL AND p.archived=0 AND d.expected_install_date IS NOT NULL AND d.expected_install_date<=? ORDER BY d.expected_install_date, d.id`, addDays(today, 14))) {
+    if (openInstallJob(dv.id)) continue;
+    if (!toInstall.has(dv.project_id)) {
+      const p = q.get(`SELECT p.id, p.name, l.clinic_id, c.name AS clinic FROM projects p LEFT JOIN inst_project_links l ON l.project_id=p.id LEFT JOIN inst_clinics c ON c.id=l.clinic_id WHERE p.id=?`, dv.project_id);
+      toInstall.set(dv.project_id, { project_id: p.id, name: p.name, clinic_id: p.clinic_id, clinic: p.clinic || '', devices: 0, earliest: dv.expected_install_date, passed: false });
+    }
+    const g = toInstall.get(dv.project_id); g.devices++; if (dv.expected_install_date < today) g.passed = true;
+  }
+  const alertEnd = addDays(today, alertDaysNow()), serviceEnd = addDays(today, Number(instSetting('inst_service_lead_days')) || 0);
+  return { sections: {
+    needs_you: needs,
+    new_jobs: q.all(`SELECT * FROM inst_jobs WHERE status='new' ORDER BY (urgency=5) DESC, created_at, id LIMIT 100`).map(card),
+    my_jobs: q.all(`SELECT * FROM inst_jobs WHERE (taken_by=? AND status IN ('checking','awaiting_approval','approved')) OR (created_by=? AND status='new') ORDER BY status_at, id LIMIT 100`, u.id, u.id).map(card),
+    coming_up: myVisits(addDays(today, 1), week).map(visit),
+    follow_up: q.all(`SELECT * FROM inst_jobs WHERE status='follow_up' ORDER BY status_at, id LIMIT 100`).map(card),
+    devices_to_list: toList,
+    devices_to_install: [...toInstall.values()],
+    due_soon: {
+      warranties: q.get(`SELECT COUNT(*) n FROM inst_warranties w JOIN inst_devices d ON d.id=w.device_id WHERE w.status='active' AND w.end_date BETWEEN ? AND ? AND d.voided_at IS NULL
+        AND d.merged_into IS NULL AND d.status IN ('delivered','in_use','out_of_service','at_agent')`, today, alertEnd).n,
+      service: q.get(`SELECT COUNT(*) n FROM inst_devices WHERE ${LIVE_DEVICE} AND status='in_use' AND next_service_date IS NOT NULL AND next_service_date<=?`, serviceEnd).n,
+    },
+  } };
+});
+
+// GET /api/inst/jobs?status=&kind=&clinic=&mine=&page= (Eng, Over): 50 per page, newest first. status: a code, "open" or "final".
+route('GET', '/api/inst/jobs', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  const sp = new URL(ctx.req.url, 'http://x').searchParams, where = ['1=1'], ps = [];
+  const st = sp.get('status') || '';
+  if (st === 'open') where.push(OPEN_JOB); else if (st === 'final') where.push(`NOT (${OPEN_JOB})`);
+  else if (st) { if (!JOB_STATUS.includes(st)) bad('Choose a status from the list.'); where.push('status=?'); ps.push(st); }
+  const kind = sp.get('kind') || ''; if (kind) { if (!Object.hasOwn(JOB_KINDS, kind)) bad('Choose a kind from the list.'); where.push('kind=?'); ps.push(kind); }
+  if (sp.get('clinic')) { where.push('clinic_id=?'); ps.push(int(sp.get('clinic'))); }
+  if (sp.get('mine') === '1') { where.push('(taken_by=? OR created_by=?)'); ps.push(u.id, u.id); }
+  const page = pageOf(sp.get('page')), total = q.get(`SELECT COUNT(*) n FROM inst_jobs WHERE ${where.join(' AND ')}`, ...ps).n, cats = instCategories();
+  return { jobs: q.all(`SELECT * FROM inst_jobs WHERE ${where.join(' AND ')} ORDER BY id DESC LIMIT 50 OFFSET ?`, ...ps, (page - 1) * 50).map((j) => jobCard(j, cats)),
+    total, page, pages: Math.max(1, Math.ceil(total / 50)) };
+});
+
+// GET /api/inst/jobs/:id: Installation and oversight read the job in full (canSeeJobFull); Reception a call its department sent, as the summary
+// view (canSeeCall). Records Seen by and "opened" for this viewer.
+route('GET', '/api/inst/jobs/:id', (ctx) => {
+  const u = ctx.user, full = jobsAccess(u);
+  if (!full && !isRec(u)) forbid(INST_NO_TOOL);
+  const j = instJob(int(ctx.params.id));
+  if (!full && !canSeeCall(u, j)) forbid();
+  tx(() => { recordView('inst_job', j.id, u.id); markJobRead(u, j); });
+  if (full) return jobFull(u, j);
+  const call = callSummary(j, u);
+  return { view: 'call', call, msgs: call.msgs };
+});
+
+// GET /api/inst/calls (Rec; oversight with ?department=): the calls a department sent, as callRow. calls: the open ones; finished: those that
+// ended in the last 30 days (so the result, or "What to tell the doctor", can still be read out to the doctor).
+route('GET', '/api/inst/calls', (ctx) => {
+  const u = ctx.user;
+  let dep = null;
+  if (isRec(u)) dep = u.department_id;
+  else if (instAdmin(u)) { dep = int(new URL(ctx.req.url, 'http://x').searchParams.get('department')); if (!dep || !activeDept(dep)) bad('Choose a department.'); }
+  else forbid(INST_NO_TOOL);
+  const since = new Date(Date.now() - 30 * 864e5).toISOString();
+  return {
+    calls: q.all(`SELECT * FROM inst_jobs WHERE from_department_id=? AND ${OPEN_JOB} ORDER BY (urgency=5) DESC, id DESC LIMIT 200`, dep).map(callRow),
+    finished: q.all(`SELECT * FROM inst_jobs WHERE from_department_id=? AND NOT (${OPEN_JOB}) AND updated_at>=? ORDER BY updated_at DESC, id DESC LIMIT 100`, dep, since).map(callRow),
+  };
+});
+
+// POST /api/inst/jobs (Over, Rec, Eng; Idem; 4.8, 6.2, 14.6.2): a doctor's call. R-8: an engineer's own call starts "Being checked" by him.
+// R-10: snag_id is refused. A site visit has its own route (Task 13); a fit-out's planned devices use Plan installation.
+route('POST', '/api/inst/jobs', (ctx) => {
+  const u = ctx.user, eng = isEngineer(u, 'inst_jobs'), over = instAdmin(u), rec = !eng && !over && isRec(u);
+  if (!eng && !over && !rec) forbid(INST_NO_TOOL);
+  return idem(ctx, 'inst_job', () => {
+    const b = ctx.body || {};
+    if (b.kind === 'site_visit') bad('Site visits are planned from the project.');
+    if (!Object.hasOwn(JOB_KINDS, b.kind || '')) bad('Choose what kind of job it is.');
+    if (b.snag_id !== undefined && b.snag_id !== null && b.snag_id !== '') bad('Snags arrive with the Site update.');
+    if (b.clinic_id === undefined || b.clinic_id === null || b.clinic_id === '') bad('Choose the clinic.');
+    const cl = clinicForWrite(int(b.clinic_id));
+    if (rec && !recSawClinic(u, cl.id)) forbid('Look the clinic up first.');
+    const urgency = readUrgency(b.urgency);
+    const asks = readAsks(b.asks, JOB_ASKS_NEEDED.includes(b.kind));
+    const deviceIds = readJobDevices(b.device_ids, cl.id);
+    let projectId = null;
+    if (b.project_id !== undefined && b.project_id !== null && b.project_id !== '') {
+      if (rec) bad('Choose a project linked to this clinic.');
+      projectId = projectRefOk(b.project_id, cl.id);
+      if (b.kind === 'install') liveProject(projectId); // 4.1: install jobs need a live project
+    }
+    let logId = null;
+    if (b.log_id !== undefined && b.log_id !== null && b.log_id !== '') {
+      const l = q.get(`SELECT id, department_id FROM logs WHERE id=?`, int(b.log_id));
+      if (!l || (!over && l.department_id !== u.department_id)) bad('Choose a calls & visits entry of your department.');
+      logId = l.id;
+    }
+    photoIdsAtMost(b.photo_ids, 6);
+    const t = now();
+    const row = { kind: b.kind, origin: eng ? 'engineer' : 'call', clinic_id: cl.id, project_id: projectId, log_id: logId, title: `${JOB_KINDS[b.kind]} — ${cl.name}`,
+      details: str(b.details, 2000), urgency, caller_name: cleanName(str(b.caller_name, 240)).slice(0, 120), caller_phone: westernDigits(str(b.caller_phone, 40)),
+      best_time: str(b.best_time, 200), intake_note: str(b.intake_note, 2000), from_department_id: rec ? u.department_id : null, created_by: u.id,
+      client_created_at: str(b.client_created_at, 40) || null, status: eng ? 'checking' : 'new', ...(eng ? { taken_by: u.id, taken_at: t } : {}) };
+    const id = insertJob(u, row, deviceIds, asks);
+    INST_PHOTOS.attach(b.photo_ids, u.id, cl.id, 'job', id);
+    jobEvent(id, 'created', { user: u, note: rec ? `Sent by ${deptName(u.department_id)}` : eng ? 'Opened by the engineer, who is checking it' : '' });
+    log(u, 'inst_job_created', { entity_type: 'inst_job', entity_id: id, department_id: instHomeId(), detail: `${jobNo(id)} ${row.title}` });
+    const mails = [];
+    tellNewJob(u, { id, urgency }, cl, asks[0] || '', mails, { engineer: eng, rec });
+    return { body: { id, no: jobNo(id), status: row.status }, after: () => sendLater(mails) };
+  });
+});
+
+// POST /api/inst/projects/:id/plan-installation (Eng, Over; Idem; 6.12, 14.6.2): one installation job for a project's planned or delivered
+// devices. No doctor's words needed. The "not on an open installation job" check runs inside the transaction, so of two people ticking the
+// same device at once one gets the job and the other 409 naming it.
+route('POST', '/api/inst/projects/:id/plan-installation', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  return idem(ctx, 'inst_job', () => {
+    const p = liveProject(int(ctx.params.id));
+    const l = q.get(`SELECT clinic_id FROM inst_project_links WHERE project_id=?`, p.id);
+    if (!l || !l.clinic_id) throw new HttpError(409, 'Link this project to a clinic first.');
+    const cl = clinicForWrite(l.clinic_id), b = ctx.body || {};
+    if (!Array.isArray(b.device_ids) || !b.device_ids.length) bad('Tick the devices to install.');
+    if (b.device_ids.length > 60) bad('Tick at most 60 devices.');
+    const ids = [...new Set(b.device_ids.map(int))];
+    if (ids.some((x) => !x || x < 1)) bad('Tick the devices to install.');
+    for (const id of ids) {
+      const dv = q.get(`SELECT * FROM inst_devices WHERE id=?`, id);
+      if (!dv || dv.project_id !== p.id || dv.clinic_id !== cl.id || dv.voided_at || dv.merged_into || !['planned', 'delivered'].includes(dv.status))
+        throw new HttpError(409, `${deviceNo(id)} is not a planned or delivered device of this project.`);
+      const on = openInstallJob(id); if (on) throw new HttpError(409, `${deviceNo(id)} is already on ${on.no}.`);
+    }
+    const asks = readAsks(b.asks, false), urgency = readUrgency(b.urgency, 1), eng = isEngineer(u, 'inst_jobs'), t = now();
+    const title = `Install — ${cl.name} (${ids.length} device${ids.length === 1 ? '' : 's'})`;
+    const id = insertJob(u, { kind: 'install', origin: 'project', clinic_id: cl.id, project_id: p.id, title, details: str(b.details, 2000), urgency, created_by: u.id,
+      status: eng ? 'checking' : 'new', ...(eng ? { taken_by: u.id, taken_at: t } : {}) }, ids, asks);
+    jobEvent(id, 'created', { user: u, note: `Plan installation: ${p.name}` });
+    log(u, 'inst_job_created', { entity_type: 'inst_job', entity_id: id, department_id: instHomeId(), project_id: p.id, detail: `${jobNo(id)} ${title}` });
+    // 9.2: by an engineer, the coordinator; by oversight, every engineer (normal)
+    const mails = [];
+    keepMail(mails, instNotify(eng ? coordinatorIds() : instPeople(), 'inst_job', `Installation job ${jobNo(id)}: ${title}`, p.name, instLink.job(id), u.id, { deferEmail: true, entity: ['inst_job', id] }));
+    return { body: { id, no: jobNo(id), status: eng ? 'checking' : 'new' }, after: () => sendLater(mails) };
+  });
+});
+
+// POST /api/inst/jobs/:id/take (Eng, Over; Idem; 14.6.3): the guarded new -> checking. The first wins; the second reads who has it. Taking it
+// again (the same person) is the same answer. Then every "new job" alert of the job clears (clearMajor) and the sender is told.
+route('POST', '/api/inst/jobs/:id/take', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  return idem(ctx, 'inst_job', () => {
+    const j = instJob(int(ctx.params.id));
+    if (j.status === 'checking' && j.taken_by === u.id) return { id: j.id, ok: true };
+    if (j.status === 'checking') throw new HttpError(409, `Already being checked by ${whoName(j.taken_by)}.`);
+    const t = now();
+    if (!moveJob(j, 'checking', { set: { taken_by: u.id, taken_at: t } })) {
+      const n = instJob(j.id);
+      throw new HttpError(409, n.status === 'checking' ? `Already being checked by ${whoName(n.taken_by)}.` : 'This job changed; reload.');
+    }
+    clearMajor('inst_job', j.id);
+    jobEvent(j.id, 'taken', { user: u });
+    const mails = [], nj = instJob(j.id);
+    tellSender(nj, `${u.name} is checking ${jobNo(j.id)}`, callNoteText(nj), u, mails);
+    return { body: { id: j.id, ok: true }, after: () => sendLater(mails) };
+  });
+});
+
+// POST /api/inst/jobs/:id/take-over (Eng, Over): {note}. A returned job, or one whose checker is switched off or has left Installation.
+route('POST', '/api/inst/jobs/:id/take-over', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  const j = instJob(int(ctx.params.id));
+  if (j.status !== 'checking' && j.status !== 'returned') throw new HttpError(409, 'Only a job being checked or returned can be taken over.');
+  if (j.taken_by === u.id) return { id: j.id, ok: true };
+  const was = j.taken_by ? q.get(`SELECT id, name, active, department_id FROM users WHERE id=?`, j.taken_by) : null;
+  if (j.status === 'checking' && was && was.active && was.department_id === instHomeId()) throw new HttpError(409, `${was.name} is still checking this job.`);
+  const note = str(ctx.body.note, 1000); if (!note) bad('Say why you take it over.');
+  const mails = [];
+  tx(() => {
+    const t = now();
+    if (!Number(q.run(`UPDATE inst_jobs SET taken_by=?, taken_at=?, updated_at=? WHERE id=? AND status=? AND taken_by IS ?`, u.id, t, t, j.id, j.status, j.taken_by).changes)) throw new HttpError(409, 'This job changed; reload.');
+    jobEvent(j.id, 'taken_over', { user: u, note, detail: { from: j.taken_by, to: u.id } });
+    log(u, 'inst_job_taken_over', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)} from ${was ? was.name : '—'}: ${note}` });
+    if (was && was.active) keepMail(mails, instNotify([was.id], 'inst_job', `${u.name} took over ${jobNo(j.id)}`, note, instLink.job(j.id), u.id, { deferEmail: true, entity: ['inst_job', j.id] }));
+  });
+  sendLater(mails);
+  return { id: j.id, ok: true };
+});
+
+// POST /api/inst/jobs/:id/put-back (the checker, Over): {note}. checking -> new; the other engineers are alerted again (urgent).
+route('POST', '/api/inst/jobs/:id/put-back', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  const j = instJob(int(ctx.params.id));
+  if (j.taken_by !== u.id && !instAdmin(u)) forbid('Only the engineer checking this job can put it back.');
+  if (j.status !== 'checking') throw new HttpError(409, 'Only a job being checked can be put back.');
+  const note = str(ctx.body.note, 1000);
+  if (!note) bad('Say why you put it back.');
+  const mails = [];
+  tx(() => {
+    if (!moveJob(j, 'new', { set: { taken_by: null, taken_at: null } })) throw new HttpError(409, 'This job changed; reload.');
+    jobEvent(j.id, 'put_back', { user: u, note });
+    clearMajor('inst_job', j.id);
+    const cl = clinicById(j.clinic_id);
+    keepMail(mails, instNotify(instPeople(), 'inst_job', `${jobNo(j.id)} is back to check: ${cl.name}`, note, instLink.job(j.id), u.id, { major: true, deferEmail: true, entity: ['inst_job', j.id] }));
+  });
+  sendLater(mails);
+  return { id: j.id, ok: true };
+});
+
+// POST /api/inst/jobs/:id/asks (Idem; one rule, 14.6.2): oversight and the sending department while the job is not finished; the checker while
+// checking or returned ("added during the check", nobody is told). Before an approved plan: "added later", the checker is told. After: "added
+// after approval", the engineers and the approver are told. On site, the engineers add requests in the visit report (Task 11).
+route('POST', '/api/inst/jobs/:id/asks', (ctx) => {
+  const u = ctx.user, full = jobsAccess(u);
+  if (!full && !isRec(u)) forbid(INST_NO_TOOL);
+  return idem(ctx, 'inst_job_ask', () => {
+    const j = instJob(int(ctx.params.id)), over = instAdmin(u), rec = !full && isRec(u, j);
+    if (!full && !rec) forbid();
+    if (JOB_FINAL.includes(j.status)) throw new HttpError(409, 'This job is finished. Use "Same problem again" for a new one.');
+    const checker = isEngineer(u, 'inst_jobs') && j.taken_by === u.id && (j.status === 'checking' || j.status === 'returned');
+    if (!over && !rec && !checker) forbid('Only the engineer checking this job, the coordinator or the CEO can add a request now.');
+    const text = typeof ctx.body.text === 'string' ? ctx.body.text.trim() : '';
+    if (!text) bad('Write what the doctor asked for.');
+    if (text.length > 500) bad('A request can be at most 500 characters.');
+    if (q.get(`SELECT COUNT(*) n FROM inst_job_lines WHERE job_id=? AND kind='ask'`, j.id).n >= 30) bad('A job can hold at most 30 requests.');
+    const how = checker ? 'check' : j.approved_plan_id ? 'after_approval' : 'later', t = now();
+    const sort = (q.get(`SELECT MAX(sort) m FROM inst_job_lines WHERE job_id=? AND kind='ask'`, j.id).m ?? -1) + 1;
+    const id = Number(q.run(`INSERT INTO inst_job_lines (job_id,kind,text,added_how,sort,created_by,created_at) VALUES (?,'ask',?,?,?,?,?)`, j.id, text, how, sort, u.id, t).lastInsertRowid);
+    q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
+    jobEvent(j.id, 'ask_added', { user: u, note: text, detail: { line_id: id, added_how: how } });
+    const mails = [], link = instLink.job(j.id), entity = ['inst_job', j.id];
+    if (how === 'later' && j.taken_by) keepMail(mails, instNotify([j.taken_by], 'inst_job', `Request added: ${jobNo(j.id)}`, text, link, u.id, { deferEmail: true, entity }));
+    if (how === 'after_approval') {
+      const approver = (q.get(`SELECT decided_by FROM inst_plans WHERE id=?`, j.approved_plan_id) || {}).decided_by;
+      keepMail(mails, instNotify([...instPeople(), approver], 'inst_job', `Request added after approval: ${jobNo(j.id)}`, text, link, u.id, { deferEmail: true, entity }));
+    }
+    return { body: { id, ok: true, added_how: how }, after: () => sendLater(mails) };
+  });
+});
+
+// POST /api/inst/jobs/:id/messages (Eng, Over, Rec; Idem): {kind, body 1-2000, audience, photo_ids 0-4}. Installation and oversight write
+// internal messages by default; "for the caller" (sender) reaches the department that sent the call, which reads and writes only those.
+// A question tells the coordinator (and, for the caller, the caller's department heads); an answer tells whoever asked.
+route('POST', '/api/inst/jobs/:id/messages', (ctx) => {
+  const u = ctx.user, full = jobsAccess(u);
+  if (!full && !isRec(u)) forbid(INST_NO_TOOL);
+  return idem(ctx, 'inst_job_msg', () => {
+    const j = instJob(int(ctx.params.id)), b = ctx.body || {};
+    if (!full && !canSeeCall(u, j)) forbid();
+    const kind = b.kind === undefined || b.kind === null || b.kind === '' ? (full ? 'note' : 'answer') : b.kind;
+    if (!MSG_KINDS.includes(kind)) bad('Choose a question, an answer or a note.');
+    const audience = b.audience === undefined || b.audience === null || b.audience === '' ? (full ? 'internal' : 'sender') : b.audience;
+    if (audience !== 'internal' && audience !== 'sender') bad('Choose who the message is for.');
+    if (!full && (audience !== 'sender' || kind === 'note')) forbid('Reception writes only the questions and answers for the caller.');
+    if (full && audience === 'sender' && j.from_department_id == null) bad('This job was not sent by another department.');
+    const body = typeof b.body === 'string' ? b.body.trim() : '';
+    if (!body) bad('Write the message.');
+    if (body.length > 2000) bad('A message can be at most 2000 characters.');
+    photoIdsAtMost(b.photo_ids, 4);
+    const t = now();
+    const id = Number(q.run(`INSERT INTO inst_job_msgs (job_id,author_id,kind,audience,body,client_created_at,created_at) VALUES (?,?,?,?,?,?,?)`, j.id, u.id, kind, audience, body, str(b.client_created_at, 40) || null, t).lastInsertRowid);
+    INST_PHOTOS.attach(b.photo_ids, u.id, j.clinic_id, 'msg', id);
+    q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
+    const mails = [], entity = ['inst_job', j.id], opts = { deferEmail: true, entity };
+    if (kind === 'question') {
+      const inside = [...coordinatorIds(), ...(!full && j.taken_by ? [j.taken_by] : [])];
+      keepMail(mails, instNotify(inside, 'inst_job', `Question on ${jobNo(j.id)}`, body, instLink.job(j.id), u.id, opts));
+      if (audience === 'sender' && j.from_department_id != null) keepMail(mails, instNotify(deptHeads(j.from_department_id), 'inst_job', `Question on ${jobNo(j.id)}`, body, instLink.call(j.from_department_id, j.id), u.id, opts));
+    } else if (kind === 'answer') {
+      const asked = q.get(`SELECT author_id FROM inst_job_msgs WHERE job_id=? AND kind='question' AND id<? ${audience === 'sender' ? `AND audience='sender'` : ''} ORDER BY id DESC LIMIT 1`, j.id, id);
+      const who = asked ? q.get(`SELECT * FROM users WHERE id=?`, asked.author_id) : null;
+      if (who) keepMail(mails, instNotify([who.id], 'inst_job', `Answer on ${jobNo(j.id)}`, body, linkFor(who, j), u.id, opts));
+    }
+    return { body: { id, ok: true }, after: () => sendLater(mails) };
+  });
+});
+
+// POST /api/inst/jobs/:id/decline (Over): {reason, sender_note?}. Only from New ("not our job"). The caller sees only sender_note.
+route('POST', '/api/inst/jobs/:id/decline', (ctx) => {
+  const u = ctx.user; if (!instAdmin(u)) { if (jobsAccess(u)) forbid(ONLY_OVER); forbid(INST_NO_TOOL); }
+  const j = instJob(int(ctx.params.id)), b = ctx.body || {};
+  if (!(JOB_MOVES[j.status] || []).includes('declined') || j.status !== 'new') throw new HttpError(409, `This job cannot move from ${JOB_BASE[j.status] || j.status} to Declined.`);
+  const reason = str(b.reason, 1000); if (!reason) bad('Say why the job is declined.');
+  const note = str(b.sender_note, 500), mails = [];
+  tx(() => {
+    if (!moveJob(j, 'declined', { set: { cancel_reason: reason, sender_note: note, cancelled_by: u.id, cancelled_at: now() } })) throw new HttpError(409, 'This job changed; reload.');
+    clearMajor('inst_job', j.id);
+    jobEvent(j.id, 'declined', { user: u, note: reason });
+    log(u, 'inst_job_declined', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)}: ${reason}` });
+    tellSender(instJob(j.id), `Call declined: ${jobNo(j.id)}`, note, u, mails);
+  });
+  sendLater(mails);
+  return { id: j.id, ok: true };
+});
+
+// POST /api/inst/jobs/:id/cancel (Over; Rec for its department's call while New): {reason, sender_note?}. Booked visits that have not started
+// are cancelled with it; every urgent alert of the job (its plans, bookings, visits and lines too) clears.
+route('POST', '/api/inst/jobs/:id/cancel', (ctx) => {
+  const u = ctx.user, over = instAdmin(u);
+  if (!over && !isRec(u)) { if (jobsAccess(u)) forbid(ONLY_OVER); forbid(INST_NO_TOOL); }
+  const j = instJob(int(ctx.params.id)), b = ctx.body || {};
+  if (!over) {
+    if (!isRec(u, j)) forbid();
+    if (j.status !== 'new') throw new HttpError(409, 'Only a call that is still New can be cancelled here. Ask the coordinator.');
+  }
+  if (!(JOB_MOVES[j.status] || []).includes('cancelled')) throw new HttpError(409, `This job cannot move from ${JOB_BASE[j.status] || j.status} to Cancelled.`);
+  const reason = str(b.reason, 1000); if (!reason) bad('Say why the job is cancelled.');
+  const note = str(b.sender_note, 500), mails = [];
+  tx(() => {
+    const t = now();
+    if (!moveJob(j, 'cancelled', { set: { cancel_reason: reason, sender_note: note || j.sender_note, cancelled_by: u.id, cancelled_at: t } })) throw new HttpError(409, 'This job changed; reload.');
+    q.run(`UPDATE inst_visits SET status='cancelled', cancel_reason=?, updated_at=? WHERE job_id=? AND status='booked' AND started_at IS NULL AND reported_at IS NULL`, `Job cancelled: ${reason}`, t, j.id);
+    clearMajor('inst_job', j.id);
+    for (const p of q.all(`SELECT id FROM inst_plans WHERE job_id=?`, j.id)) { clearMajor('inst_plan', p.id); clearMajor('inst_book', p.id); }
+    for (const v of q.all(`SELECT id FROM inst_visits WHERE job_id=?`, j.id)) clearMajor('inst_visit', v.id);
+    for (const l of q.all(`SELECT id FROM inst_job_lines WHERE job_id=?`, j.id)) clearMajor('inst_line', l.id);
+    jobEvent(j.id, 'cancelled', { user: u, note: reason });
+    log(u, 'inst_job_cancelled', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)}: ${reason}` });
+    const nj = instJob(j.id), cl = clinicById(j.clinic_id);
+    if (j.taken_by && j.taken_by !== u.id) keepMail(mails, instNotify([j.taken_by], 'inst_job', `${jobNo(j.id)} was cancelled: ${cl.name}`, reason, instLink.job(j.id), u.id, { deferEmail: true, entity: ['inst_job', j.id] }));
+    tellSender(nj, `Call cancelled: ${jobNo(j.id)}`, note, u, mails);
+  });
+  sendLater(mails);
+  return { id: j.id, ok: true };
+});
+
+// POST /api/inst/jobs/:id/again (Eng, Over; Idem): "Same problem again" on a finished job: a new job with follow_up_of, the same clinic and
+// devices, and an empty request list to fill. Made by an engineer it is his to check (R-8); by oversight it is New for every engineer.
+route('POST', '/api/inst/jobs/:id/again', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  return idem(ctx, 'inst_job', () => {
+    const old = instJob(int(ctx.params.id));
+    if (!JOB_FINAL.includes(old.status)) throw new HttpError(409, 'This job is still open. Add the request to it instead.');
+    const cl = clinicForWrite(old.clinic_id), eng = isEngineer(u, 'inst_jobs'), t = now(), kind = old.kind === 'site_visit' ? 'repair' : old.kind;
+    const devs = q.all(`SELECT jd.device_id FROM inst_job_devices jd JOIN inst_devices d ON d.id=jd.device_id WHERE jd.job_id=? AND jd.removed_at IS NULL AND d.voided_at IS NULL
+      AND d.merged_into IS NULL AND d.clinic_id=? ORDER BY jd.device_id`, old.id, cl.id).map((r) => r.device_id);
+    const projectId = old.project_id && q.get(`SELECT 1 FROM inst_project_links WHERE project_id=? AND clinic_id=?`, old.project_id, cl.id) ? old.project_id : null;
+    const id = insertJob(u, { kind, origin: 'follow_up', clinic_id: cl.id, project_id: projectId, follow_up_of: old.id, title: `${JOB_KINDS[kind]} — ${cl.name}`, urgency: old.urgency,
+      caller_name: old.caller_name, caller_phone: old.caller_phone, best_time: old.best_time, created_by: u.id, status: eng ? 'checking' : 'new', ...(eng ? { taken_by: u.id, taken_at: t } : {}) }, devs, []);
+    jobEvent(id, 'created', { user: u, note: `Same problem again as ${jobNo(old.id)}` });
+    jobEvent(old.id, 'followed_up', { user: u, note: `Same problem again: ${jobNo(id)}` });
+    log(u, 'inst_job_created', { entity_type: 'inst_job', entity_id: id, department_id: instHomeId(), detail: `${jobNo(id)} same problem again as ${jobNo(old.id)}` });
+    const mails = [];
+    tellNewJob(u, { id, urgency: old.urgency }, cl, `Same problem again as ${jobNo(old.id)}`, mails, { engineer: eng, rec: false });
+    return { body: { id, no: jobNo(id), status: eng ? 'checking' : 'new' }, after: () => sendLater(mails) };
+  });
 });
 
 // ---- the Installation demo (spec 12.2 T3, R-5, R-13): only with `--demo --inst-demo`, once (inst_demo_v1). Plain --demo and every 1.2 test see none

@@ -129,7 +129,7 @@ test('register routes need Clinics & devices: with only Jobs on, Jobs answers an
   await admin.req('PATCH', `/api/departments/${INST}`, { modules: [...BASE_INST_MODS, 'inst_jobs'] });
   assert.deepEqual(mods(INST), [...BASE_INST_MODS, 'inst_jobs']);
   const home = await mona.req('GET', '/api/inst/home');
-  assert.equal(home.status, 200); assert.deepEqual(home.json, { sections: {} });
+  assert.equal(home.status, 200); assert.deepEqual(Object.keys(home.json), ['sections']); // Task 9 fills the sections
   assert.equal((await admin.req('GET', '/api/inst/home')).status, 200, 'the coordinator can use every tool');
   for (const who of [rec, acc]) {
     const r = await who.req('GET', '/api/inst/home');
