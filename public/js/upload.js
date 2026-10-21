@@ -79,6 +79,9 @@ export async function uploadFile(file, target, params, onProgress) {
   if (file.size <= PIECE) return xhrUpload((target === 'media' ? '/api/mkt/upload?' : '/api/upload?') + q, file, onProgress);
   return pieceUpload(file, target, Object.fromEntries(q), onProgress); // the params as text, exactly what the direct route would read
 }
+// Installation 1.6 Task 8: a phone photo always goes up through the pieces route (one piece for any photo), so a weak signal pauses and
+// resumes it from what the server has, with the same retries, instead of starting again. target: a photo store's ('inst_photo').
+export const uploadPhoto = (file, target, params, onProgress) => pieceUpload(file, target, params, onProgress);
 // Uploads that failed for good are cancelled on the server; one that could not be told (offline) is cancelled at the next big upload, so
 // it never holds one of the 3 places for a day. Remembered per browser; storage that throws only loses that convenience.
 const DEAD_KEY = 'df_dead_uploads';

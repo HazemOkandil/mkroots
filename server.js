@@ -1383,7 +1383,7 @@ function stagePreview(templateId, startDay) {
 // email; it runs after the caller's write. Hooks are registered in one place, below.
 const PROGRESS_HOOKS = []; // (l, p, prev, next, user) => void | (() => void)
 const START_HOOKS = []; // (p, user, how: 'phase' | 'progress') => void | (() => void)
-const qaHooks = { calls: [], fail: false, failHook: '', write: false }; // only ever used when QA
+const qaHooks = { calls: [], fail: false, failHook: '', write: false, failJob: '', backup: false }; // only ever used when QA
 // Runs one hook inside its own savepoint (inside or outside a tx(); a hook may itself call tx(), which then nests as a savepoint). A hook
 // that throws has its writes rolled back, is logged (console and an activity row 'hook_failed' whose detail names the hook, ruling F17,
 // with the project and department when given, review M5) and returns undefined: the save that called it never fails.
@@ -1521,6 +1521,9 @@ if (QA) { // test-only (ruling F27): what the recording hook saw, and switches t
     if (b.fail !== undefined) qaHooks.fail = !!b.fail;
     if (b.fail_hook !== undefined) qaHooks.failHook = str(b.fail_hook, 100);
     if (b.write !== undefined) qaHooks.write = !!b.write;
+    // Task 8: the scheduler's switches. fail_job: the named job fails as its own error; backup: the clean-up waits as for a running backup.
+    if (b.fail_job !== undefined) qaHooks.failJob = str(b.fail_job, 100);
+    if (b.backup !== undefined) qaHooks.backup = !!b.backup;
     return { ok: true };
   });
 }
@@ -1540,6 +1543,25 @@ const clockHM = (d) => `${String(d.getHours()).padStart(2, '0')}:${String(d.getM
 // A job without a valid time never runs. Days and times are text in a fixed format, so they compare as text.
 const jobDue = ({ at, days, today, time, last, workDay }) => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(at ?? '')) && time >= at
   && !(last && last >= today) && (days !== 'work' || workDay);
+// One tick over the jobs (Task 8, Task 2 review M1). A job that is due and not held is marked for today BEFORE it runs, so it never runs
+// twice for one day, even when it fails or is still busy. Each job has its own try/catch, and a promise it returns has its rejection
+// caught: one job's error (thrown or rejected) is reported and never stops the others. A held job is neither run nor marked, so a later
+// tick runs it. workDay() is asked only of a working-days job. Returns the names that ran.
+function runDueJobs(jobs, { today, time, workDay, get, put, run, report }) {
+  const ran = [];
+  for (const job of jobs) {
+    try {
+      const key = `site_job_${job.name}_last`;
+      if (!jobDue({ at: job.at(), days: job.days, today, time, last: get(key, ''), workDay: job.days === 'work' ? workDay() : true })) continue;
+      if (job.hold && job.hold()) continue;
+      put(key, today);
+      ran.push(job.name);
+      const r = run(job);
+      if (r && typeof r.then === 'function') r.then(null, (e) => report(job.name, e));
+    } catch (e) { report(job.name, e); }
+  }
+  return ran;
+}
 // <<< site-schedule
 const SCHED_MS = schedMs(process.env.SCHED_MS);
 const SCHED_JOBS = Object.create(null); // by name, in registration order
@@ -1550,26 +1572,23 @@ function registerJob(name, spec) {
   if (typeof spec.at !== 'function' || typeof spec.run !== 'function') throw new Error(`Scheduler: the job ${name} needs at() and run().`);
   SCHED_JOBS[name] = { name, at: spec.at, days: spec.days === 'work' ? 'work' : 'all', run: spec.run, hold: spec.hold || null };
 }
+// Runs one job now. On a QA server the switch fail_job (POST /api/test/hook-log) makes the named job fail as its own error, so the tests can
+// see that a tick carries on and that the one-job test route answers it as a 500.
+function runJobNow(job, now) {
+  if (QA && qaHooks.failJob && qaHooks.failJob === job.name) throw new Error('made to fail by the QA switch fail_job');
+  return job.run(now);
+}
 function schedulerTick(now = new Date()) {
-  const today = localDay(now), time = clockHM(now), ran = [];
-  for (const job of Object.values(SCHED_JOBS)) {
-    try {
-      const key = `site_job_${job.name}_last`;
-      if (!jobDue({ at: job.at(), days: job.days, today, time, last: getSet(key, ''), workDay: isWorkDay(today) })) continue;
-      if (job.hold && job.hold()) continue;
-      putSet(key, today);
-      ran.push(job.name);
-      const r = job.run(now);
-      if (r && typeof r.then === 'function') r.catch((e) => console.error(`  Scheduled job ${job.name} failed: ${(e && e.message) || e}`));
-    } catch (e) { console.error(`  Scheduled job ${job.name} failed: ${(e && e.message) || e}`); }
-  }
-  return ran;
+  const today = localDay(now);
+  return runDueJobs(Object.values(SCHED_JOBS), { today, time: clockHM(now), workDay: () => isWorkDay(today), get: getSet, put: putSet,
+    run: (job) => runJobNow(job, now), report: (name, e) => console.error(`  Scheduled job ${name} failed: ${(e && e.message) || e}`) });
 }
 // The 03:30 clean-up (Site spec 17.8): later sections push their steps here (idem keys, unattached photos). Each step has its own
-// try/catch. Like the hourly sweep's deletions, it waits while a backup is copying the uploads (hold), and runs on a later tick.
+// try/catch. Like the hourly sweep's deletions, it waits while a backup is copying the uploads (hold), and runs on a later tick. On a QA
+// server the switch backup (POST /api/test/hook-log) stands for a running backup (a test copy never backs up).
 const CLEANUPS = []; // (now: Date) => void
 registerJob('cleanup', {
-  at: () => '03:30', days: 'all', hold: () => backupRunning,
+  at: () => '03:30', days: 'all', hold: () => backupRunning || (QA && qaHooks.backup),
   run: (now) => { for (const c of CLEANUPS) { try { c(now); } catch (e) { console.error(`  Clean-up (${c.name || 'step'}) failed: ${e.message}`); } } },
 });
 
@@ -1619,8 +1638,282 @@ function idem(ctx, entityType, fn) {
 CLEANUPS.push(function idemKeys(now) {
   q.run(`DELETE FROM idem_keys WHERE created_at < ?`, new Date(new Date(now).getTime() - 30 * 864e5).toISOString());
 });
+
+// ---- the photo store (Site spec 17.5 Photos and 17.8 clean-up; Installation spec 4.4 inst_photos, 4.8 Photos, 10.3, 11.3 Site changes 1
+// and 9; Installation Task 8). One set of handlers, given the table and the access rules, so site_photos (Site 1.3) and inst_photos share them.
+// What a photo is: by its extension (.jpg .jpeg .png .webp .heic .heif) and, for JPEG, PNG and WebP, by its first bytes. Before a photo is
+// kept, every place a phone writes location (and other camera data) is removed (spec 10.3: "no GPS"); the time it was taken comes from the
+// phone as a field. The file name on disk is made here and never leaves the server: replies carry ids, files are read through the routes.
+// >>> photo-meta (pure, no server state: tests/unit/photo-meta.test.mjs runs this block from the source)
+const PHOTO_EXT = ['.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
+const PHOTO_MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.heic': 'image/heic', '.heif': 'image/heif' };
+const PNG_SIG = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const isJpegExt = (ext) => ext === '.jpg' || ext === '.jpeg';
+function photoMagicOk(b, ext) {
+  if (isJpegExt(ext)) return b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  if (ext === '.png') return b.length > 8 && PNG_SIG.every((x, i) => b[i] === x);
+  if (ext === '.webp') return b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP';
+  return ext === '.heic' || ext === '.heif'; // no first bytes to check (spec); stripPhotoMeta reads their boxes
+}
+// JPEG: every APP1 (Exif, XMP) and APP13 (IPTC) segment is left out; the rest, from the start of the scan on, is kept as it is.
+function stripJpeg(b) {
+  if (!(b[0] === 0xff && b[1] === 0xd8)) return null;
+  const keep = [b.subarray(0, 2)];
+  for (let i = 2; i < b.length;) {
+    if (b[i] !== 0xff || i + 1 >= b.length) return null;
+    const m = b[i + 1];
+    if (m === 0xff) { i++; continue; } // a fill byte
+    if (m === 0xd9) { keep.push(b.subarray(i, i + 2)); return Buffer.concat(keep); } // the end, with no image: kept as it was
+    if ((m >= 0xd0 && m <= 0xd7) || m === 0x01) { keep.push(b.subarray(i, i + 2)); i += 2; continue; }
+    if (i + 4 > b.length) return null;
+    const len = b.readUInt16BE(i + 2);
+    if (len < 2 || i + 2 + len > b.length) return null;
+    if (m === 0xda) { keep.push(b.subarray(i)); return Buffer.concat(keep); } // the scan: the image data to the end
+    if (m !== 0xe1 && m !== 0xed) keep.push(b.subarray(i, i + 2 + len));
+    i += 2 + len;
+  }
+  return null; // never reached the image
+}
+// PNG: the eXIf chunk and the text chunks (tEXt, zTXt, iTXt: XMP lives there) are left out; every other chunk is kept whole.
+const PNG_DROP = ['eXIf', 'tEXt', 'zTXt', 'iTXt'];
+function stripPng(b) {
+  if (!(b.length > 8 && PNG_SIG.every((x, i) => b[i] === x))) return null;
+  const keep = [b.subarray(0, 8)];
+  for (let i = 8; i + 12 <= b.length;) {
+    const len = b.readUInt32BE(i), type = b.toString('latin1', i + 4, i + 8), next = i + 12 + len;
+    if (next > b.length) return null;
+    if (!PNG_DROP.includes(type)) keep.push(b.subarray(i, next));
+    if (type === 'IEND') return Buffer.concat(keep);
+    i = next;
+  }
+  return null; // no IEND: cut short
+}
+// WebP: the EXIF and 'XMP ' chunks are left out, their two VP8X flags cleared and the RIFF size written again.
+function stripWebp(b) {
+  if (!(b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP')) return null;
+  const end = Math.min(b.length, 8 + b.readUInt32LE(4)), keep = [];
+  for (let i = 12; i < end;) {
+    if (i + 8 > end) return null;
+    const type = b.toString('latin1', i, i + 4), len = b.readUInt32LE(i + 4);
+    if (i + 8 + len > end) return null;
+    const next = Math.min(end, i + 8 + len + (len & 1));
+    if (type !== 'EXIF' && type !== 'XMP ') { const c = Buffer.from(b.subarray(i, next)); if (type === 'VP8X' && len >= 1) c[8] &= ~0x0c; keep.push(c); }
+    i = next;
+  }
+  if (!keep.length) return null;
+  const body = Buffer.concat(keep), head = Buffer.alloc(12);
+  head.write('RIFF', 0, 'latin1'); head.writeUInt32LE(body.length + 4, 4); head.write('WEBP', 8, 'latin1');
+  return Buffer.concat([head, body]);
+}
+// HEIC/HEIF (ISO base media boxes): the bytes of the Exif item and of any XMP item (a 'mime' item of RDF/XML) are overwritten with zeros
+// where they lie, so every box, offset and the image itself stay exactly as they were. A file whose boxes cannot be read is not a photo.
+function heifBoxes(b, start, end) {
+  const out = [];
+  let i = start;
+  while (i < end) {
+    if (i + 8 > end) return null;
+    let size = b.readUInt32BE(i), body = i + 8;
+    const type = b.toString('latin1', i + 4, i + 8);
+    if (size === 1) { if (i + 16 > end) return null; const big = b.readBigUInt64BE(i + 8); if (big > BigInt(end - i)) return null; size = Number(big); body = i + 16; }
+    else if (size === 0) size = end - i;
+    if (size < body - i || i + size > end) return null;
+    out.push({ type, body, end: i + size });
+    i += size;
+  }
+  return out;
+}
+function stripHeif(b) {
+  const top = heifBoxes(b, 0, b.length);
+  if (!top || !top.length || top[0].type !== 'ftyp') return null;
+  const meta = top.find((x) => x.type === 'meta'); if (!meta) return null;
+  const inner = heifBoxes(b, meta.body + 4, meta.end); if (!inner) return null;
+  const iinf = inner.find((x) => x.type === 'iinf'), iloc = inner.find((x) => x.type === 'iloc'), idat = inner.find((x) => x.type === 'idat');
+  if (!iinf || !iloc || iinf.body + 8 > iinf.end || iloc.body + 8 > iloc.end) return null;
+  const infes = heifBoxes(b, iinf.body + (b[iinf.body] === 0 ? 6 : 8), iinf.end); if (!infes) return null;
+  const drop = new Set();
+  for (const e of infes) {
+    const v = b[e.body];
+    if (e.type !== 'infe' || v < 2 || e.body + 12 > e.end) continue;
+    let p = e.body + 4;
+    const id = v === 2 ? b.readUInt16BE(p) : b.readUInt32BE(p); p += (v === 2 ? 2 : 4) + 2;
+    const type = b.toString('latin1', p, p + 4); p += 4;
+    if (type === 'Exif') drop.add(id);
+    else if (type === 'mime') { // item_name, then content_type, both ending in a zero byte
+      const z = b.indexOf(0, p); if (z < 0 || z >= e.end) return null;
+      const z2 = b.indexOf(0, z + 1), ct = b.toString('latin1', z + 1, z2 < 0 || z2 > e.end ? e.end : z2);
+      if (/xml|rdf/i.test(ct)) drop.add(id);
+    }
+  }
+  const out = Buffer.from(b);
+  const v = b[iloc.body];
+  let p = iloc.body + 4;
+  const os = b[p] >> 4, ls = b[p] & 15, bs = b[p + 1] >> 4, xs = v === 1 || v === 2 ? b[p + 1] & 15 : 0; p += 2;
+  if ([os, ls, bs, xs].some((s) => ![0, 4, 8].includes(s))) return null;
+  const rd = (n) => { let x = 0; for (let k = 0; k < n; k++) x = x * 256 + b[p + k]; p += n; return x; };
+  const fits = (n) => p + n <= iloc.end;
+  if (!fits(v < 2 ? 2 : 4)) return null;
+  const count = rd(v < 2 ? 2 : 4);
+  for (let k = 0; k < count; k++) {
+    if (!fits((v < 2 ? 2 : 4) + (v === 1 || v === 2 ? 2 : 0) + 2 + bs + 2)) return null;
+    const id = rd(v < 2 ? 2 : 4), how = v === 1 || v === 2 ? rd(2) & 15 : 0; rd(2);
+    const base = rd(bs), extents = rd(2);
+    for (let e = 0; e < extents; e++) {
+      if (!fits(xs + os + ls)) return null;
+      rd(xs); const off = rd(os), len = rd(ls);
+      if (!drop.has(id)) continue;
+      const from = (how === 1 ? (idat ? idat.body : NaN) : 0) + base + off;
+      if (how > 1 || !(len > 0) || !Number.isSafeInteger(from) || from + len > b.length) return null;
+      out.fill(0, from, from + len);
+    }
+  }
+  return out;
+}
+// The photo with its location and camera data removed, or null when it is not a photo of the kind its name says.
+function stripPhotoMeta(b, ext) {
+  if (isJpegExt(ext)) return stripJpeg(b);
+  if (ext === '.png') return stripPng(b);
+  if (ext === '.webp') return stripWebp(b);
+  if (ext === '.heic' || ext === '.heif') return stripHeif(b);
+  return null;
+}
+// <<< photo-meta
+// SITE_PHOTO_MB (env, default 15): the largest photo, in MB. Phones send shrunk photos of about 300-500 KB (spec 10.3).
+const SITE_PHOTO_MB = (() => { const n = Number(process.env.SITE_PHOTO_MB); return Number.isFinite(n) && n > 0 ? Math.min(200, n) : 15; })();
+const PHOTO_NOT_FOUND = 'Photo not found.', PHOTO_FAKE = 'This file is not the photo it says it is.', THUMB_MAX = 300 * 1024;
+const NEVER_ATTACHED = 'Never attached (30 days)', UNATTACHED_DAYS = 30;
+// The photo stores by their /api/uploads target, so a photo can also go up in pieces (the 1.2 piece loop and its retries on a weak signal).
+const PHOTO_TARGETS = Object.create(null);
+// photoStore(cfg) -> { check, finish, upload, thumb, serve, del, attach, cleanup, row }. cfg:
+//   table, scopeCol (clinic_id | project_id), scopeParam (its query name), target (the /api/uploads target), entity (the idem and activity
+//   entity type), removedAction (the activity action of a removal), params (the query names an upload reads), maxMB;
+//   canUpload(u, scopeId, query) -> the scope id to store (throws 403/404/409/400: who may add a photo there; a merged scope gives its successor);
+//   canView(u, row) -> boolean (the item's people; an unattached photo its uploader and oversight); isOver(u) -> boolean (oversight);
+//   canDelete(u) -> boolean (the coordinator); extraCols(query, scopeId) -> the table's own columns; afterDelete(row, u, mails) (optional).
+function photoStore(cfg) {
+  const T = cfg.table, S = cfg.scopeCol, maxMB = cfg.maxMB || SITE_PHOTO_MB;
+  const byId = (id) => (id ? q.get(`SELECT * FROM ${T} WHERE id=?`, id) : null);
+  const filesOf = (r) => [r.stored_name, r.thumb_name].filter(Boolean).map((f) => path.join(UPLOAD_DIR, f));
+  const userName = (id) => (id ? (q.get(`SELECT name FROM users WHERE id=?`, id) || {}).name || '' : '');
+  const removedText = (r) => `Photo removed${r.deleted_by ? ` by ${userName(r.deleted_by)}` : ''}: ${r.delete_reason || ''}`;
+  // The checks of an upload, before a byte is read: who may add a photo where (403 before 400), the type by its name, the announced size.
+  function check(ctx, params, name, size) {
+    const raw = params[cfg.scopeParam];
+    const scopeId = cfg.canUpload(ctx.user, raw === undefined || raw === '' ? null : int(raw), params);
+    const original = typeof name === 'function' ? name() : name, ext = path.extname(original).toLowerCase();
+    if (!PHOTO_EXT.includes(ext)) bad('Use a JPEG, PNG, WebP or HEIC photo.');
+    assertUploadSize(size, maxMB);
+    return { target: cfg.target, scopeId, original, ext, mime: PHOTO_MIME[ext], extra: cfg.extraCols(params, scopeId) };
+  }
+  // Records a photo whose bytes are already at uploads/<stored> (in the caller's transaction): its first bytes, its structure, the location
+  // data removed (the file written again when anything was removed), its sha256, its row.
+  function finish(ctx, plan, stored) {
+    const full = path.join(UPLOAD_DIR, stored), raw = fs.readFileSync(full);
+    if (!raw.length) bad('The file is empty.');
+    if (!photoMagicOk(raw, plan.ext)) bad(PHOTO_FAKE);
+    const clean = stripPhotoMeta(raw, plan.ext); if (!clean) bad(PHOTO_FAKE);
+    if (!clean.equals(raw)) fs.writeFileSync(full, clean);
+    const o = { ...plan.extra, [S]: plan.scopeId, stored_name: stored, original_name: plan.original, mime: plan.mime, size: clean.length,
+      sha256: crypto.createHash('sha256').update(clean).digest('hex'), uploaded_by: ctx.user.id, created_at: now() };
+    const k = Object.keys(o);
+    return { id: Number(q.run(`INSERT INTO ${T} (${k.join(',')}) VALUES (${k.map(() => '?').join(',')})`, ...k.map((x) => o[x])).lastInsertRowid) };
+  }
+  const store = {
+    check, finish, params: cfg.params, row: byId, removedText,
+    // POST (raw body, x-file-name; Idem). The file is written first, then the row inside idem(); a refusal, or a replay of an item already
+    // saved (its first copy's answer is given again), leaves no file behind.
+    async upload(ctx) {
+      const plan = check(ctx, pickParams(new URL(ctx.req.url, 'http://x').searchParams, cfg.params), () => uploadName(ctx.req, 'photo.jpg'), declaredSize(ctx.req));
+      const stored = storedName(plan), dest = path.join(UPLOAD_DIR, stored);
+      const size = await saveUpload(ctx, dest, maxMB * 1048576, `This photo is larger than ${maxMB} MB.`); if (size === null) return null;
+      try {
+        if (!size) bad('The file is empty.');
+        return idem(ctx, cfg.entity, () => finish(ctx, plan, stored));
+      } finally { if (!q.get(`SELECT 1 FROM ${T} WHERE stored_name=?`, stored)) fs.rm(dest, () => {}); }
+    },
+    // POST /:id/thumb (the uploader): a JPEG of at most 300 KB, once only, while the photo is not attached (spec 4.8). The row is claimed
+    // first (guarded), then the file is written; a failed write gives the claim back.
+    async thumb(ctx) {
+      const r = byId(int(ctx.params.id)); if (!r) notFound(PHOTO_NOT_FOUND);
+      if (r.uploaded_by !== ctx.user.id || !cfg.canView(ctx.user, r)) forbid('Only the person who took the photo can add its thumbnail.');
+      if (r.deleted_at) notFound(PHOTO_NOT_FOUND);
+      const once = () => { throw new HttpError(409, 'The thumbnail is already there.'); };
+      if (r.thumb_name || r.attached_type) once();
+      const big = () => new HttpError(413, 'The thumbnail is larger than 300 KB.');
+      const announced = declaredSize(ctx.req); if (announced != null && announced > THUMB_MAX) throw big();
+      let buf; try { buf = await readBody(ctx.req, THUMB_MAX); } catch (e) { throw e instanceof HttpError && e.status === 413 ? big() : e; }
+      const clean = photoMagicOk(buf, '.jpg') ? stripPhotoMeta(buf, '.jpg') : null; if (!clean) bad('The thumbnail must be a JPEG.');
+      const name = 'th-' + r.stored_name.replace(/\.[^.]+$/, '') + '.jpg';
+      if (!q.run(`UPDATE ${T} SET thumb_name=? WHERE id=? AND thumb_name='' AND attached_type IS NULL AND deleted_at IS NULL`, name, r.id).changes) once();
+      try { fs.writeFileSync(path.join(UPLOAD_DIR, name), clean); } catch (e) { q.run(`UPDATE ${T} SET thumb_name='' WHERE id=?`, r.id); throw e; }
+      return { ok: true };
+    },
+    // GET /:id/view|thumb|download: the people of the item it is attached to (cfg.canView). A removed photo is 404 (oversight is told who
+    // removed it and why). fileHeaders and Cache-Control: private, no-store for all three.
+    serve(ctx, mode) {
+      const r = byId(int(ctx.params.id)); if (!r) notFound(PHOTO_NOT_FOUND);
+      if (!cfg.canView(ctx.user, r)) forbid('You do not have access to this photo.');
+      if (r.deleted_at) notFound(cfg.isOver(ctx.user) ? removedText(r) : PHOTO_NOT_FOUND);
+      const thumb = mode === 'thumb', file = thumb ? r.thumb_name : r.stored_name; if (!file) notFound('No preview.');
+      const full = path.join(UPLOAD_DIR, file); if (!fs.existsSync(full)) notFound('The file is missing from disk.');
+      const ext = path.extname(r.stored_name).toLowerCase(), name = r.original_name || `photo-${r.id}${ext}`;
+      ctx.res.writeHead(200, { ...(thumb ? fileHeaders('image/jpeg', 'preview.jpg', 'view') : fileHeaders(r.mime || PHOTO_MIME[ext] || 'application/octet-stream', name, mode)),
+        'Content-Length': fs.statSync(full).size, 'Cache-Control': 'private, no-store' });
+      streamTo(fs.createReadStream(full), ctx.res);
+      return null;
+    },
+    // DELETE /:id (the coordinator), {reason 1-300}: the file and its thumbnail go; the row stays with who, when and why (spec 1.3, 4.8).
+    del(ctx) {
+      const u = ctx.user, r = byId(int(ctx.params.id)); if (!r) notFound(PHOTO_NOT_FOUND);
+      if (!cfg.canDelete(u)) forbid('Only the coordinator can remove a photo.');
+      const reason = str(ctx.body.reason, 400); if (!reason) bad('Say why the photo is removed.');
+      if (reason.length > 300) bad('The reason can be at most 300 characters.');
+      if (r.deleted_at) throw new HttpError(409, 'This photo was already removed.');
+      try { for (const f of filesOf(r)) fs.rmSync(f, { force: true, maxRetries: 3 }); }
+      catch (e) { console.error(`  Could not remove photo ${r.id}: ${e.message}`); throw new HttpError(409, 'The photo file could not be removed. Try again in a moment.'); }
+      const mails = [];
+      tx(() => {
+        q.run(`UPDATE ${T} SET deleted_by=?, deleted_at=?, delete_reason=? WHERE id=? AND deleted_at IS NULL`, u.id, now(), reason, r.id);
+        log(u, cfg.removedAction, { entity_type: cfg.entity, entity_id: r.id, project_id: r.project_id || null, detail: `${r.original_name || 'photo'}: ${reason}` });
+        if (cfg.afterDelete) cfg.afterDelete(r, u, reason, mails);
+      });
+      sendLater(mails);
+      return { ok: true };
+    },
+    // Attaching (the A7 way), inside the item's transaction: each id must be a photo the caller uploaded, of the same scope, not attached and
+    // not removed; anything else is 400 "Photo not found." and the item's transaction rolls back. Returns the ids.
+    attach(ids, userId, scopeId, type, itemId) {
+      if (ids === undefined || ids === null) return [];
+      if (!Array.isArray(ids)) bad(PHOTO_NOT_FOUND);
+      const list = ids.map((x) => (typeof x === 'number' || (typeof x === 'string' && /^\d+$/.test(x)) ? int(x) : 0));
+      if (list.some((x) => !(x > 0)) || new Set(list).size !== list.length) bad(PHOTO_NOT_FOUND);
+      for (const pid of list) {
+        if (!q.run(`UPDATE ${T} SET attached_type=?, attached_id=? WHERE id=? AND uploaded_by=? AND ${S}=? AND attached_type IS NULL AND deleted_at IS NULL`,
+          type, itemId, pid, userId, scopeId).changes) bad(PHOTO_NOT_FOUND);
+      }
+      return list;
+    },
+    // The 03:30 clean-up (spec 11.3 Site change 9): the files of photos still unattached 30 days after they arrived are removed; each row
+    // stays with deleted_at (the job's now), deleted_by NULL and "Never attached (30 days)". Attached photos are never touched; nothing else
+    // is written. A file that cannot be removed leaves its row as it was, for the next night.
+    cleanup(now) {
+      const t = new Date(now), before = new Date(t.getTime() - UNATTACHED_DAYS * 864e5).toISOString();
+      let n = 0;
+      for (const r of q.all(`SELECT * FROM ${T} WHERE attached_type IS NULL AND deleted_at IS NULL AND created_at < ? AND created_at GLOB ?`, before, ISO_TIME)) {
+        try {
+          for (const f of filesOf(r)) fs.rmSync(f, { force: true, maxRetries: 3 });
+          n += Number(q.run(`UPDATE ${T} SET deleted_at=?, deleted_by=NULL, delete_reason=? WHERE id=? AND attached_type IS NULL AND deleted_at IS NULL`, t.toISOString(), NEVER_ATTACHED, r.id).changes);
+        } catch (e) { console.error(`  Clean-up: photo ${r.id} (${T}) was not removed: ${e.message}`); }
+      }
+      if (n) console.log(`  Clean-up: the files of ${n} photo(s) never attached for ${UNATTACHED_DAYS} days were removed (${T}).`);
+      return n;
+    },
+  };
+  if (cfg.target) PHOTO_TARGETS[cfg.target] = store;
+  return store;
+}
 if (QA) { // test-only (Site spec 17.5, Installation spec 11.3 change 5): run one job, or one tick, as if the clock read `now`
-  route('POST', '/api/test/site-jobs', (ctx) => {
+  // A job's own error (thrown, or a rejected promise) is answered as the 500 it is (Task 2 review M3); `hold` does not apply here.
+  route('POST', '/api/test/site-jobs', async (ctx) => {
     if (!isOversight(ctx.user)) forbid();
     const b = ctx.body, at = (v) => {
       const t = v === undefined || v === null || v === '' ? new Date() : new Date(String(v));
@@ -1630,7 +1923,7 @@ if (QA) { // test-only (Site spec 17.5, Installation spec 11.3 change 5): run on
     if (b.tick !== undefined) return { ran: schedulerTick(at(b.tick)) };
     const job = typeof b.job === 'string' ? SCHED_JOBS[b.job] : undefined;
     if (!job) bad('Unknown job.');
-    job.run(at(b.now));
+    await runJobNow(job, at(b.now));
     return { ok: true, job: job.name };
   });
 }
@@ -2574,8 +2867,6 @@ function deviceForWrite(id) {
   if (dv.merged_into) throw new HttpError(409, `This device was merged into ${deviceNo(dv.merged_into)}.`);
   return dv;
 }
-// Task 8 brings the photos; until then no photo can be attached, so any photo id is "not found" (the A7 answer).
-const noPhotosYet = (ids) => { if (ids !== undefined && ids !== null && (!Array.isArray(ids) || ids.length)) bad('Photo not found.'); };
 
 // -- warranties
 const W_FIELDS = ['kind', 'provider', 'basis', 'start_date', 'months', 'end_date', 'scope', 'terms', 'agent_only', 'needs_activation', 'activated_on', 'reference'];
@@ -2832,7 +3123,7 @@ route('POST', '/api/inst/devices', (ctx) => {
     const b = ctx.body;
     if (b.clinic_id === undefined || b.clinic_id === null || b.clinic_id === '') bad('Fill in the clinic.');
     const cl = clinicForWrite(int(b.clinic_id));
-    noPhotosYet(b.photo_ids);
+    photoIdsAtMost(b.photo_ids, 2); // the nameplate photos (spec 4.8), attached below once the device has its id
     const { row } = validateDevice(b, { mode: 'manual', clinic: cl, reason: str(b.reason, 1000) });
     const projectId = projectRefOk(b.project_id, cl.id);
     const dup = dupDecision(b, row);
@@ -2850,7 +3141,9 @@ route('POST', '/api/inst/devices', (ctx) => {
     const t = now();
     const id = insertRow('inst_devices', { ...row, clinic_id: cl.id, project_id: projectId, ...dup, source: 'manual', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
     const cca = str(b.client_created_at, 40) || null;
-    deviceEvent(id, 'added', { user: u, client_created_at: cca, note: dup.possible_dup_of ? `Possible duplicate of ${deviceNo(dup.possible_dup_of)}: ${dup.possible_dup_reason}` : old ? `Replaces ${deviceNo(old.id)}` : '' });
+    const pids = INST_PHOTOS.attach(b.photo_ids, u.id, cl.id, 'device', id);
+    deviceEvent(id, 'added', { user: u, client_created_at: cca, detail: pids.length ? { photo_ids: pids } : null,
+      note: dup.possible_dup_of ? `Possible duplicate of ${deviceNo(dup.possible_dup_of)}: ${dup.possible_dup_reason}` : old ? `Replaces ${deviceNo(old.id)}` : '' });
     if (old) {
       const set = { status: 'replaced', status_note: replaceReason, replaced_by_id: id, updated_by: u.id, updated_at: stampAfter(old.updated_at) };
       updateRow('inst_devices', old.id, set);
@@ -2864,7 +3157,7 @@ route('POST', '/api/inst/devices', (ctx) => {
   });
 });
 
-// GET /api/inst/devices/:id (5.12): the device, its warranties with their words, its history (paged), sub-devices, jobs. Photos and papers: Tasks 7-8.
+// GET /api/inst/devices/:id (5.12): the device, its warranties with their words, its history (paged), sub-devices, jobs, papers (Task 7) and photos (Task 8).
 route('GET', '/api/inst/devices/:id', (ctx) => {
   const u = ctx.user; instReg(u);
   const dv = deviceById(int(ctx.params.id));
@@ -2890,7 +3183,7 @@ route('GET', '/api/inst/devices/:id', (ctx) => {
     duplicate_of: dv.possible_dup_of ? { id: dv.possible_dup_of, no: deviceNo(dv.possible_dup_of) } : null,
     project: dv.project_id ? q.get(`SELECT id, name FROM projects WHERE id=?`, dv.project_id) || null : null,
     jobs: q.all(`SELECT j.id, j.kind, j.title, j.status, j.created_at FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? ORDER BY j.id DESC LIMIT 50`, dv.id).map((j) => ({ ...j, no: jobNo(j.id) })),
-    photos: [], papers: instPapers(u, { type: 'device', id: dv.id }, 1).papers, // photos: Task 8
+    photos: instPhotoList(`p.attached_type='device' AND p.attached_id=?`, [dv.id]), papers: instPapers(u, { type: 'device', id: dv.id }, 1).papers,
     can_oversee: instAdmin(u),
   };
 });
@@ -2933,21 +3226,26 @@ route('POST', '/api/inst/devices/:id/verify', (ctx) => {
   const u = ctx.user; instReg(u);
   return idem(ctx, 'inst_device', () => {
     const b = ctx.body, dv = deviceForWrite(int(ctx.params.id));
-    noPhotosYet(b.photo_ids);
-    const note = str(b.note, 2000);
+    photoIdsAtMost(b.photo_ids, 2);
+    const note = str(b.note, 2000), today = localDay();
     let visit = null;
     if (b.visit_id !== undefined && b.visit_id !== null && b.visit_id !== '') {
       const v = q.get(`SELECT v.*, j.clinic_id FROM inst_visits v JOIN inst_jobs j ON j.id=v.job_id WHERE v.id=?`, int(b.visit_id));
-      const today = localDay();
       if (v && v.clinic_id === dv.clinic_id && bookedOn(u.id, v.id, ['booked', 'went'])
         && (v.status === 'on_site' || (v.reported_at && localDay(new Date(v.reported_at)) === today))) visit = v;
     }
-    if (visit) {
+    const pids = INST_PHOTOS.attach(b.photo_ids, u.id, dv.clinic_id, 'device', dv.id);
+    const detail = pids.length ? { photo_ids: pids } : null;
+    // Task 8 (4.8): from the office, a nameplate photo taken with the camera (not picked from the gallery) and uploaded today also verifies
+    const plate = !visit && pids.length ? q.all(`SELECT id, created_at FROM inst_photos WHERE id IN (SELECT value FROM json_each(?)) AND step='nameplate' AND source='camera'`, JSON.stringify(pids))
+      .find((p) => localDay(new Date(p.created_at)) === today) : null;
+    if (visit || plate) {
       const t = stampAfter(dv.updated_at);
-      updateRow('inst_devices', dv.id, { verified_by: u.id, verified_at: now(), verified_how: 'visit', verified_visit_id: visit.id, updated_by: u.id, updated_at: t });
-      deviceEvent(dv.id, 'verified', { user: u, visit_id: visit.id, job_id: visit.job_id, note: note || 'Details checked on site', source: 'visit' });
-    } else deviceEvent(dv.id, 'checked_no_visit', { user: u, note: note || 'Checked (no visit)' });
-    return { ok: true, id: dv.id, verified: !!visit };
+      updateRow('inst_devices', dv.id, { verified_by: u.id, verified_at: now(), verified_how: visit ? 'visit' : 'nameplate', verified_visit_id: visit ? visit.id : null, updated_by: u.id, updated_at: t });
+      if (visit) deviceEvent(dv.id, 'verified', { user: u, visit_id: visit.id, job_id: visit.job_id, note: note || 'Details checked on site', source: 'visit', detail });
+      else deviceEvent(dv.id, 'verified', { user: u, note: note || 'Details checked from a nameplate photo', detail });
+    } else deviceEvent(dv.id, 'checked_no_visit', { user: u, note: note || 'Checked (no visit)', detail });
+    return { ok: true, id: dv.id, verified: !!(visit || plate) };
   });
 });
 
@@ -3028,9 +3326,10 @@ route('POST', '/api/inst/devices/:id/notes', (ctx) => {
     const note = typeof b.note === 'string' ? b.note.trim() : '';
     if (!note) bad('Write the note.');
     if (note.length > 2000) bad('A note can be at most 2000 characters.');
-    if (b.photo_ids !== undefined && b.photo_ids !== null && (!Array.isArray(b.photo_ids) || b.photo_ids.length > 4)) bad('Attach at most 4 photos.');
-    noPhotosYet(b.photo_ids);
-    const id = deviceEvent(dv.id, 'note', { user: u, note, client_created_at: str(b.client_created_at, 40) || null });
+    photoIdsAtMost(b.photo_ids, 4);
+    // the note's photos are attached to the device and named in the note's detail, so they show under that note (spec 4.8)
+    const pids = INST_PHOTOS.attach(b.photo_ids, u.id, dv.clinic_id, 'device', dv.id);
+    const id = deviceEvent(dv.id, 'note', { user: u, note, client_created_at: str(b.client_created_at, 40) || null, detail: pids.length ? { photo_ids: pids } : null });
     return { ok: true, id, device_id: dv.id };
   });
 });
@@ -3235,6 +3534,91 @@ route('GET', '/api/inst/lookup', (ctx) => {
   LOOKUP_SEEN.set(u.id, seen);
   return { clinics: lookupRows(rows) };
 });
+
+// ---- photos (Task 8; spec 4.4 inst_photos, 4.8 Photos, 10.3, 11.3 Site changes 1 and 9): Installation's photos on the shared photo store.
+// Who adds: engineers (either home tool) and oversight, any step; Reception only intake photos, for a clinic its lookup gave in the last 30
+// minutes or the clinic of a call its department sent. Who sees (C11): exactly who may see the item the photo is attached to; an unattached
+// photo only its uploader and oversight. Every rule asks the Task 4 helpers, so with the tools off nobody (oversight included) adds or sees one.
+const INST_PHOTO_STEPS = ['before', 'after', 'check', 'nameplate', 'intake', 'note'];
+const INST_PHOTO_PARAMS = ['clinic', 'step', 'source', 'taken_at', 'exif_taken_at', 'w', 'h', 'compressed', 'project'];
+const instPhotoPeople = (u) => instAdmin(u) || isEngineer(u, 'inst_register') || isEngineer(u, 'inst_jobs');
+// Reception may add a photo for a clinic its lookup gave in the last 30 minutes (the same memory as ?clinic=), or the clinic of a call it sent.
+function recSawClinic(u, clinicId) {
+  const at = (LOOKUP_SEEN.get(u.id) || new Map()).get(clinicId);
+  return (at != null && Date.now() - at <= 30 * 60000) || !!q.get(`SELECT 1 FROM inst_jobs WHERE clinic_id=? AND from_department_id=?`, clinicId, u.department_id);
+}
+// The phone's own words for when the photo was taken: an ISO time (taken_at) and the camera's EXIF form "2026:10:21 11:14:58" (exif_taken_at).
+const photoWhen = (v) => { const s = str(v, 40); return s && /^\d{4}[-:]\d{2}[-:]\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?)?(Z|[+-]\d{2}:?\d{2})?$/.test(s) ? s : null; };
+const photoSide = (v) => { const n = int(v); return n && n > 0 && n <= 30000 ? n : null; };
+// The job a photo's item belongs to (visit, check, job, job event, message), or null.
+function instPhotoJob(r) {
+  const id = r.attached_id;
+  const jid = r.attached_type === 'job' ? id
+    : r.attached_type === 'visit' ? (q.get(`SELECT job_id FROM inst_visits WHERE id=?`, id) || {}).job_id
+    : r.attached_type === 'job_event' ? (q.get(`SELECT job_id FROM inst_job_events WHERE id=?`, id) || {}).job_id
+    : r.attached_type === 'msg' ? (q.get(`SELECT job_id FROM inst_job_msgs WHERE id=?`, id) || {}).job_id
+    : r.attached_type === 'check' ? (q.get(`SELECT v.job_id FROM inst_visit_checks c JOIN inst_visits v ON v.id=c.visit_id WHERE c.id=?`, id) || {}).job_id : null;
+  return jid ? q.get(`SELECT * FROM inst_jobs WHERE id=?`, jid) || null : null;
+}
+// instPhotoView(u, row): unattached -> its uploader (while they still have an Installation tool) and oversight; on a device -> engineers and
+// oversight; on a job, visit, check, job event or message -> canSeeJobFull, and Reception only the intake photos it took on its department's
+// calls; a check photo also for canSeeTag on the project. Nobody while the tools are off.
+function instPhotoView(u, r) {
+  if (!u || !instOn()) return false;
+  if (r.attached_type == null) return instAdmin(u) || (r.uploaded_by === u.id && (instPhotoPeople(u) || isRec(u)));
+  if (r.attached_type === 'device') return instPhotoPeople(u);
+  const j = instPhotoJob(r);
+  if (!j) return instAdmin(u);
+  if (canSeeJobFull(u, j)) return true;
+  if (r.step === 'intake' && r.uploaded_by === u.id && isRec(u, j)) return true;
+  if (r.attached_type === 'check') { const p = r.project_id || j.project_id ? q.get(`SELECT * FROM projects WHERE id=?`, r.project_id || j.project_id) : null; return !!p && canSeeTag(u, p); }
+  return false;
+}
+// A visit that counts as signed (4.4), for the CEO's note when the coordinator removes one of its photos. Task 13 owns the full rule
+// (which ways of signing Setup allows); here any of the four marks counts.
+const instVisitSignedHere = (visitId) => !!q.get(`SELECT 1 FROM inst_signoffs WHERE visit_id=? AND ((signature IS NOT NULL AND signature<>'') OR covered_by IS NOT NULL
+  OR site_confirm_user_id IS NOT NULL OR phone_confirm_at IS NOT NULL)`, visitId);
+const INST_PHOTOS = photoStore({
+  table: 'inst_photos', scopeCol: 'clinic_id', scopeParam: 'clinic', target: 'inst_photo', entity: 'inst_photo', removedAction: 'inst_photo_removed', params: INST_PHOTO_PARAMS,
+  canUpload(u, clinicId, qp) {
+    const full = instPhotoPeople(u);
+    if (!full && !isRec(u)) forbid(INST_NO_TOOL);
+    if (!INST_PHOTO_STEPS.includes(qp.step)) bad('Choose what the photo shows.');
+    if (!full && qp.step !== 'intake') forbid('Reception adds photos to a call only.');
+    if (clinicId == null) bad('Choose the clinic.');
+    const c = clinicForWrite(clinicId);
+    if (!full && !recSawClinic(u, clinicId) && !recSawClinic(u, c.id)) forbid('Look the clinic up first.');
+    return c.id;
+  },
+  canView: instPhotoView,
+  isOver: instAdmin,
+  canDelete: (u) => instAdmin(u) && u.role === 'admin',
+  extraCols: (qp, clinicId) => ({
+    step: qp.step, source: qp.source === 'camera' || qp.source === 'gallery' ? qp.source : 'unknown', taken_at: photoWhen(qp.taken_at), exif_taken_at: photoWhen(qp.exif_taken_at),
+    width: photoSide(qp.w), height: photoSide(qp.h), compressed: qp.compressed === '0' ? 0 : 1, project_id: projectRefOk(qp.project, clinicId),
+  }),
+  // a photo of a signed visit removed: the CEO is told (spec 4.8)
+  afterDelete(r, u, reason, mails) {
+    if (r.attached_type !== 'visit' || !instVisitSignedHere(r.attached_id)) return;
+    const v = q.get(`SELECT job_id FROM inst_visits WHERE id=?`, r.attached_id);
+    const ceos = q.all(`SELECT id FROM users WHERE active=1 AND role='ceo'`).map((x) => x.id);
+    const m = instNotify(ceos, 'inst_visit', `${u.name} removed a photo from a signed visit (${jobNo(v.job_id)})`, reason, instLink.job(v.job_id), u.id, { deferEmail: true, entity: ['inst_job', v.job_id] });
+    if (typeof m === 'function') mails.push(m);
+  },
+});
+CLEANUPS.push(function instPhotos(now) { INST_PHOTOS.cleanup(now); });
+// The photos of an item for its page: never a file name; a removed photo says who removed it (the coordinator, or Roots after 30 days) and why.
+function instPhotoList(where, params) {
+  return q.all(`SELECT p.*, u.name AS by_name, x.name AS deleted_by_name FROM inst_photos p LEFT JOIN users u ON u.id=p.uploaded_by LEFT JOIN users x ON x.id=p.deleted_by
+    WHERE ${where} ORDER BY p.id`, ...params).map((p) => ({ id: p.id, step: p.step, source: p.source, taken_at: p.taken_at, created_at: p.created_at, by_name: p.by_name || '',
+    thumb: !!p.thumb_name && !p.deleted_at, removed: p.deleted_at ? { by_name: p.deleted_by_name || '', at: p.deleted_at, reason: p.delete_reason || '' } : null }));
+}
+route('POST', '/api/inst/photos', (ctx) => INST_PHOTOS.upload(ctx), { raw: true });
+route('POST', '/api/inst/photos/:id/thumb', (ctx) => INST_PHOTOS.thumb(ctx), { raw: true });
+for (const mode of ['view', 'thumb', 'download']) route('GET', `/api/inst/photos/:id/${mode}`, (ctx) => INST_PHOTOS.serve(ctx, mode));
+route('DELETE', '/api/inst/photos/:id', (ctx) => INST_PHOTOS.del(ctx));
+// photo_ids on an item: an array of at most `max` (the route's own limit, spec 10.3), else 400 with the limit
+const photoIdsAtMost = (ids, max) => { if (ids !== undefined && ids !== null && (!Array.isArray(ids) || ids.length > max)) bad(`Attach at most ${max} photo${max === 1 ? '' : 's'}.`); };
 
 // ---- the register, part II (Task 7; spec 3.3 with R-6, 4.4 inst_project_links and inst_links, 4.7 step 5, 4.8, 5.11, 5.22, 11.3 1.2 changes
 // 2, 4, 5, 6 and 9): project links, the project summary Installation may read, and Installation's own papers. Nothing is deleted here: an
@@ -5140,7 +5524,9 @@ const parkedSize = (meta) => { if (!meta || typeof meta.stored !== 'string' || !
 const mtimeOf = (f) => { try { return fs.statSync(f).mtimeMs; } catch { return null; } };
 const rmQuiet = (f) => { try { fs.rmSync(f, { force: true }); } catch (e) { console.error('  Could not remove an unfinished upload:', e.message); } };
 function dropPartial(id) { rmQuiet(partialFile(id)); rmQuiet(partialMeta(id)); }
-const checkUpload = (ctx, m) => (m.target === 'media' ? checkMediaUpload : checkFileUpload)(ctx, m.params || {}, m.name, m.size);
+// Task 8: a photo store's target (inst_photo) goes through that store's own check and finish, the same as its direct route
+const checkUpload = (ctx, m) => (PHOTO_TARGETS[m.target] ? PHOTO_TARGETS[m.target].check : m.target === 'media' ? checkMediaUpload : checkFileUpload)(ctx, m.params || {}, m.name, m.size);
+const finishUpload = (plan) => (PHOTO_TARGETS[plan.target] ? PHOTO_TARGETS[plan.target].finish : plan.target === 'media' ? finishMediaUpload : finishFileUpload);
 // The caller's own upload, or 404: { id, meta, received } while open, { id, done } after complete (done: { user_id, size, result }).
 function ownUpload(ctx) {
   const id = String(ctx.params.uid || '');
@@ -5207,9 +5593,10 @@ function appendPiece(req, file, start, room) {
 // then at most 3 open uploads per person (after clearing their own abandoned ones), then room on the disk.
 route('POST', '/api/uploads', (ctx) => {
   const b = ctx.body, target = b.target;
-  if (target !== 'file' && target !== 'media') bad('Unknown upload target.');
+  if (target !== 'file' && target !== 'media' && !(typeof target === 'string' && PHOTO_TARGETS[target])) bad('Unknown upload target.');
   const size = Number.isSafeInteger(b.size) ? b.size : null;
-  const meta = { user_id: ctx.user.id, target, name: safeName(typeof b.name === 'string' ? b.name : ''), size, params: pickParams(b.params, target === 'media' ? MEDIA_PARAMS : FILE_PARAMS), created_at: now() };
+  const keys = PHOTO_TARGETS[target] ? PHOTO_TARGETS[target].params : target === 'media' ? MEDIA_PARAMS : FILE_PARAMS;
+  const meta = { user_id: ctx.user.id, target, name: safeName(typeof b.name === 'string' ? b.name : ''), size, params: pickParams(b.params, keys), created_at: now() };
   checkUpload(ctx, meta);
   if (size == null || size < 0) bad('Say how big the file is.');
   if (size === 0) bad('The file is empty.');
@@ -5283,7 +5670,7 @@ route('POST', '/api/uploads/:uid/complete', async (ctx) => {
   const stored = parked ? meta.stored : storedName(plan), dest = path.join(UPLOAD_DIR, stored);
   if (!parked) fs.renameSync(partialFile(id), dest);
   let out;
-  try { out = tx(() => (plan.target === 'media' ? finishMediaUpload : finishFileUpload)(ctx, plan, stored, received)); }
+  try { out = tx(() => finishUpload(plan)(ctx, plan, stored, received)); }
   catch (e) { // the transaction rolled back, so no row points at the file: put the file back (never delete it), then answer the error
     if (!parked) await unpark(id, meta, dest, stored);
     throw e;

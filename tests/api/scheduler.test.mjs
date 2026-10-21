@@ -45,6 +45,29 @@ test('QA mode: the scheduler is off and the test route runs one job', async () =
   } finally { await d.stop(); }
 });
 
+// Task 8 (Task 2 review M1 and M3): with a real job registered (the photo clean-up), a job that fails is that job's own error. The test
+// route that runs one job answers it as a 500; a tick logs it, marks the day and keeps answering; the server keeps running.
+test('a failing job: the one-job route answers 500, a tick logs it and carries on', async () => {
+  const d = await startDemo({ env: { DENTFLOW_QA: '1' } });
+  try {
+    const admin = await as(d, 'admin');
+    assert.equal((await admin.req('POST', '/api/test/hook-log', { fail_job: 'cleanup' })).status, 200);
+    const r = await admin.req('POST', '/api/test/site-jobs', { job: 'cleanup', now: '2026-10-20T04:00:00' });
+    assert.deepEqual([r.status, r.json.error], [500, 'Something went wrong on the server.']);
+    assert.ok(d.logs.some((l) => l.includes('made to fail by the QA switch fail_job')), d.logs.join('\n'));
+    const t = await admin.req('POST', '/api/test/site-jobs', { tick: '2026-10-20T04:00:00' });
+    assert.deepEqual([t.status, t.json.ran], [200, ['cleanup']]);
+    assert.ok(d.logs.includes('  Scheduled job cleanup failed: made to fail by the QA switch fail_job'), d.logs.join('\n'));
+    assert.equal(setting(d, 'site_job_cleanup_last'), '2026-10-20', 'marked before it ran, so it is not tried again today');
+    assert.deepEqual((await admin.req('POST', '/api/test/site-jobs', { tick: '2026-10-20T05:00:00' })).json.ran, []);
+    await admin.req('POST', '/api/test/hook-log', { fail_job: '' });
+    assert.deepEqual((await admin.req('POST', '/api/test/site-jobs', { job: 'cleanup', now: '2026-10-20T04:00:00' })).json, { ok: true, job: 'cleanup' });
+    assert.equal((await admin.req('GET', '/api/me')).status, 200, 'still serving');
+    // the only error lines are the injected failure's own (its stack, from the 500)
+    assert.deepEqual(d.errors().filter((l) => !/^\s+at /.test(l) && !l.includes('made to fail by the QA switch fail_job')), []);
+  } finally { await d.stop(); }
+});
+
 test('a test copy without QA: the scheduler runs and the test route answers 404', async () => {
   const d = await startDemo(); // DENTFLOW_TEST=1 only
   try {

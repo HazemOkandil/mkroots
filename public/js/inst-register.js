@@ -9,7 +9,8 @@
    The server decides who may do what; this page only leaves out what the person cannot use. Names sit in a box of their own direction
    (dir="auto"), so an Arabic clinic or doctor reads right to left without turning the page; long names wrap. Task 6 builds these; Task 7
    adds By project, Papers and the project summary; Tasks 8 (photos), 9 (Jobs, New job) and 15 (Import) fill the rest. */
-import { UI, ACT, FORM, S, api, empty, modal, closeModal, toast, go, after, isOversight, $ } from './core.js';
+import { UI, ACT, FORM, S, api, empty, modal, closeModal, toast, go, after, isOversight, isAdmin, $ } from './core.js';
+import { photoField, sendPhotos, photoTile } from './photo.js';
 import { esc, fmtDate, fmtDayTime, fmtSize, ext, icon, phaseLabel } from './format.js';
 import { instPage } from './installation.js';
 import { seenOf } from './requests.js';
@@ -140,16 +141,20 @@ FORM['inst-clinic-void'] = async (f, data) => { await api.post(`/api/inst/clinic
 
 // ---------------------------------------------------------------- history lines (clinic Timeline, device History)
 const show = (v) => (v === null || v === undefined || v === '' ? '—' : /^\d{4}-\d{2}-\d{2}$/.test(String(v)) ? fmtDate(v) : String(v));
-function timelineHtml(rows, more, moreHref) {
+// photos (the device page): the device's photos by id, so a note shows its own photos under it; elsewhere a line says how many
+function timelineHtml(rows, more, moreHref, photos = null) {
   if (!rows.length) return empty('Nothing recorded yet');
   const item = (e) => {
     const changes = e.detail && typeof e.detail === 'object' ? Object.entries(e.detail).filter(([, v]) => v && typeof v === 'object' && 'old' in v && 'new' in v) : [];
+    const pids = e.detail && Array.isArray(e.detail.photo_ids) ? e.detail.photo_ids : [];
+    const pics = !pids.length ? '' : photos ? `<div class="photo-list photo-list-sm">${pids.map((id) => photos.get(id)).filter(Boolean).map((p) => photoTile(p)).join('')}</div>`
+      : `<div class="small muted">${plural(pids.length, 'photo')}</div>`;
     const who = e.user_name ? `<bdi>${esc(e.user_name)}</bdi>` : 'Roots';
     const from = e.source === 'import' ? ' · from the import' : e.source === 'visit' ? ' · from a visit' : e.source === 'system' ? '' : ' · by hand';
     return `<li class="inst-tl-item"><div class="row between wrap"><b>${esc(EVENT[e.action] || e.action)}${e.kind === 'device' && e.device_id ? ` · D-${e.device_id}` : ''}</b>
       <span class="small muted">${esc(fmtDayTime(e.at))} · ${who}${from}</span></div>
       ${e.note ? `<div class="small" dir="auto">${esc(e.note)}</div>` : ''}
-      ${changes.length ? `<ul class="inst-changes small muted">${changes.map(([k, v]) => `<li>${esc(FIELD[k] || k.replace(/_/g, ' '))}: from <span dir="auto">${esc(show(v.old))}</span> to <span dir="auto">${esc(show(v.new))}</span></li>`).join('')}</ul>` : ''}</li>`;
+      ${changes.length ? `<ul class="inst-changes small muted">${changes.map(([k, v]) => `<li>${esc(FIELD[k] || k.replace(/_/g, ' '))}: from <span dir="auto">${esc(show(v.old))}</span> to <span dir="auto">${esc(show(v.new))}</span></li>`).join('')}</ul>` : ''}${pics}</li>`;
   };
   return `<ul class="inst-tl">${rows.map(item).join('')}</ul>${more ? `<div class="mt-12"><a class="btn sm quiet" href="${moreHref}">Older</a></div>` : ''}`;
 }
@@ -246,23 +251,36 @@ async function deviceView(dep, id, qs) {
     + (dv.xray ? sec('X-ray licence', dl([['Licence', txt(dv.xray_licence_no)], ['Expires', day(dv.xray_licence_expiry)], ['Last X-ray check', day(dv.xray_last_qa)]])) : '')
     + (d.subs.length ? `<div class="section-title spaced"><h2>Sub-devices</h2></div><div class="panel list">${d.subs.map((s) => deviceRow(dep, s)).join('')}</div>` : '')
     + (dv.notes ? sec('Notes', `<div dir="auto">${esc(dv.notes)}</div>`) : '')
+    // Task 8: the device's photos (nameplate, and the photos of its notes); the coordinator may remove one, with a reason
+    + `<div class="section-title spaced"><h2>Photos</h2></div><div class="panel panel-body">${d.photos.length ? `<div class="photo-list">${d.photos.map((p) => photoTile(p, { remove: isAdmin() })).join('')}</div>`
+      : '<p class="muted small">No photos yet. Add a note with photos, or a nameplate photo when you check the details.</p>'}</div>`
     + `<div class="section-title spaced"><h2>Papers</h2>${live ? `<button class="btn sm quiet" data-act="inst-add-paper">${icon('plus')} Add paper</button>` : ''}</div>`
     + papersList({ papers: d.papers, page: 1, pages: 1 }, '', 'No papers yet', 'The warranty card, the invoice and the delivery note belong here.')
-    + sec('History', timelineHtml(d.timeline, d.timeline_more, `${base(dep)}?device=${dv.id}&tpage=${tp + 1}`));
+    + sec('History', timelineHtml(d.timeline, d.timeline_more, `${base(dep)}?device=${dv.id}&tpage=${tp + 1}`, new Map(d.photos.map((p) => [p.id, p]))));
   // the gold button: Details checked on site while an imported device is "Not checked on site yet" (review M2; New job for this device
   // arrives with the Jobs, Task 9)
   const gold = live && dv.not_checked ? `<button class="btn primary" data-act="inst-verify" data-id="${dv.id}">${icon('check')} Details checked on site</button>` : '';
   return instPage(dep, 'inst_register', body, gold);
 }
+// The device's clinic, for its photos (a photo belongs to one clinic: spec 4.8)
+const deviceClinic = () => (S.instDevice && S.instDevice.device ? S.instDevice.device.clinic_id : 0);
 ACT['inst-verify'] = (el) => modal(`<h2>Details checked on site</h2><form data-form="inst-verify" data-id="${el.dataset.id}">
-  <p class="lead">At the clinic during your visit this marks the device as checked. From the office it records only "Checked (no visit)" and the device stays "Not checked on site yet".</p>
+  <p class="lead">At the clinic during your visit this marks the device as checked. From the office it records only "Checked (no visit)" and the device stays "Not checked on site yet", unless you take a photo of its nameplate with the camera now.</p>
+  ${photoField('nameplate', { max: 2, label: 'Nameplate photo (optional)' })}
   <label class="field"><span>Note (optional)</span><textarea class="textarea" name="note" dir="auto"></textarea></label>${formActions('Record the check')}</form>`);
 FORM['inst-verify'] = async (f, data) => {
-  const r = await api.post(`/api/inst/devices/${f.dataset.id}/verify`, { note: data.note });
+  const photo_ids = await sendPhotos(f, deviceClinic());
+  const r = await api.post(`/api/inst/devices/${f.dataset.id}/verify`, { note: data.note, photo_ids });
   after(r.verified ? 'Details checked on site' : 'Recorded: Checked (no visit)');
 };
-ACT['inst-add-note'] = (el) => modal(`<h2>Add note</h2><form data-form="inst-note" data-id="${el.dataset.id}"><label class="field"><span>Note</span><textarea class="textarea" name="note" maxlength="2000" required dir="auto"></textarea></label>${formActions('Add note')}</form>`);
-FORM['inst-note'] = async (f, data) => { await api.post(`/api/inst/devices/${f.dataset.id}/notes`, { note: data.note }); after('Note added'); };
+ACT['inst-add-note'] = (el) => modal(`<h2>Add note</h2><form data-form="inst-note" data-id="${el.dataset.id}"><label class="field"><span>Note</span><textarea class="textarea" name="note" maxlength="2000" required dir="auto"></textarea></label>
+  ${photoField('note', { max: 4, label: 'Photos (optional)' })}${formActions('Add note')}</form>`);
+FORM['inst-note'] = async (f, data) => { const photo_ids = await sendPhotos(f, deviceClinic()); await api.post(`/api/inst/devices/${f.dataset.id}/notes`, { note: data.note, photo_ids }); after('Note added'); };
+// The coordinator removes a photo (a patient in the picture, the wrong clinic): the file goes, Roots keeps who removed it and why (spec 1.3)
+ACT['inst-photo-remove'] = (el) => modal(`<h2>Remove this photo?</h2><form data-form="inst-photo-remove" data-id="${el.dataset.id}">
+  <p class="lead">The photo file is deleted. Roots keeps a note that it existed, with who removed it and why.</p>
+  <label class="field"><span>Why</span><textarea class="textarea" name="reason" maxlength="300" required dir="auto"></textarea></label>${formActions('Remove photo')}</form>`);
+FORM['inst-photo-remove'] = async (f, data) => { await api.req('DELETE', `/api/inst/photos/${f.dataset.id}`, { reason: data.reason }); after('Photo removed'); };
 ACT['inst-void-device'] = (el) => reasonModal('Void this device (wrong entry)', 'inst-device-void', el.dataset.id, '<p class="lead">Nothing is deleted: the device is kept with who voided it and why. Signed visit reports keep showing it.</p>', 'Void');
 FORM['inst-device-void'] = async (f, data) => { await api.post(`/api/inst/devices/${f.dataset.id}/void`, { reason: data.reason }); after('Device voided'); };
 ACT['inst-merge-device'] = (el) => reasonModal('Merge with another device', 'inst-device-merge', el.dataset.id,
@@ -426,7 +444,8 @@ async function addView(dep, qs) {
     : forProject && nd.projects.some((p) => p.id === forProject) ? { status: 'planned', project_id: forProject } : { status: 'in_use' };
   const replaceBox = old ? `<input type="hidden" name="replaces_id" value="${old.id}"><label class="field"><span>Why was ${esc(old.no)} replaced?</span><textarea class="textarea" name="replace_reason" required dir="auto"></textarea></label>` : '';
   const body = `${back}<form class="panel panel-body inst-device-form" data-form="inst-device-add" data-clinic="${clinicId}" data-base="${base(dep)}">
-    <h2 class="mb-12">${old ? `The device that replaces ${esc(old.no)} at` : 'Add device to'} <bdi>${esc(nd.clinic ? nd.clinic.name : '')}</bdi></h2>${replaceBox}${deviceFormFields(v, nd)}<div class="form-error" role="alert"></div>
+    <h2 class="mb-12">${old ? `The device that replaces ${esc(old.no)} at` : 'Add device to'} <bdi>${esc(nd.clinic ? nd.clinic.name : '')}</bdi></h2>${replaceBox}${deviceFormFields(v, nd)}
+    ${photoField('nameplate', { max: 2, label: 'Nameplate photos (optional)' })}<div class="form-error" role="alert"></div>
     <div class="form-actions"><a class="btn" href="${base(dep)}?clinic=${clinicId}">Cancel</a><button class="btn primary" type="submit">Save device</button></div></form>`;
   return { ...instPage(dep, 'inst_register', body), after: like ? () => $('.inst-device-form [name=serial]')?.focus() : undefined };
 }
@@ -440,6 +459,7 @@ FORM['inst-device-add'] = async (f, data) => {
   if (data.replaces_id) { body.replaces_id = Number(data.replaces_id); body.replace_reason = data.replace_reason; }
   if (data.w2_on === 'on') ws.push({ kind: 'mkroots', basis: 'handover', months: data.w2_months });
   body.warranties = ws;
+  body.photo_ids = await sendPhotos(f, clinic);
   let r;
   try { r = await api.post('/api/inst/devices', body); } catch (e) {
     if (e.status === 409 && e.data && e.data.duplicate_id) f.querySelector('.inst-dup')?.classList.remove('hide'); // a serial already in the register: say it is another device, with a reason

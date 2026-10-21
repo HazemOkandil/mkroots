@@ -179,6 +179,89 @@ test('Task 7 review: a big paper whose attach step fails leaves no copy behind (
   } finally { await page.close(); }
 });
 
+// Task 8: photos on a phone. The photo is drawn in the page (a canvas JPEG), never a real one.
+const DROPPED_PIECE = /^Failed to load resource: net::ERR_CONNECTION_RESET \(http:\/\/127\.0\.0\.1:\d+\/api\/uploads\/[0-9a-f]{32}\?offset=0\)$/;
+const pick = (page, source, name) => page.eval(`(async () => { const c = document.createElement('canvas'); c.width = 48; c.height = 32; const g = c.getContext('2d');
+  g.fillStyle = '#b08d57'; g.fillRect(0, 0, 48, 32); g.fillStyle = '#222'; g.fillRect(6, 6, 20, 8);
+  const b = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.9)); const dt = new DataTransfer(); dt.items.add(new File([b], ${JSON.stringify(name)}, { type: 'image/jpeg', lastModified: Date.now() }));
+  const i = document.querySelector('#modal-root .photo-input[data-photo-source=${source}]'); i.files = dt.files; i.dispatchEvent(new Event('change', { bubbles: true })); return i.files.length; })()`);
+test('Task 8: a camera nameplate photo on a phone checks the device (a dropped piece resumes); a note keeps its gallery photo; the coordinator removes one', { timeout: 180000 }, async () => {
+  const admin = await as(demo, 'admin');
+  const clinic = await mkClinic(mona, { name: unique('Photo phone clinic') });
+  const dv = await mkDevice(mona, { clinic_id: clinic, serial: unique('PP').replace(' ', '-') });
+  sql(demo, (x) => x.prepare(`UPDATE inst_devices SET source='import' WHERE id=?`).run(dv)); // "Not checked on site yet" (the import is Task 15's)
+  const page = await open({ width: 390, height: 844, mobile: true });
+  let armed = false, dropped = 0;
+  page.conn.on(page.sessionId, (method, p) => {
+    if (method !== 'Fetch.requestPaused') return;
+    if (armed && p.request.method === 'PUT' && !dropped) { dropped++; page.send('Fetch.failRequest', { requestId: p.requestId, errorReason: 'ConnectionReset' }).catch(() => {}); }
+    else page.send('Fetch.continueRequest', { requestId: p.requestId }).catch(() => {});
+  });
+  try {
+    await go(page, reg(`device=${dv}`), `!!document.querySelector('#app .inst-kv')`);
+    assert.deepEqual(await gold(page), ['Details checked on site']);
+    await page.click('#app [data-act=inst-verify]');
+    await page.waitFor(`!!document.querySelector('#modal-root .photo-field')`, 8000);
+    // the camera itself, or a photo taken earlier; no live camera stream
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#modal-root .photo-input')].map((i) => [i.dataset.photoSource, i.getAttribute('capture'), i.accept])`),
+      [['camera', 'environment', 'image/*'], ['gallery', null, 'image/*,.heic,.heif']]);
+    assert.equal(await pick(page, 'camera', 'IMG_0001.jpg'), 0, 'the input is emptied once the photo is taken in');
+    await page.waitFor(`document.querySelectorAll('#modal-root .photo-item img').length === 1`, 5000);
+    assert.match(await page.eval(`document.querySelector('#modal-root .photo-item').textContent`), /Nameplate/);
+    assert.ok(!(await page.eval(`document.querySelector('#modal-root .photo-item').textContent.includes('From gallery')`)));
+    assert.ok(await noHorizontalScroll(page));
+    // every state of the progress panel; the first piece is dropped once (weak signal) and resumes
+    await page.eval(`(() => { window.__up = { texts: [], values: [] }; new MutationObserver(() => { const p = document.querySelector('#upload-panel'); if (!p) return;
+      const t = p.querySelector('.up-t'), b = p.querySelector('.up-bar'); if (t && window.__up.texts[window.__up.texts.length - 1] !== t.textContent) window.__up.texts.push(t.textContent);
+      if (b) window.__up.values.push(Number(b.getAttribute('aria-valuenow'))); }).observe(document.body, { childList: true, subtree: true }); return true; })()`);
+    armed = true;
+    await page.send('Fetch.enable', { patterns: [{ urlPattern: '*/api/uploads/*offset=0*', requestStage: 'Request' }] });
+    await page.click('#modal-root [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root form') && [...document.querySelectorAll('#toast-root .toast')].some((t) => t.textContent.includes('Details checked on site'))`, 30000);
+    armed = false; await page.send('Fetch.disable');
+    assert.equal(dropped, 1, 'one piece was dropped');
+    const up = await page.eval('window.__up');
+    assert.ok(up.texts.some((t) => t === 'Photo 1 of 1 · Paused, resuming…'), up.texts.join(' | '));
+    assert.ok(up.values.includes(100), up.values.join(','));
+    const d1 = (await mona.req('GET', `/api/inst/devices/${dv}`)).json;
+    assert.equal(d1.device.verified_how, 'nameplate', 'a camera nameplate photo of today checks the device from the office');
+    assert.deepEqual(d1.photos.map((p) => [p.step, p.source, p.thumb]), [['nameplate', 'camera', true]]);
+    const stored = sql(demo, (x) => x.prepare('SELECT * FROM inst_photos WHERE id=?').get(d1.photos[0].id));
+    assert.deepEqual([stored.mime, stored.compressed, stored.width, stored.height, stored.clinic_id], ['image/jpeg', 1, 48, 32, clinic], 'shrunk on the phone to a JPEG');
+    await page.waitFor(`[...document.querySelectorAll('#app .photo-item img')].some((i) => i.complete && i.naturalWidth > 0)`, 8000);
+    assert.deepEqual(await gold(page), [], 'checked: the gold button is gone');
+    // a note with a photo from the gallery: marked, and shown under the note
+    await page.click('#app [data-act=inst-add-note]');
+    await page.waitFor(`!!document.querySelector('#modal-root [name=note]')`, 8000);
+    await page.type('#modal-root [name=note]', 'Compressor hose replaced');
+    await pick(page, 'gallery', 'earlier.jpg');
+    await page.waitFor(`document.querySelector('#modal-root .photo-item')?.textContent.includes('From gallery')`, 5000);
+    await page.click('#modal-root [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root form') && !!document.querySelector('#app .inst-tl .photo-item img')`, 30000);
+    assert.match(await page.eval(`document.querySelector('#app .inst-tl .photo-item').closest('.inst-tl-item').textContent`), /Compressor hose replaced[\s\S]*From gallery/);
+    assert.ok(await noHorizontalScroll(page));
+    assert.ok(!(await page.eval(`!!document.querySelector('#app [data-act=inst-photo-remove]')`)), 'only the coordinator removes a photo');
+    assert.deepEqual(errors(page).filter((e) => !DROPPED_PIECE.test(e)), []);
+  } finally { await page.close(); }
+  // the coordinator removes the note's photo with a reason, on a 360 px phone: the place says who removed it and why
+  const note = (await mona.req('GET', `/api/inst/devices/${dv}`)).json.photos.find((p) => p.step === 'note');
+  const small = await edge.newPage({ width: 360, height: 740, mobile: true });
+  try {
+    await small.block(FONTS); await small.goto(demo.base + '/'); await signIn(small, demo, 'admin');
+    await small.waitFor(`!!document.querySelector('#app .shell') && location.hash !== ''`);
+    await go(small, reg(`device=${dv}`), `!!document.querySelector('#app [data-act=inst-photo-remove]')`);
+    assert.ok(await noHorizontalScroll(small));
+    await small.click(`#app .photo-list [data-act=inst-photo-remove][data-id="${note.id}"]`);
+    await small.waitFor(`!!document.querySelector('#modal-root [name=reason]')`, 8000);
+    await small.type('#modal-root [name=reason]', 'Patient in picture');
+    await small.click('#modal-root [type=submit]');
+    await small.waitFor(`[...document.querySelectorAll('#app .photo-removed')].some((f) => f.textContent.includes('Photo removed by Coordinator: Patient in picture'))`, 8000);
+    assert.equal((await admin.req('GET', `/api/inst/photos/${note.id}/view`)).status, 404);
+    assert.ok(await noHorizontalScroll(small));
+    assert.deepEqual(errors(small), []);
+  } finally { await small.close(); }
+});
+
 test('Arabic clinic and doctor names read right to left in their box; a 300-character name wraps', { timeout: 120000 }, async () => {
   const word = 'نور' + Date.now().toString(36).slice(-3);
   const ar = await mkClinic(mona, { name: `عيادة ${word} لطب الأسنان`, doctor: 'د. سارة محمود', area: 'مدينة نصر' });

@@ -40,6 +40,23 @@
 .inst-paper .grow { min-width: 0; }
 .inst-paper-title { font-weight: 400; }
 .inst-paper > .row { gap: var(--sp-4); flex: 0 0 auto; }
+/* Task 8: photos (photo.js): a field with Take photo / From gallery, and tiles of the photos chosen or already in Roots */
+.photo-field { margin: 0 0 var(--sp-12); min-width: 0; }
+.photo-field-head { display: flex; justify-content: space-between; gap: var(--sp-8); align-items: baseline; margin-bottom: var(--sp-4); }
+.photo-field-label { color: var(--muted); font-size: var(--fs-13); }
+.photo-pick { gap: var(--sp-8); }
+.photo-pick .btn { position: relative; min-height: 44px; display: inline-flex; align-items: center; cursor: pointer; }
+.photo-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.photo-pick .btn:has(.photo-input:disabled) { opacity: 0.5; }
+.photo-pick .btn:has(.photo-input:focus-visible) { outline: 2px solid var(--gold); outline-offset: 2px; }
+.photo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: var(--sp-8); margin-bottom: var(--sp-8); }
+.photo-list:empty { display: none; }
+.photo-list-sm { grid-template-columns: repeat(auto-fill, minmax(80px, 104px)); margin-top: var(--sp-8); }
+.photo-item { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+.photo-item img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius); border: 1px solid var(--hairline); display: block; }
+.photo-item figcaption { gap: var(--sp-4); }
+.photo-gone { display: grid; place-items: center; aspect-ratio: 1; padding: var(--sp-8); border: 1px dashed var(--hairline); border-radius: var(--radius); color: var(--muted); text-align: center; overflow-wrap: anywhere; }
+.photo-removed .photo-gone { aspect-ratio: auto; min-height: 104px; }
 @media (max-width: 600px) {
   .inst-row { flex-wrap: wrap; align-items: flex-start; }
   .inst-counts { justify-content: flex-start; }
