@@ -12,7 +12,7 @@
 import { UI, ACT, FORM, S, api, empty, modal, closeModal, toast, go, after, isOversight, isAdmin, $ } from './core.js';
 import { photoField, sendPhotos, photoTile, formKey } from './photo.js';
 import { esc, fmtDate, fmtDayTime, fmtSize, ext, icon, phaseLabel } from './format.js';
-import { instPage } from './installation.js';
+import { instPage, instHome } from './installation.js';
 import { seenOf } from './requests.js';
 import { xhrUpload, uploadFile, PIECE, checkSize, dropzone, upShow, upHide } from './upload.js';
 
@@ -203,7 +203,7 @@ async function clinicView(dep, id, tab, qs) {
     S.instPaperTargets = [[`clinic:${c.id}`, `${c.no} ${c.name} (the clinic)`], ...d.devices.filter((x) => !x.voided).map((x) => [`device:${x.id}`, `${x.no} ${x.brand} ${x.model} (${x.room})`.replace(/\s+/g, ' ')])];
     body = (c.voided_at ? '' : `<div class="row mb-12"><button class="btn sm quiet" data-act="inst-add-paper">${icon('plus')} Add paper</button></div>`)
       + papersList(pp, `${base(dep)}?clinic=${c.id}&tab=papers`, 'No papers yet', 'Warranty cards, invoices and reports for this clinic and its devices appear here.');
-  } else if (tab === 'jobs') body = `<div class="panel list">${d.jobs.length ? d.jobs.map((j) => `<div class="item row between wrap"><span>${esc(j.no)} · <span dir="auto">${esc(j.title)}</span></span><span class="small muted">${day(j.created_at)}</span></div>`).join('') : empty('No jobs yet', 'Repairs, services and site visits at this clinic appear here.')}</div>`;
+  } else if (tab === 'jobs') body = `<div class="panel list">${d.jobs.length ? d.jobs.map((j) => `<a class="item clickable row between wrap" href="#/dept/${instHome()}/inst_jobs?item=${j.id}"><span>${esc(j.no)} · <span dir="auto">${esc(j.title)}</span></span><span class="small muted">${day(j.created_at)}</span></a>`).join('') : empty('No jobs yet', 'Repairs, services and site visits at this clinic appear here.')}</div>`;
   else if (tab === 'timeline') body = `<div class="panel panel-body">${timelineHtml(d.timeline, d.timeline_more, `${base(dep)}?clinic=${c.id}&tab=timeline&tpage=${tp + 1}`)}</div>`;
   else body = devicesByRoom(dep, d.devices);
   const gold = c.voided_at ? '' : `<a class="btn primary" href="${base(dep)}?add=device&clinic=${c.id}">${icon('plus')} Add device</a>`;
@@ -257,9 +257,11 @@ async function deviceView(dep, id, qs) {
     + `<div class="section-title spaced"><h2>Papers</h2>${live ? `<button class="btn sm quiet" data-act="inst-add-paper">${icon('plus')} Add paper</button>` : ''}</div>`
     + papersList({ papers: d.papers, page: 1, pages: 1 }, '', 'No papers yet', 'The warranty card, the invoice and the delivery note belong here.')
     + sec('History', timelineHtml(d.timeline, d.timeline_more, `${base(dep)}?device=${dv.id}&tpage=${tp + 1}`, new Map(d.photos.map((p) => [p.id, p]))));
-  // the gold button: Details checked on site while an imported device is "Not checked on site yet" (review M2; New job for this device
-  // arrives with the Jobs, Task 9)
-  const gold = live && dv.not_checked ? `<button class="btn primary" data-act="inst-verify" data-id="${dv.id}">${icon('check')} Details checked on site</button>` : '';
+  // the gold button: Details checked on site while an imported device is "Not checked on site yet" (review M2); otherwise New job for this
+  // device (Task 9: the New service call with this clinic and device ticked), quiet beside the check while that one is gold
+  const jobOk = live && cl && !['removed', 'replaced'].includes(dv.status);
+  const newJob = (cls) => `<button class="btn${cls}" data-act="inst-new-call-device" data-clinic="${cl.id}" data-device="${dv.id}">${icon('plus')} New job for this device</button>`;
+  const gold = live && dv.not_checked ? `${jobOk ? newJob('') : ''}<button class="btn primary" data-act="inst-verify" data-id="${dv.id}">${icon('check')} Details checked on site</button>` : jobOk ? newJob(' primary') : '';
   return instPage(dep, 'inst_register', body, gold);
 }
 // The device's clinic, for its photos (a photo belongs to one clinic: spec 4.8)
@@ -562,12 +564,15 @@ function projectTimeline(s) {
   items.sort((a, b) => a.at.localeCompare(b.at));
   return `<ul class="inst-tl">${items.map((x) => `<li class="inst-tl-item"><div class="row between wrap"><span><b>${day(x.at)}</b> · <span dir="auto">${esc(x.text)}</span></span>${badge(x.label, x.tone)}</div>${x.exp && x.exp !== x.at ? `<div class="small muted">Expected ${day(x.exp)}</div>` : ''}</li>`).join('')}</ul>`;
 }
-const jobsList = (s) => (s.jobs.length ? `<div class="list">${s.jobs.map((j) => `<div class="item row between wrap"><span>${esc(j.no)} · <span dir="auto">${esc(j.title)}</span></span><span class="small muted">${day(j.created_at)}</span></div>`).join('')}</div>` : '<p class="muted small">No jobs for this project yet.</p>');
+const jobsList = (s) => (s.jobs.length ? `<div class="list">${s.jobs.map((j) => `<a class="item row between wrap" href="#/dept/${instHome()}/inst_jobs?item=${j.id}"><span>${esc(j.no)} · <span dir="auto">${esc(j.title)}</span></span><span class="small muted">${day(j.created_at)}</span></a>`).join('')}</div>` : '<p class="muted small">No jobs for this project yet.</p>');
+// Task 9: Plan installation (6.12) while the project has planned or delivered devices on no installation job (a quiet button: the gold stays Add device)
+const planInstallBtn = (s) => (s.clinic && s.devices.some((dv) => !dv.voided && (dv.status === 'planned' || dv.status === 'delivered') && !dv.install_job)
+  ? `<button class="btn sm quiet" data-act="inst-plan-install" data-project="${s.id}">Plan installation</button>` : '');
 // one project on the clinic's By project tab
 const projectBlock = (dep, s) => `<div class="panel panel-body mb-12 inst-project">
   <div class="row between wrap"><a class="inst-name" dir="auto" href="${base(dep)}?project=${s.id}">${esc(s.name)}</a><span class="small muted">${esc(s.department_name)} · ${esc(phaseLabel(s.phase))}</span></div>
   ${s.doctor ? `<div class="small muted">${txt(s.doctor)}</div>` : ''}<div class="mt-8">${visitsLine(s)}</div>
-  <h3 class="inst-h3">Devices</h3>${projectDevices(dep, s)}
+  <div class="row between wrap"><h3 class="inst-h3">Devices</h3>${planInstallBtn(s)}</div>${projectDevices(dep, s)}
   ${projectTimeline(s) ? `<h3 class="inst-h3">Installation timeline</h3>${projectTimeline(s)}` : ''}
   <h3 class="inst-h3">Jobs</h3>${jobsList(s)}</div>`;
 async function projectView(dep, id) {
@@ -589,7 +594,7 @@ async function projectView(dep, id) {
   const body = back + head
     + (s.details ? sec('Details', `<div class="inst-details" dir="auto">${esc(s.details)}</div>`) : '')
     + sec('Stages', stages)
-    + sec('Devices', projectDevices(dep, s))
+    + `<div class="section-title spaced"><h2>Devices</h2>${planInstallBtn(s)}</div><div class="panel panel-body">${projectDevices(dep, s)}</div>`
     + (projectTimeline(s) ? sec('Installation timeline', projectTimeline(s)) : '')
     + sec('Jobs', jobsList(s))
     + sec('Project papers', papers);

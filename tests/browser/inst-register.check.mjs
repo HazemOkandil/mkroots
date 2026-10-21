@@ -79,7 +79,7 @@ test('clinic page tabs at 360 px: no sideways scroll, gold button "Add device" o
     // the device page on the same phone. Added by hand: no "Details checked on site" (review M2: that is for imported devices)
     await go(page, reg(`device=${main}`), `!!document.querySelector('#app .inst-kv')`);
     assert.ok(await noHorizontalScroll(page));
-    assert.deepEqual(await gold(page), []);
+    assert.deepEqual(await gold(page), ['New job for this device'], 'Task 9: the next step for a device already checked');
     assert.match(await page.eval(`document.querySelector('#app .inst-head').textContent`), /In warranty — \d+ months? left/);
     sql(demo, (x) => x.prepare(`UPDATE inst_devices SET source='import' WHERE id=?`).run(main));
     await go(page, reg(`clinic=${clinic}`), `!!document.querySelector('#app .inst-dev')`);
@@ -229,7 +229,7 @@ test('Task 8: a camera nameplate photo on a phone checks the device (a dropped p
     const stored = sql(demo, (x) => x.prepare('SELECT * FROM inst_photos WHERE id=?').get(d1.photos[0].id));
     assert.deepEqual([stored.mime, stored.compressed, stored.width, stored.height, stored.clinic_id], ['image/jpeg', 1, 48, 32, clinic], 'shrunk on the phone to a JPEG');
     await page.waitFor(`[...document.querySelectorAll('#app .photo-item img')].some((i) => i.complete && i.naturalWidth > 0)`, 8000);
-    assert.deepEqual(await gold(page), [], 'checked: the gold button is gone');
+    assert.deepEqual(await gold(page), ['New job for this device'], 'checked: the gold button moves on to New job (Task 9)');
     // a note with a photo from the gallery: marked, and shown under the note
     await page.click('#app [data-act=inst-add-note]');
     await page.waitFor(`!!document.querySelector('#modal-root [name=note]')`, 8000);
