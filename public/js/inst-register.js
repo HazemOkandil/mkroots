@@ -41,7 +41,8 @@ const EVENT = { added: 'Added', edited: 'Edited', merged_in: 'Another clinic mer
   part_replaced: 'Part replaced', moved: 'Moved', status: 'Status changed', replaced: 'Replaced', verified: 'Details checked on site', service_changed: 'Service interval changed',
   merged: 'Merged', alert: 'Alert', note: 'Note', paper_linked: 'Paper attached', paper_unlinked: 'Paper unlinked' };
 const PAPER_TYPES = { warranty_card: 'Warranty card', invoice: 'Invoice', delivery_note: 'Delivery note', manual: 'Manual', install_report: 'Installation report',
-  xray_licence: 'X-ray licence', qa_report: 'QA report', quote: 'Quotation', service_report: 'Service report', spreadsheet: 'Spreadsheet', whatsapp_media: 'WhatsApp media', other: 'Other' };const FIELD = { room: 'Room', doctor: 'Doctor', phone: 'Phone', phone2: 'Second phone', name: 'Name', status: 'Status', clinic_id: 'Clinic', start_date: 'Start', end_date: 'End',
+  xray_licence: 'X-ray licence', qa_report: 'QA report', quote: 'Quotation', service_report: 'Service report', spreadsheet: 'Spreadsheet', whatsapp_media: 'WhatsApp media', other: 'Other' };
+const FIELD = { room: 'Room', doctor: 'Doctor', phone: 'Phone', phone2: 'Second phone', name: 'Name', status: 'Status', clinic_id: 'Clinic', start_date: 'Start', end_date: 'End',
   months: 'Months', service_months: 'Service interval (months)', next_service_date: 'Next service', install_date: 'Install date', handover_date: 'Handover date',
   check_details: 'Check details', serial: 'Serial', serial_unknown: 'Serial unknown', replaced_by_id: 'Replaced by' };
 
@@ -501,7 +502,10 @@ FORM['inst-paper'] = async (f, data) => {
     if (file.size <= PIECE) await xhrUpload(`/api/inst/files?${new URLSearchParams({ entity, id, paper_type: data.paper_type, title: data.title || '' })}`, file, show);
     else {
       const up = await uploadFile(file, 'file', { kind: 'submission', title: data.title || '' }, show);
-      await api.post('/api/inst/links', { file_id: up.id, entity_type: entity, entity_id: Number(id), paper_type: data.paper_type });
+      // review M-1: if the attaching fails (the record was voided meanwhile, the signal dropped), the uploaded copy is removed again, so no
+      // unattached file is left behind and a second try does not keep two copies; the error is shown and the person can simply try again
+      try { await api.post('/api/inst/links', { file_id: up.id, entity_type: entity, entity_id: Number(id), paper_type: data.paper_type }); }
+      catch (e) { await api.del(`/api/files/${up.id}`).catch(() => {}); throw e; }
     }
   } finally { upHide(); }
   after('Paper added');

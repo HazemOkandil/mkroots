@@ -7,9 +7,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { startDemo } from '../helpers/demo-server.mjs';
-import { as, createProject } from '../helpers/client.mjs';
-import { startInst, crew, sql, row, idsOf, notes, unique, SIG, mkClinic, mkDevice } from '../helpers/inst.mjs';
+import { as, createProject, newUser } from '../helpers/client.mjs';
+import { withDb } from '../helpers/db.mjs';
+import { startInst, crew, sql, row, idsOf, notes, unique, SIG, mkClinic, mkDevice, turnOnInst, rebase } from '../helpers/inst.mjs';
 
 let d, c, ids, t1, t2, admin, ceo, mona, rec, slead, acc, INST, SITE, ACC, NILE, LAB, CAPITAL, OLD, c1, d1;
 const PDF = Buffer.from('%PDF-1.4\n% Roots test paper\n%%EOF\n');
@@ -194,6 +198,11 @@ test('device papers: upload, link, unlink; deleting a linked paper is refused ex
   assert.equal((await ceo.req('DELETE', `/api/files/${up.json.id}`)).status, 409);
   assert.equal((await admin.req('DELETE', `/api/files/${up.json.id}`)).status, 200);
   assert.deepEqual([instLink(up.json.link_id).file_id, instLink(up.json.link_id).file_title], [null, 'card.pdf']);
+  // review M-4: the note about the coordinator's delete opens the record the paper was attached to
+  const removed = notes(d, ids.t1, 'Paper removed: card.pdf');
+  assert.equal(removed.length, 1);
+  assert.equal(removed[0].link, `#/dept/${INST}/inst_register?device=${d1}`);
+  assert.equal(removed[0].body, `by Coordinator · it was attached to D-${d1}`);
   const gone = (await t1.req('GET', `/api/inst/papers?entity=device&id=${d1}`)).json.papers.find((p) => p.link_id === up.json.link_id);
   assert.ok(gone && gone.removed, 'the row reads "(removed)"');
   // a big file sent in pieces: uploaded as the person's own file, then linked
@@ -220,6 +229,102 @@ test('device papers: upload, link, unlink; deleting a linked paper is refused ex
   });
   assert.equal((await t1.req('POST', `/api/inst/links/${imp}/unlink`)).status, 403);
   assert.equal((await admin.req('POST', `/api/inst/links/${imp}/unlink`)).status, 200);
+});
+
+test('review M-1: the attach step of a big file can fail (the device was voided meanwhile); the uploader may then remove the unattached copy', async () => {
+  const dv = await mkDevice(t1, { clinic_id: c1 });
+  const f = (await t1.upload('/api/upload?kind=submission', 'big-invoice.pdf', PDF)).json.id;
+  assert.equal((await admin.req('POST', `/api/inst/devices/${dv}/void`, { reason: 'Wrong entry' })).status, 200);
+  const r = await t1.req('POST', '/api/inst/links', { file_id: f, entity_type: 'device', entity_id: dv, paper_type: 'invoice' });
+  assert.equal(r.status, 409);
+  assert.equal(sql(d, (x) => x.prepare('SELECT COUNT(*) n FROM inst_links WHERE file_id=?').get(f).n), 0, 'nothing attached');
+  assert.equal((await t1.req('DELETE', `/api/files/${f}`)).status, 200, 'what the page does after a failed attach');
+  assert.equal(row(d, 'files', f), undefined);
+});
+
+test('review I-1: another department\'s project linked for the register shows no details text and no papers, and its papers stay closed', async () => {
+  const name = unique('Ledger fit-out');
+  const p = (await createProject(admin, { name, doctor: 'Dr Ledger', details: 'Ledger secrets', department_id: ACC })).json.id;
+  const paper = await admin.upload(`/api/upload?kind=paper&project=${p}`, 'ledger.pdf', PDF);
+  assert.equal(paper.status, 200, paper.text);
+  const linkable = (await admin.req('GET', `/api/inst/clinics/${c1}`)).json.linkable_projects;
+  assert.ok(!linkable.some((x) => x.id === p), '"Link a project" offers visit-department and Installation projects only');
+  assert.ok(linkable.length && linkable.every((x) => ['Site Engineers', 'Installation Engineers'].includes(x.department_name)));
+  assert.equal((await admin.req('PUT', `/api/inst/projects/${p}/link`, { clinic_id: c1 })).status, 200, 'oversight may still link it for the register');
+  assert.ok(await mkDevice(t1, { clinic_id: c1, status: 'planned', project_id: p }));
+  const s = await t1.req('GET', `/api/inst/projects/${p}`);
+  assert.equal(s.status, 200);
+  assert.deepEqual([s.json.name, s.json.doctor, s.json.details, s.json.papers], [name, 'Dr Ledger', '', []]);
+  assert.equal((await t1.req('GET', `/api/files/${paper.json.id}/view`)).status, 403);
+  assert.equal((await admin.req('GET', `/api/inst/projects/${p}`)).json.details, '', 'the same summary for oversight');
+  assert.equal((await t1.req('GET', `/api/inst/projects/${NILE}`)).json.details, 'Two-floor clinic fit-out, six chairs.', 'a Site project still shows them');
+});
+
+test('review M-7: Reception files a paper on a call its department sent; its colleagues and Installation open it, others do not', async () => {
+  const REC = deptId('reception');
+  const job = (from) => sql(d, (x) => Number(x.prepare(`INSERT INTO inst_jobs (kind, origin, clinic_id, title, status, status_at, from_department_id, created_at, updated_at) VALUES ('repair','call',?,?,?,?,?,?,?)`)
+    .run(c1, unique('Call'), 'new', ts(), from, ts(), ts()).lastInsertRowid));
+  const mine = job(REC), other = job(null);
+  const up = await rec.upload(`/api/inst/files?entity=job&id=${mine}&paper_type=whatsapp_media`, 'photo-of-label.pdf', PDF);
+  assert.equal(up.status, 200, up.text);
+  const f = row(d, 'files', up.json.id);
+  assert.deepEqual([f.kind, f.department_id, f.project_id], ['submission', REC, null]);
+  assert.equal(instLink(up.json.link_id).entity_type, 'job');
+  assert.equal((await rec.upload(`/api/inst/files?entity=job&id=${other}&paper_type=other`, 'x.pdf', PDF)).status, 403, 'not a call its department sent');
+  assert.equal((await rec.upload(`/api/inst/files?entity=clinic&id=${c1}&paper_type=other`, 'x.pdf', PDF)).status, 403);
+  const colleague = (await newUser(d, admin, { role: 'member', department_id: REC })).client;
+  for (const [who, code] of [[rec, 200], [colleague, 200], [t1, 200], [admin, 200], [acc, 403], [slead, 403]])
+    assert.equal((await who.req('GET', `/api/files/${up.json.id}/view`)).status, code);
+  assert.ok((await t1.req('GET', `/api/inst/papers?entity=job&id=${mine}`)).json.papers.some((p) => p.id === up.json.id));
+  assert.equal((await rec.req('GET', `/api/inst/papers?entity=job&id=${mine}`)).status, 403, 'the papers list is Installation\'s');
+});
+
+test('review I-2, I-3, M-7: switching the tools on links every live Site project; only those not delivered get a clinic and the note; armed_at back-dates only a rollback project', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dentflow-inst-sweep-'));
+  let e;
+  try {
+    e = await startDemo({ dataDir: dir, env: { DENTFLOW_QA: '1' } });
+    const ec = { a: await as(e, 'admin'), s: await as(e, 'slead') };
+    const site = sql(e, (x) => x.prepare(`SELECT id FROM departments WHERE key='site'`).get().id);
+    const monaId = sql(e, (x) => x.prepare(`SELECT id FROM users WHERE email='installation@dentflow.local'`).get().id);
+    const set = (k) => sql(e, (x) => x.prepare('SELECT value FROM settings WHERE key=?').get(k)?.value);
+    const lk = (pid) => sql(e, (x) => x.prepare('SELECT * FROM inst_project_links WHERE project_id=?').get(pid));
+    const open = unique('Garden City Smile'), done = unique('Maadi Finished');
+    const pOpen = (await createProject(ec.s, { name: open, doctor: 'Dr Open', department_id: site })).json.id;
+    const pDone = (await createProject(ec.s, { name: done, doctor: 'Dr Done', department_id: site })).json.id;
+    sql(e, (x) => x.prepare(`UPDATE projects SET phase='delivered' WHERE id=?`).run(pDone));
+    assert.equal(set('inst_on_since'), undefined, 'the tools are off');
+    assert.equal(lk(pOpen), undefined);
+    await turnOnInst(ec.a);
+    const since = set('inst_on_since');
+    assert.ok(since);
+    // in progress: the row, a clinic, one note; armed when the tools went on (made while they were off, not during a rollback)
+    assert.ok(lk(pOpen).clinic_id && lk(pOpen).devices_prompted_at);
+    assert.ok(lk(pOpen).armed_at >= since, 'not back-dated');
+    assert.equal(notes(e, monaId, `List the devices for ${open}`).length, 1);
+    // delivered: the row only
+    assert.ok(lk(pDone));
+    assert.deepEqual([lk(pDone).clinic_id, lk(pDone).devices_prompted_at], [null, null]);
+    assert.equal(notes(e, monaId, `List the devices for ${done}`).length, 0);
+    // a project 1.2 made during a rollback (no row): the next start links it and arms it from its own creation
+    await e.stop(); assert.deepEqual(e.errors(), []);
+    const made = new Date(Date.now() + 1000).toISOString(), rb = unique('Rollback Smile');
+    const pRb = withDb(dir, (x) => Number(x.prepare(`INSERT INTO projects (name,doctor,details,department_id,phase,created_by,created_at,job_type) VALUES (?,?,?,?,?,?,?,?)`)
+      .run(rb, 'Dr Rollback', '', site, 'brief', 1, made, 'clinic').lastInsertRowid));
+    e = await startDemo({ dataDir: dir, env: { DENTFLOW_QA: '1' } });
+    assert.equal(lk(pRb).armed_at, made, 'the start-up sweep back-dates a project made after inst_on_since');
+    assert.ok(lk(pRb).clinic_id);
+    assert.equal(notes(e, monaId, `List the devices for ${rb}`).length, 1);
+    assert.equal(set('inst_on_since'), since, 'a start keeps the period');
+    // switching the tools off and on again starts a new period
+    rebase(ec, e);
+    const inst = (await ec.a.req('GET', '/api/me')).json.departments.find((x) => x.key === 'installation');
+    assert.equal((await ec.a.req('PATCH', `/api/departments/${inst.id}`, { modules: inst.modules.filter((m) => !m.startsWith('inst_')) })).status, 200);
+    assert.equal(set('inst_on_since'), undefined);
+    await turnOnInst(ec.a);
+    assert.ok(set('inst_on_since') > since);
+  } finally { if (e) await e.stop().catch(() => {}); fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  assert.deepEqual(e.errors(), []);
 });
 
 test('250 device papers never push the department\'s own papers out of its list or the company list', async () => {

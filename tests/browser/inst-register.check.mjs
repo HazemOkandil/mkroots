@@ -150,6 +150,35 @@ test('Task 7: By project, the project summary and the Papers tab on phones; "Rep
   } finally { await small.close(); }
 });
 
+test('Task 7 review: a big paper whose attach step fails leaves no copy behind (M-1); a summary with no clinic has no gold button (M-7)', { timeout: 180000 }, async () => {
+  const admin = await as(demo, 'admin'), slead = await as(demo, 'slead');
+  const clinic = await mkClinic(mona, { name: unique('Big paper clinic') });
+  const dv = await mkDevice(mona, { clinic_id: clinic, serial: unique('BIG').replace(' ', '-') });
+  const name = unique('No clinic yet');
+  await mkClinic(mona, { name }); // the duplicate guard then leaves the project's link without a clinic
+  const site = sql(demo, (x) => x.prepare(`SELECT id FROM departments WHERE key='site'`).get().id);
+  const p = (await slead.req('POST', '/api/projects', { name, doctor: 'Dr Waiting', department_id: site, job_type: 'clinic' })).json.id;
+  const page = await open({ width: 390, height: 844, mobile: true });
+  try {
+    await go(page, reg(`project=${p}`), `!!document.querySelector('#app .inst-head')`);
+    assert.match(await page.eval(`document.querySelector('#app .inst-head').textContent`), /Not linked to a clinic yet/);
+    assert.deepEqual(await gold(page), [], 'no clinic: nothing to add a device to yet');
+    assert.ok(await noHorizontalScroll(page));
+    // over one piece (50 MiB): sent in pieces, then attached; the device is voided in between, so the attach fails and the copy is removed
+    await go(page, reg(`device=${dv}`), `!!document.querySelector('#app .inst-kv')`);
+    await page.click('#app [data-act=inst-add-paper]');
+    await page.waitFor(`!!document.querySelector('#modal-root input[type=file]')`, 8000);
+    assert.equal(await page.eval(`(() => { const dt = new DataTransfer(); dt.items.add(new File([new Uint8Array(52428801)], 'big-card.pdf', { type: 'application/pdf' }));
+      const i = document.querySelector('#modal-root input[type=file]'); i.files = dt.files; return i.files.length; })()`), 1);
+    assert.equal((await admin.req('POST', `/api/inst/devices/${dv}/void`, { reason: 'Wrong entry' })).status, 200);
+    await page.click('#modal-root [type=submit]');
+    await page.waitFor(`!!document.querySelector('#modal-root .form-error')?.textContent.trim()`, 60000);
+    assert.match(await page.eval(`document.querySelector('#modal-root .form-error').textContent`), /removed/);
+    await page.waitFor(`fetch('/api/me').then(() => true)`, 5000);
+    assert.equal(sql(demo, (x) => x.prepare(`SELECT COUNT(*) n FROM files WHERE original_name='big-card.pdf'`).get().n), 0, 'the unattached copy was removed');
+  } finally { await page.close(); }
+});
+
 test('Arabic clinic and doctor names read right to left in their box; a 300-character name wraps', { timeout: 120000 }, async () => {
   const word = 'نور' + Date.now().toString(36).slice(-3);
   const ar = await mkClinic(mona, { name: `عيادة ${word} لطب الأسنان`, doctor: 'د. سارة محمود', area: 'مدينة نصر' });
