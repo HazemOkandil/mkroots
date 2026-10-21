@@ -1,5 +1,6 @@
 // Installation 1.6 test helpers (Task 3). Every Installation test file starts a QA server through startInst(), signs people in through
 // crew(), and reads the database only through sql() / row() / notes(): never to assert behaviour the API should show.
+import crypto from 'node:crypto';
 import { startDemo } from './demo-server.mjs';
 import { as } from './client.mjs';
 import { withDb } from './db.mjs';
@@ -49,3 +50,24 @@ export async function runJob(c, job, now) {
 export const notes = (demo, userId, title) => sql(demo, (x) => x.prepare('SELECT * FROM notifications WHERE user_id=? AND title=? ORDER BY id').all(userId, title));
 // one row of a table by id (undefined when there is none)
 export const row = (demo, table, id) => sql(demo, (x) => x.prepare('SELECT * FROM ' + table + ' WHERE id=?').get(id));
+
+// ---- Task 6: the register. An item key of the outbox's form (Site spec 17.9.4).
+export const uuid = () => crypto.randomUUID();
+// Fixture names, phones and serials never collide with demo rows (pre-flight F6): each carries this run's tag and a counter.
+const RUN = Date.now().toString(36).slice(-5);
+let seq = 0;
+export const unique = (what) => `${what} ${RUN}${++seq}`;
+// A valid device body of the short required set (spec 5.13): the serial comes from the caller or mkDevice.
+export const DEVICE = Object.freeze({ category: 'chair_unit', brand: 'Planmeca', model: 'Compact i5', room: 'Operatory 1', status: 'in_use' });
+// A clinic through the API. force:true: a fixture is a different clinic on purpose, so the duplicate guard never gets in its way (F6).
+export async function mkClinic(c, over = {}) {
+  const r = await c.req('POST', '/api/inst/clinics', { name: unique('Fixture clinic'), force: true, ...over });
+  if (r.status !== 200) throw new Error('mkClinic: ' + r.status + ' ' + r.text);
+  return r.json.id;
+}
+// A device through the API: the short required set with a unique serial; `over` changes or adds fields.
+export async function mkDevice(c, over = {}) {
+  const r = await c.req('POST', '/api/inst/devices', { ...DEVICE, serial: unique('FX').replace(' ', '-'), ...over });
+  if (r.status !== 200) throw new Error('mkDevice: ' + r.status + ' ' + r.text);
+  return r.json.id;
+}

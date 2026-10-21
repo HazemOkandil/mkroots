@@ -1,3 +1,41 @@
 /* Installation 1.6: the Jobs, Clinics & devices and Service calls tabs (installation.js, inst-register.js). Task 4 holds the frame; later tasks add
-   the job page, the visit report, the board and the print view (@media print). Names in these pages sit in <bdi> and long ones wrap. */
+   the job page, the visit report, the board and the print view (@media print). Names in these pages sit in a box of their own direction
+   (dir="auto" or <bdi>), so Arabic reads right to left without turning the page, and long ones wrap. */
 .inst-page { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- Clinics & devices (Task 6): the list, the clinic page, the device page, Add device ---------- */
+.inst-filters .input { flex: 1 1 220px; min-width: 0; width: auto; }
+.inst-filters .select { flex: 0 1 200px; min-width: 0; width: auto; }
+.inst-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); color: var(--text); text-decoration: none; min-height: 44px; }
+.inst-row-main { min-width: 0; flex: 1 1 240px; }
+.inst-name { font-weight: var(--fw-strong); overflow-wrap: anywhere; word-break: break-word; text-align: start; }
+.inst-meta { overflow-wrap: anywhere; }
+.inst-counts { display: flex; flex-wrap: wrap; gap: var(--sp-4); justify-content: flex-end; flex: 0 1 auto; min-width: 0; }
+.list > .item.inst-sub { padding-inline-start: var(--sp-32); } /* a sub-device under its main device */
+.inst-head { margin-bottom: var(--sp-16); }
+.inst-head .row.wrap { gap: var(--sp-8); }
+.inst-title { font-size: var(--fs-20); overflow-wrap: anywhere; word-break: break-word; min-width: 0; text-align: start; }
+.inst-apart { margin-inline-start: auto; }
+.inst-kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--sp-12) var(--sp-16); margin: 0; }
+.inst-kv dt { color: var(--muted); font-size: var(--fs-12); }
+.inst-kv dd { margin: 0; overflow-wrap: anywhere; }
+.inst-w.inst-void { color: var(--muted); }
+.inst-tl { list-style: none; margin: 0; padding: 0; }
+.inst-tl-item { padding: var(--sp-8) 0; border-bottom: 1px solid var(--hairline); }
+.inst-tl-item:last-child { border-bottom: 0; }
+.inst-changes { margin: var(--sp-4) 0 0; padding-inline-start: var(--sp-16); }
+.inst-possible { margin: var(--sp-8) 0 var(--sp-16); padding: var(--sp-12); border: 1px solid var(--st-waiting-fg); border-radius: var(--radius); }
+.inst-h3 { font-size: var(--fs-14); font-weight: var(--fw-strong); margin: var(--sp-16) 0 var(--sp-8); }
+.inst-more { margin-top: var(--sp-8); }
+.inst-more > summary { cursor: pointer; color: var(--text); font-weight: var(--fw-strong); min-height: 44px; display: flex; align-items: center; }
+.inst-needs { border: 0; margin: 0 0 var(--sp-12); padding: 0; min-width: 0; }
+.inst-needs legend { color: var(--muted); font-size: var(--fs-13); margin-bottom: var(--sp-4); padding: 0; }
+.inst-needs .row { gap: var(--sp-8) var(--sp-16); }
+.inst-device-form .check { min-height: 44px; }
+.inst-pager .row { gap: var(--sp-8); }
+@media (max-width: 600px) {
+  .inst-row { flex-wrap: wrap; align-items: flex-start; }
+  .inst-counts { justify-content: flex-start; }
+  .list > .item.inst-sub { padding-inline-start: var(--sp-24); }
+  .inst-filters .select, .inst-filters .input { flex: 1 1 100%; }
+}

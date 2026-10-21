@@ -795,7 +795,7 @@ function assertUploadSize(bytes, limitMB) {
 }
 
 const routes = [];
-const route = (method, pattern, handler, opts = {}) => routes.push({ method, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, opts });
+const route = (method, pattern, handler, opts = {}) => routes.push({ method, pattern, re: new RegExp('^' + pattern.replace(/:(\w+)/g, '(?<$1>[^/]+)') + '$'), handler, opts });
 
 // ---------------------------------------------------------------- branding (company name & logo)
 const BRAND_DIR = path.join(DATA_DIR, 'branding'); fs.mkdirSync(BRAND_DIR, { recursive: true });
@@ -1568,6 +1568,53 @@ registerJob('cleanup', {
   at: () => '03:30', days: 'all', hold: () => backupRunning,
   run: (now) => { for (const c of CLEANUPS) { try { c(now); } catch (e) { console.error(`  Clean-up (${c.name || 'step'}) failed: ${e.message}`); } } },
 });
+
+// Idempotency (Site spec 17.2 idem_keys, 17.9.4 idem; Installation 1.6 Task 6, R-1). The phone's outbox sends each item with an
+// Idempotency-Key (its item uuid), so an item sent twice (a lost answer, a retry, two tabs) is written once. Site 1.3 adds its own routes.
+db.exec(`CREATE TABLE IF NOT EXISTS idem_keys (key TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  route TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id INTEGER NOT NULL, status INTEGER NOT NULL, response TEXT NOT NULL,
+  created_at TEXT NOT NULL);`);
+const IDEM_KEY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+// idem(ctx, entityType, fn): runs fn inside tx() and returns its answer. fn returns the answer, or { body, after } where after() runs only after
+// COMMIT (the emails of deferEmail notifications). With an Idempotency-Key header:
+//  - the key must be a version-4 uuid in lower case (400 "The item key is not valid.");
+//  - the same key from the same person on the same route: the stored answer is given again; nothing is written, nobody is told;
+//  - the same key from anyone else, or on another route: 409 "This item was already sent differently.";
+//  - otherwise fn runs and, in the same transaction, the key is stored with the answer. Only a 2xx answer is stored: a refusal (fn throws)
+//    rolls everything back, so the item can be fixed and sent again with the same key. A concurrent copy that loses the race on the key
+//    gets the stored answer.
+// Without the header it is a plain tx(fn). The answer's id (when it has one) is kept as entity_id.
+function idem(ctx, entityType, fn) {
+  const call = () => { const r = fn(); return r && typeof r === 'object' && typeof r.after === 'function' && 'body' in r ? r : { body: r, after: null }; };
+  const raw = ctx.req.headers['idempotency-key'];
+  if (raw === undefined) { const r = tx(call); if (r.after) r.after(); return r.body; }
+  const key = String(raw);
+  if (!IDEM_KEY_RE.test(key)) bad('The item key is not valid.');
+  const replay = () => {
+    const k = q.get(`SELECT * FROM idem_keys WHERE key=?`, key); if (!k) return null;
+    if (k.user_id !== ctx.user.id || k.route !== ctx.route) throw new HttpError(409, 'This item was already sent differently.');
+    return { body: JSON.parse(k.response) };
+  };
+  const seen = replay(); if (seen) return seen.body;
+  let r;
+  try {
+    r = tx(() => {
+      const out = call();
+      q.run(`INSERT INTO idem_keys (key,user_id,route,entity_type,entity_id,status,response,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+        key, ctx.user.id, ctx.route, entityType, Number(out.body && out.body.id) || 0, 200, JSON.stringify(out.body ?? null), now());
+      return out;
+    });
+  } catch (e) {
+    if (e && /UNIQUE constraint failed: idem_keys\.key/.test(String(e.message))) { const again = replay(); if (again) return again.body; }
+    throw e;
+  }
+  if (r.after) r.after();
+  return r.body;
+}
+// The 03:30 clean-up forgets keys older than 30 days (Site spec 17.8): by then no phone still holds the item.
+CLEANUPS.push(function idemKeys(now) {
+  q.run(`DELETE FROM idem_keys WHERE created_at < ?`, new Date(new Date(now).getTime() - 30 * 864e5).toISOString());
+});
 if (QA) { // test-only (Site spec 17.5, Installation spec 11.3 change 5): run one job, or one tick, as if the clock read `now`
   route('POST', '/api/test/site-jobs', (ctx) => {
     if (!isOversight(ctx.user)) forbid();
@@ -1613,6 +1660,56 @@ function warrantyEnd(start, months) {
   const e = addMonths(start, months); if (!e) return null;
   return new Date(Date.parse(e + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
 }
+// The next service: the last one (or the handover or install day) plus the interval. null without both.
+const serviceNext = (last, months) => (Number.isInteger(months) && months > 0 ? addMonths(last, months) : null);
+const instDayMs = (s) => Date.parse(s + 'T00:00:00Z');
+const addDays = (day, n) => (instRealDay(day) && Number.isInteger(n) ? new Date(instDayMs(day) + n * 864e5).toISOString().slice(0, 10) : null);
+const daysBetween = (a, b) => Math.round((instDayMs(b) - instDayMs(a)) / 864e5); // b - a in days
+// Whole months from today until the end: the largest n with today + n months <= end.
+function monthsLeft(today, end) {
+  let n = (Number(end.slice(0, 4)) - Number(today.slice(0, 4))) * 12 + (Number(end.slice(5, 7)) - Number(today.slice(5, 7)));
+  while (n > 0 && addMonths(today, n) > end) n--;
+  return Math.max(0, n);
+}
+const INST_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const fmtDay = (s) => (instRealDay(s) ? `${Number(s.slice(8, 10))} ${INST_MONTHS[Number(s.slice(5, 7)) - 1]} ${s.slice(0, 4)}` : ''); // 14 Nov 2026 (history lines)
+const fmtDmy = (s) => (instRealDay(s) ? `${s.slice(8, 10)}/${s.slice(5, 7)}/${s.slice(0, 4)}` : ''); // 12/03/2026
+// The warranty words of spec 7.2, with their colour: green, amber, red, blue-grey (and grey for a voided row, shown only in history).
+// An imported device not yet checked on site carries " (from import, not checked)" on every word.
+function warrantyWord(w, today, alertDays, notChecked) {
+  const out = (word, tone) => ({ word: word + (notChecked ? ' (from import, not checked)' : ''), tone });
+  if (!w || w.status !== 'active') return { word: 'Voided', tone: 'grey' };
+  if (w.needs_activation && !w.activated_on) return out('Not activated', 'amber');
+  if (!w.start_date || !w.end_date) return out('Start date missing', 'red');
+  if (w.end_date < today) return out(`Ended on ${fmtDmy(w.end_date)}`, 'red');
+  const days = daysBetween(today, w.end_date);
+  if (days <= alertDays) return out(days === 0 ? 'Ends today' : `Ends in ${days} day${days === 1 ? '' : 's'}`, 'amber');
+  const m = monthsLeft(today, w.end_date);
+  return out(m < 1 ? 'In warranty — less than 1 month left' : `In warranty — ${m} month${m === 1 ? '' : 's'} left`, 'green');
+}
+const runningWarranty = (w, today) => w.status === 'active' && !(w.needs_activation && !w.activated_on) && !!w.start_date && !!w.end_date && w.start_date <= today && w.end_date >= today;
+// The device's own word: the running warranty that lasts longest; else one waiting for activation; else one with no start; else the one that
+// ended last. No active warranty: "No warranty recorded".
+function deviceWarrantyWord(ws, today, alertDays, notChecked) {
+  const act = (ws || []).filter((w) => w.status === 'active');
+  if (!act.length) return { word: 'No warranty recorded' + (notChecked ? ' (from import, not checked)' : ''), tone: 'blue-grey' };
+  const byEnd = (a, b) => String(b.end_date || '').localeCompare(String(a.end_date || ''));
+  const pick = act.filter((w) => runningWarranty(w, today) || (w.start_date > today && w.end_date)).sort(byEnd)[0]
+    || act.find((w) => w.needs_activation && !w.activated_on) || act.find((w) => !w.start_date || !w.end_date) || [...act].sort(byEnd)[0];
+  return warrantyWord(pick, today, alertDays, notChecked);
+}
+// "In warranty: yes / no" of Reception's lookup (spec 3.3)
+const inWarranty = (ws, today) => (ws || []).some((w) => runningWarranty(w, today));
+// Digits (spec 4.1): every phone, serial and search input goes through westernDigits; only Western digits are stored.
+const westernDigits = (s) => String(s ?? '').replace(/[٠-٩]/g, (c) => String(c.charCodeAt(0) - 0x660)).replace(/[۰-۹]/g, (c) => String(c.charCodeAt(0) - 0x6f0));
+// One key per Egyptian number however it was written (RF1): digits only; 0020… and 20… (11 digits or more) become 0…; under 6 digits is no phone.
+function phoneKey(s) {
+  let d = westernDigits(s).replace(/\D/g, '');
+  if (d.startsWith('0020')) d = '0' + d.slice(4); else if (d.startsWith('20') && d.length >= 11) d = '0' + d.slice(2);
+  return d.length < 6 ? '' : d;
+}
+const serialKey = (s) => westernDigits(s).toUpperCase().replace(/[\s\-./]/g, '');
+const clinicNo = (id) => 'C-' + id, deviceNo = (id) => 'D-' + id, jobNo = (id) => 'J-' + id;
 // <<< inst-schedule
 
 // ---- 4.3 the tables, in dependency order. Deltas of the plan: no inst_shared_files (R-6); inst_project_links has no visit1_level_id and gains
@@ -2241,6 +2338,839 @@ const instJobSeen = (j) => ({ author: j.created_by, depts: [j.from_department_id
 route('GET', '/api/inst/home', (ctx) => {
   instTool(ctx.user, 'inst_jobs');
   return { sections: {} };
+});
+
+// ---- the register, part I (Task 6; spec 4.4, 4.8 Register, 6.12, 7.1-7.2, 8.7, 14.6.12): clinics, devices, warranties, their histories, search
+// and Reception's lookup. Nothing is deleted: a wrong row is voided (who, when, why) or merged; the two histories (inst_clinic_events,
+// inst_device_events) are only ever added to. Every route asks the Task 4 helpers who may act, so the off state and the tool rules live there.
+const INST_NO_TOOL = 'This tool is not switched on for your department.';
+const regAccess = (u) => instAdmin(u) || isEngineer(u, 'inst_register'); // the coordinator and CEO, and the engineers with Clinics & devices
+const instReg = (u) => { if (!regAccess(u)) forbid(INST_NO_TOOL); };
+const instOver = (u) => { if (!instAdmin(u)) forbid('Only the coordinator or CEO can do this.'); };
+// R-14: the risky routes that 1.5's fresh two-step code will guard. 1.6 has no step-up; this list is where 1.5 wires it.
+const INST_STEP_UP = ['POST /api/inst/clinics/:id/void', 'POST /api/inst/clinics/:id/merge', 'POST /api/inst/devices/:id/void', 'POST /api/inst/devices/:id/merge',
+  'POST /api/inst/imports/:id/undo', 'DELETE /api/inst/photos/:id', 'PUT /api/inst/settings inst_close_unsigned_by'];
+const CLINIC_KINDS = ['clinic', 'lab', 'hospital', 'other'];
+const DEVICE_STATUS = { planned: 'Planned', delivered: 'Delivered', in_use: 'In use', out_of_service: 'Out of service', at_agent: 'At the agent', removed: 'Removed', replaced: 'Replaced' };
+// 14.6.1 Device moves; any status may also go to removed or to replaced (with the device that replaced it)
+const DEVICE_MOVES = { planned: ['delivered', 'in_use'], delivered: ['in_use'], in_use: ['out_of_service', 'at_agent'], out_of_service: ['in_use'], at_agent: ['in_use'] };
+const W_KINDS = ['manufacturer', 'mkroots', 'contract', 'extended', 'part'];
+const W_BASIS = ['install', 'handover', 'invoice', 'delivery', 'activation', 'manual'];
+const W_SCOPE = ['parts_labour', 'parts_only', 'labour_only', 'unknown'];
+const BASIS_COL = { install: 'install_date', handover: 'handover_date', invoice: 'invoice_date', delivery: 'delivery_date' };
+const DATE_WORD = { install_date: 'install date', handover_date: 'handover date', invoice_date: 'invoice date', delivery_date: 'delivery date' };
+// Builder's choices (the spec names the columns, not their values): what the "unknown"-by-default device fields may hold.
+const DEVICE_ENUMS = {
+  supplied_by: ['mkroots', 'other_company', 'clinic', 'unknown'], channel: ['agent', 'direct', 'second_hand', 'unknown'], installed_by: ['mkroots', 'agent', 'other', 'unknown'],
+  power_protection: ['stabiliser', 'ups', 'both', 'none', 'unknown'], earthing_checked: ['yes', 'no', 'unknown'], water_source: ['mains', 'distilled', 'ro', 'bottle', 'none', 'unknown'],
+  service_by: ['mkroots', 'agent', 'either'],
+};
+const COUNTER_KINDS = ['hours', 'cycles', 'exposures'];
+const OPEN_JOB = `status NOT IN ('done','closed_unsigned','declined','cancelled')`;
+const LIVE_DEVICE = `voided_at IS NULL AND merged_into IS NULL`;
+const XRAY_MOVE = 'Moving X-ray equipment usually needs the agent to recalibrate it, may affect the warranty, and may need a new Ministry of Health licence.';
+// A new updated_at that is always later than the one it replaces, so two saves in the same millisecond still tell a stale edit apart.
+const stampAfter = (prev) => { const t = now(); return prev && t <= prev ? new Date(Date.parse(prev) + 1).toISOString() : t; };
+const insertRow = (table, o) => { const k = Object.keys(o); return Number(q.run(`INSERT INTO ${table} (${k.join(',')}) VALUES (${k.map(() => '?').join(',')})`, ...k.map((x) => o[x])).lastInsertRowid); };
+const updateRow = (table, id, o) => { const k = Object.keys(o); if (k.length) q.run(`UPDATE ${table} SET ${k.map((x) => x + '=?').join(',')} WHERE id=?`, ...k.map((x) => o[x]), id); };
+// old -> new of the fields that changed (the detail of every edited / warranty_changed event)
+const diffOf = (before, after, fields) => { const d = {}; for (const f of fields) if ((before[f] ?? null) !== (after[f] ?? null)) d[f] = { old: before[f] ?? null, new: after[f] ?? null }; return d; };
+const flag = (v) => (v === true || v === 1 || v === '1' || v === 'true' || v === 'on' ? 1 : 0);
+const reasonOf = (v, max = 1000) => { const r = str(v, max); if (!r) bad('Say why.'); return r; };
+// A day of the register (spec 8.7): a real day, not before 1990, and (unless it may be ahead: expected dates, warranty ends, next services) not
+// in the future. Arabic-Indic and Persian digits are read as Western ones.
+function instDate(v, label, { future = false } = {}) {
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v !== 'string') bad(`${label} is not a real date.`);
+  const s = westernDigits(v).trim(); if (!s) return null;
+  if (!instRealDay(s)) bad(`${label} is not a real date.`);
+  if (s < '1990-01-01') bad(`${label} cannot be before 1990.`);
+  if (!future && s > localDay()) bad(`${label} cannot be in the future.`);
+  return s;
+}
+const instCategories = () => new Map(q.all(`SELECT * FROM inst_categories ORDER BY sort, key`).map((c) => [c.key, c]));
+const alertDaysNow = () => Number(instSetting('inst_warranty_alert_days')) || 30;
+
+// -- clinics
+function clinicEvent(clinicId, action, o = {}) {
+  q.run(`INSERT INTO inst_clinic_events (clinic_id,action,note,detail,other_clinic_id,project_id,import_id,user_id,source,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+    clinicId, action, o.note || '', o.detail == null ? null : JSON.stringify(o.detail), o.other_clinic_id ?? null, o.project_id ?? null, o.import_id ?? null,
+    o.user ? o.user.id : null, o.source || 'manual', now());
+}
+const CLINIC_FIELDS = ['kind', 'name', 'doctor', 'phone', 'phone2', 'address', 'area', 'city', 'map_link', 'hours', 'notes', 'check_details'];
+// mode 'manual': every field; 'call' (Reception, while sending a call): name, doctor, phone and area only, flagged "check details" (spec 4.8).
+function validateClinic(b, mode = 'manual') {
+  const o = b && typeof b === 'object' ? b : {};
+  const name = cleanName(typeof o.name === 'string' ? o.name : '');
+  if (!name) bad('Fill in the clinic name.');
+  if (name.length > 200) bad('The clinic name can be at most 200 characters.');
+  const row = { name, doctor: cleanName(str(o.doctor, 400)).slice(0, 200), phone: westernDigits(str(o.phone, 40)), area: cleanName(str(o.area, 120)) };
+  if (mode === 'call') return { ...row, kind: 'clinic', phone2: '', address: '', city: '', map_link: '', hours: '', notes: '', check_details: 1, source: 'call' };
+  const kind = o.kind == null || o.kind === '' ? 'clinic' : o.kind;
+  if (!CLINIC_KINDS.includes(kind)) bad('Choose the kind: clinic, lab, hospital or other.');
+  const map = str(o.map_link, 2000);
+  if (map && !/^https?:\/\/\S+$/i.test(map)) bad('The map link must start with http:// or https://.');
+  if (map.length > 500) bad('The map link can be at most 500 characters.');
+  return { ...row, kind, phone2: westernDigits(str(o.phone2, 40)), address: str(o.address, 500), city: cleanName(str(o.city, 120)), map_link: map,
+    hours: str(o.hours, 200), notes: str(o.notes, 2000), check_details: flag(o.check_details), source: 'manual' };
+}
+// The duplicate guard (4.4): the same nameKey(name), the same phone (either phone against either), or the same doctor and city.
+function possibleClinics(c, exceptId = 0) {
+  const nk = nameKey(c.name), pk = [phoneKey(c.phone), phoneKey(c.phone2)].filter(Boolean), dk = nameKey(c.doctor), ck = nameKey(c.city);
+  return q.all(`SELECT id, name, doctor, phone, phone_key, phone2_key, city FROM inst_clinics WHERE active=1 AND voided_at IS NULL AND id<>? ORDER BY id`, exceptId)
+    .filter((x) => (nk && nameKey(x.name) === nk) || (pk.length && (pk.includes(x.phone_key) || pk.includes(x.phone2_key))) || (dk && ck && nameKey(x.doctor) === dk && nameKey(x.city) === ck))
+    .slice(0, 10).map(({ id, name, doctor, phone }) => ({ id, name, doctor, phone }));
+}
+const clinicById = (id) => (id ? q.get(`SELECT * FROM inst_clinics WHERE id=?`, id) : null);
+// A clinic new work is written to: it must exist and not be voided; a merged clinic gives way to the one it was merged into (spec 6.13).
+function clinicForWrite(id) {
+  let c = clinicById(id); if (!c) notFound('Clinic not found.');
+  for (let i = 0; c.merged_into && i < 20; i++) c = clinicById(c.merged_into);
+  if (c.voided_at) throw new HttpError(409, 'This clinic was removed — ask the coordinator.');
+  return c;
+}
+// A clinic changed in place (edit, merge, void): it must be the live row itself.
+function clinicItself(id) {
+  const c = clinicById(id); if (!c) notFound('Clinic not found.');
+  if (c.voided_at) throw new HttpError(409, 'This clinic was removed — ask the coordinator.');
+  if (c.merged_into) throw new HttpError(409, `This clinic was merged into ${clinicNo(c.merged_into)}.`);
+  return c;
+}
+const clinicOut = (c) => ({ id: c.id, no: clinicNo(c.id), kind: c.kind, name: c.name, doctor: c.doctor, phone: c.phone, phone2: c.phone2, address: c.address, area: c.area,
+  city: c.city, map_link: c.map_link, hours: c.hours, notes: c.notes, check_details: c.check_details, source: c.source, active: c.active, merged_into: c.merged_into,
+  voided_at: c.voided_at, void_reason: c.void_reason, created_at: c.created_at, updated_at: c.updated_at });
+
+// -- devices
+function deviceEvent(deviceId, action, o = {}) {
+  return Number(q.run(`INSERT INTO inst_device_events (device_id,event_date,action,note,detail,job_id,visit_id,import_id,user_id,source,client_created_at,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    deviceId, o.event_date || localDay(), action, o.note || '', o.detail == null ? null : (typeof o.detail === 'string' ? o.detail : JSON.stringify(o.detail)),
+    o.job_id ?? null, o.visit_id ?? null, o.import_id ?? null, o.user ? o.user.id : null, o.source || 'manual', o.client_created_at || null, now()).lastInsertRowid);
+}
+// The fields a device form sends (create and PATCH). status, clinic_id and the verification fields have their own routes.
+const DEVICE_FIELDS = ['category', 'brand', 'model', 'serial', 'serial_unknown', 'udi', 'year_made', 'room', 'parent_id', 'supplied_by', 'channel', 'agent_name', 'agent_phone',
+  'invoice_no', 'invoice_date', 'delivery_date', 'install_date', 'expected_delivery_date', 'expected_install_date', 'handover_date', 'installed_by', 'installer_names',
+  'firmware', 'it_note', 'power_protection', 'earthing_checked', 'water_source', 'site_needs', 'xray_licence_no', 'xray_licence_expiry', 'xray_last_qa', 'service_months',
+  'service_by', 'last_service_date', 'next_service_date', 'item_code', 'notes'];
+const DEVICE_DIFF = [...DEVICE_FIELDS.filter((f) => f !== 'serial_unknown'), 'serial_unknown', 'counter_kind', 'project_id'];
+// validateDevice(b, { mode, fixed, clinic, current, reason }) -> { row, warnings }. mode 'manual' (Add device, 8.7): category, brand, model,
+// serial (or "Serial unknown"), room and status are required. mode 'import': what is missing gets its default with a warning (Task 15).
+// fixed: an import's Fixed values, which win. current: the stored device (PATCH; its status stays). reason: why the interval was taken away,
+// or why the next service is so far away.
+function validateDevice(b0, { mode = 'manual', fixed = {}, clinic = null, current = null, reason = '' } = {}) {
+  const b = { ...(b0 && typeof b0 === 'object' ? b0 : {}), ...fixed }, warnings = [], imp = mode === 'import';
+  const need = (field, fallback, warning) => { if (imp) { warnings.push(warning); return fallback; } return bad(`Fill in the ${field}.`); };
+  if (!clinic) bad('Fill in the clinic.');
+  const cats = instCategories();
+  let category = str(b.category, 40);
+  const brand0 = cleanName(str(b.brand, 240)).slice(0, 120), model0 = cleanName(str(b.model, 240)).slice(0, 120);
+  if (imp && !category && !brand0 && !model0) bad('Say what the device is: a category, brand or model.');
+  if (!category) category = need('category', 'other', 'No category: saved as Other.');
+  else if (!cats.has(category) || (!cats.get(category).active && !(current && current.category === category))) {
+    if (imp) { warnings.push(`Unknown category "${category}": saved as Other.`); category = 'other'; } else bad('Choose a device category from the list.');
+  }
+  const cat = cats.get(category) || { service_months: null, needs: '', counter_kind: null, xray: 0 };
+  const brand = brand0 || need('brand', '', 'No brand.'), model = model0 || need('model', '', 'No model.');
+  const serial = westernDigits(str(b.serial, 120));
+  let serialUnknown = serial ? 0 : flag(b.serial_unknown);
+  if (!serial && !serialUnknown) { need('serial', '', 'No serial: saved as Serial unknown.'); serialUnknown = 1; }
+  const room = str(b.room, 60) || need('room', 'Other', 'No room: saved as Other.');
+  let status = current ? current.status : b.status;
+  if (!current) {
+    if (status === undefined || status === null || status === '') status = need('status', 'in_use', 'No status: saved as In use.');
+    else if (!Object.hasOwn(DEVICE_STATUS, status) || status === 'replaced') { if (imp) { warnings.push('Unknown status: saved as In use.'); status = 'in_use'; } else bad('Choose a device status from the list.'); }
+  }
+  const D = (k, label, future = false) => instDate(b[k], label, { future });
+  const dates = { invoice_date: D('invoice_date', 'Invoice date'), delivery_date: D('delivery_date', 'Delivery date'), install_date: D('install_date', 'Install date'),
+    handover_date: D('handover_date', 'Handover date'), last_service_date: D('last_service_date', 'Last service date'),
+    expected_delivery_date: D('expected_delivery_date', 'Expected delivery date', true), expected_install_date: D('expected_install_date', 'Expected install date', true),
+    next_service_date: D('next_service_date', 'Next service date', true) };
+  const xray = !!cat.xray;
+  const xrayDates = xray ? { xray_licence_expiry: D('xray_licence_expiry', 'X-ray licence expiry', true), xray_last_qa: D('xray_last_qa', 'Last X-ray check') } : { xray_licence_expiry: null, xray_last_qa: null };
+  let year = null;
+  if (b.year_made !== undefined && b.year_made !== null && b.year_made !== '') {
+    year = Number(westernDigits(String(b.year_made)).trim());
+    if (!Number.isInteger(year) || year < 1950 || year > new Date().getFullYear() + 1) bad('The year made must be a year like 2019.');
+  }
+  const enums = {};
+  for (const [k, list] of Object.entries(DEVICE_ENUMS)) {
+    const v = b[k] === undefined || b[k] === null || b[k] === '' ? (k === 'service_by' ? 'either' : 'unknown') : b[k];
+    if (!list.includes(v)) bad('Choose from the list for ' + k.replace(/_/g, ' ') + '.');
+    enums[k] = v;
+  }
+  let needs = b.site_needs === undefined ? (current ? current.site_needs : cat.needs) : b.site_needs;
+  needs = (Array.isArray(needs) ? needs : String(needs ?? '').split(',')).map((x) => String(x).trim()).filter(Boolean);
+  if (needs.some((x) => !SITE_NEEDS.includes(x))) bad('Choose site needs from the list.');
+  needs = [...new Set(needs)].join(','); // in the order given (the category's own order by default)
+  // the service interval: the category's on a new device unless one is sent; none needs a reason when there was one
+  let months = b.service_months === undefined ? (current ? current.service_months : cat.service_months) : b.service_months;
+  if (months === '' || months === null || months === undefined) months = null;
+  else { months = Number(westernDigits(String(months))); if (!Number.isInteger(months) || months < 1 || months > 60) bad('The service interval must be a whole number of months from 1 to 60.'); }
+  const hadMonths = current ? current.service_months != null : cat.service_months != null;
+  if (months == null && hadMonths && b.service_months !== undefined && !imp && !reason) bad('Say why this device needs no service.');
+  let next = dates.next_service_date;
+  if (months == null) next = null;
+  else if (!next) next = serviceNext(dates.last_service_date || dates.handover_date || dates.install_date, months);
+  const nextChanged = b.next_service_date !== undefined && dates.next_service_date && (!current || current.next_service_date !== dates.next_service_date);
+  if (nextChanged && months && next > addMonths(localDay(), 2 * months) && !imp && !reason) bad('Say why the next service date is so far away.');
+  const row = {
+    category, brand, model, serial, serial_key: serialKey(serial), serial_unknown: serialUnknown, udi: str(b.udi, 120), year_made: year, room, status,
+    supplied_by: enums.supplied_by, channel: enums.channel, agent_name: cleanName(str(b.agent_name, 200)), agent_phone: westernDigits(str(b.agent_phone, 40)),
+    invoice_no: str(b.invoice_no, 80), ...dates, next_service_date: next, installed_by: enums.installed_by, installer_names: str(b.installer_names, 300),
+    firmware: str(b.firmware, 80), it_note: str(b.it_note, 1000), power_protection: enums.power_protection, earthing_checked: enums.earthing_checked,
+    water_source: enums.water_source, site_needs: needs, xray_licence_no: xray ? str(b.xray_licence_no, 80) : '', ...xrayDates,
+    service_months: months, service_by: enums.service_by, counter_kind: current && current.category === category ? current.counter_kind : cat.counter_kind,
+    item_code: str(b.item_code, 80) || null, notes: str(b.notes, 2000),
+  };
+  // a sub-device hangs under a main device of the same clinic (one level)
+  let parent = null;
+  if (current && current.parent_id && int(b.parent_id) === current.parent_id) parent = current.parent_id; // kept as it is (an edit of other fields)
+  else if (b.parent_id !== undefined && b.parent_id !== null && b.parent_id !== '') {
+    const p = q.get(`SELECT id, clinic_id, parent_id FROM inst_devices WHERE id=? AND ${LIVE_DEVICE}`, int(b.parent_id));
+    if (!p || p.clinic_id !== clinic.id || p.parent_id || (current && p.id === current.id)) bad('Choose a main device at this clinic.');
+    parent = p.id;
+  }
+  row.parent_id = parent;
+  return { row, warnings };
+}
+// A project_id on a device, a job or an import row (4.1): a project (live or archived) whose link row names this clinic. One message for
+// "no such project" and "not linked", so ids cannot be probed. (Origin snag is Site 1.3's, R-10.)
+function projectRefOk(projectId, clinicId, { origin } = {}) { // eslint-disable-line no-unused-vars
+  if (projectId === undefined || projectId === null || projectId === '') return null;
+  const id = int(projectId);
+  if (!id || !q.get(`SELECT 1 FROM projects p JOIN inst_project_links l ON l.project_id=p.id WHERE p.id=? AND l.clinic_id=?`, id, clinicId)) bad('Choose a project linked to this clinic.');
+  return id;
+}
+// The serial guard (4.4): the same serial key and the same brand on a live device. Returns that device (with its clinic's name) or null.
+function serialTwin(row, exceptId = 0) {
+  if (!row.serial_key) return null;
+  return q.all(`SELECT d.id, d.brand, c.name AS clinic_name FROM inst_devices d JOIN inst_clinics c ON c.id=d.clinic_id WHERE d.serial_key=? AND d.voided_at IS NULL AND d.merged_into IS NULL AND d.id<>? ORDER BY d.id`, row.serial_key, exceptId)
+    .find((x) => nameKey(x.brand) === nameKey(row.brand)) || null;
+}
+// A serial already in the register: 409 naming it, unless the engineer says it is another device (possible_duplicate, with a reason).
+function dupDecision(b, row, exceptId = 0) {
+  const twin = serialTwin(row, exceptId); if (!twin) return { possible_dup_of: null, possible_dup_reason: '' };
+  if (b.possible_duplicate !== true) throw new HttpError(409, `This serial is already ${deviceNo(twin.id)} at ${twin.clinic_name}.`, { duplicate_id: twin.id });
+  const r = str(b.possible_duplicate_reason, 300); if (!r) bad('Say why this is not the same device.');
+  return { possible_dup_of: twin.id, possible_dup_reason: r };
+}
+const deviceById = (id) => (id ? q.get(`SELECT * FROM inst_devices WHERE id=?`, id) : null);
+function deviceForWrite(id) {
+  const dv = deviceById(id); if (!dv) notFound('Device not found.');
+  if (dv.voided_at) throw new HttpError(409, 'This device was removed — ask the coordinator.');
+  if (dv.merged_into) throw new HttpError(409, `This device was merged into ${deviceNo(dv.merged_into)}.`);
+  return dv;
+}
+// Task 8 brings the photos; until then no photo can be attached, so any photo id is "not found" (the A7 answer).
+const noPhotosYet = (ids) => { if (ids !== undefined && ids !== null && (!Array.isArray(ids) || ids.length)) bad('Photo not found.'); };
+
+// -- warranties
+const W_FIELDS = ['kind', 'provider', 'basis', 'start_date', 'months', 'end_date', 'scope', 'terms', 'agent_only', 'needs_activation', 'activated_on', 'reference'];
+// validateWarranty(b, device, { mode, current }) -> the row (7.1). With a basis other than manual the start is the device's date (or the
+// activation date), never typed; an empty basis date leaves start and end empty ("Start date missing"), never guessed. current: PATCH.
+function validateWarranty(b0, device, { mode = 'manual', current = null } = {}) { // eslint-disable-line no-unused-vars
+  const b = b0 && typeof b0 === 'object' ? b0 : {};
+  const get = (k, def = null) => (b[k] !== undefined ? b[k] : current ? current[k] : def);
+  const kind = get('kind'); if (!W_KINDS.includes(kind)) bad('Choose the warranty kind.');
+  const basis = get('basis', 'install'); if (!W_BASIS.includes(basis)) bad('Choose what the warranty counts from.');
+  const scope = get('scope', 'parts_labour'); if (!W_SCOPE.includes(scope)) bad('Choose what the warranty covers.');
+  let months = get('months');
+  if (months === '' || months === null || months === undefined) months = null;
+  else { months = Number(westernDigits(String(months))); if (!Number.isInteger(months) || months < 1 || months > 240) bad('The warranty months must be a whole number from 1 to 240.'); }
+  const needsActivation = flag(get('needs_activation', 0)), activatedOn = instDate(get('activated_on'), 'Activation date');
+  let start = null;
+  if (basis === 'manual') {
+    start = instDate(get('start_date'), 'Warranty start', { future: true });
+    if (start && start > addMonths(localDay(), 12)) bad('The warranty start is more than a year away.');
+  } else if (basis === 'activation') start = activatedOn;
+  else start = device[BASIS_COL[basis]] || null;
+  // the typed end: sent now, or kept from before when the months were never given (an end copied from the certificate)
+  const typed = b.end_date !== undefined ? b.end_date : current && months == null ? current.end_date : null;
+  let end = instDate(typed, 'Warranty end', { future: true });
+  if (months == null && !end) bad('Fill in the months or the end date.');
+  if (start && end && end < start) bad('The warranty end is before its start.');
+  if (start && months != null) {
+    const calc = warrantyEnd(start, months);
+    if (end && Math.abs(daysBetween(calc, end)) > 1) bad('Months and end date disagree');
+    if (!end) end = calc;
+  }
+  return { kind, provider: cleanName(str(get('provider', ''), 200)).slice(0, 120), basis, start_date: start, months, end_date: end, scope, terms: str(get('terms', ''), 2000),
+    agent_only: flag(get('agent_only', 0)), needs_activation: needsActivation, activated_on: activatedOn, reference: str(get('reference', ''), 120) };
+}
+// After a device's dates changed (7.1 Basis dates): every active warranty that counts from one of them gets its start and end again, with a
+// warranty_changed line ("Warranty end moved from 14 Nov 2026 to 2 Dec 2026 because the install date changed"). A changed end re-arms the
+// 30-day alert by itself (alerted_for no longer equals end_date).
+function recomputeBasis(dv, changedDates, user, source = 'manual') {
+  const bases = Object.keys(BASIS_COL).filter((k) => changedDates.includes(BASIS_COL[k]));
+  if (!bases.length) return;
+  for (const w of q.all(`SELECT * FROM inst_warranties WHERE device_id=? AND status='active' AND basis IN (${bases.map(() => '?').join(',')}) ORDER BY id`, dv.id, ...bases)) {
+    const col = BASIS_COL[w.basis], start = dv[col] || null;
+    const end = w.months ? (start ? warrantyEnd(start, w.months) : null) : w.end_date;
+    if (start === w.start_date && end === w.end_date) continue;
+    q.run(`UPDATE inst_warranties SET start_date=?, end_date=?, updated_by=?, updated_at=? WHERE id=?`, start, end, user ? user.id : null, stampAfter(w.updated_at), w.id);
+    const why = `because the ${DATE_WORD[col]} ${start ? 'changed' : 'was cleared'}`;
+    const note = w.end_date && end ? `Warranty end moved from ${fmtDay(w.end_date)} to ${fmtDay(end)} ${why}` : end ? `Warranty end set to ${fmtDay(end)} ${why}`
+      : `Warranty start removed ${why}`;
+    deviceEvent(dv.id, 'warranty_changed', { note, detail: { warranty_id: w.id, ...diffOf(w, { start_date: start, end_date: end }, ['start_date', 'end_date']) }, user, source });
+  }
+}
+function warrantyOut(w, today, alertDays, notChecked) {
+  return { ...w, word: warrantyWord(w, today, alertDays, notChecked) };
+}
+const notCheckedOf = (dv) => dv.source === 'import' && !dv.verified_by;
+const statusWord = (dv) => (dv.status === 'replaced' && dv.replaced_by_id ? `Replaced by ${deviceNo(dv.replaced_by_id)}` : DEVICE_STATUS[dv.status] || dv.status);
+// the warranties of these devices, by device id, in one query
+function warrantiesOf(deviceIds, { all = false } = {}) {
+  const out = new Map(deviceIds.map((id) => [id, []])); if (!deviceIds.length) return out;
+  for (const w of q.all(`SELECT * FROM inst_warranties WHERE device_id IN (SELECT value FROM json_each(?)) ${all ? '' : `AND status='active'`} ORDER BY id`, JSON.stringify(deviceIds)))
+    out.get(w.device_id).push(w);
+  return out;
+}
+// A device as lists show it: the short identity, the status word, the device's warranty word and "Not checked on site yet".
+function deviceCard(dv, ws, cats, today, alertDays) {
+  const nc = notCheckedOf(dv);
+  return { id: dv.id, no: deviceNo(dv.id), clinic_id: dv.clinic_id, category: dv.category, category_label: (cats.get(dv.category) || {}).label || dv.category, brand: dv.brand,
+    model: dv.model, serial: dv.serial, serial_unknown: dv.serial_unknown, room: dv.room, status: dv.status, status_word: statusWord(dv), parent_id: dv.parent_id,
+    project_id: dv.project_id, source: dv.source, not_checked: nc, possible_dup_of: dv.possible_dup_of, voided: !!dv.voided_at,
+    word: deviceWarrantyWord(ws, today, alertDays, nc) };
+}
+// The history lines of a clinic page or a device page, newest first, 50 per page, with who made them.
+function timelineRows(sql, params, page) {
+  const rows = q.all(`SELECT t.*, u.name AS user_name FROM (${sql}) t LEFT JOIN users u ON u.id=t.user_id ORDER BY t.at DESC, t.kind, t.id DESC LIMIT 51 OFFSET ?`, ...params, (page - 1) * 50);
+  return { rows: rows.slice(0, 50).map((r) => ({ ...r, detail: r.detail ? (() => { try { return JSON.parse(r.detail); } catch { return null; } })() : null })), more: rows.length > 50 };
+}
+const pageOf = (v) => Math.max(1, Math.min(100000, int(v) || 1));
+
+// GET /api/inst/clinics?q=&area=&filter=&page= (5.10): 50 per page, each with its counts.
+const CLINIC_FILTERS = { check: (c) => c.check_details, unverified: (c) => c.not_checked > 0, imported: (c) => c.imported > 0, warranty: (c) => c.warranties_ending > 0,
+  service: (c) => c.service_due > 0, no_start: (c) => c.no_start > 0, voided: () => true };
+route('GET', '/api/inst/clinics', (ctx) => {
+  const u = ctx.user; instReg(u);
+  const sp = new URL(ctx.req.url, 'http://x').searchParams, filter = sp.get('filter') || '';
+  if (filter && !Object.hasOwn(CLINIC_FILTERS, filter)) bad('Choose a filter from the list.');
+  if (filter === 'voided') instOver(u);
+  const today = localDay(), alertEnd = addDays(today, alertDaysNow()), serviceEnd = addDays(today, Number(instSetting('inst_service_lead_days')) || 0);
+  const dv = `FROM inst_devices dv WHERE dv.clinic_id=c.id AND dv.voided_at IS NULL AND dv.merged_into IS NULL`;
+  let rows = q.all(`SELECT c.*,
+      (SELECT COUNT(*) ${dv} AND dv.status NOT IN ('removed','replaced')) AS devices,
+      (SELECT COUNT(*) FROM inst_warranties w JOIN inst_devices dv ON dv.id=w.device_id WHERE dv.clinic_id=c.id AND dv.voided_at IS NULL AND dv.merged_into IS NULL
+         AND dv.status IN ('delivered','in_use','out_of_service','at_agent') AND w.status='active' AND w.end_date BETWEEN ? AND ?) AS warranties_ending,
+      (SELECT COUNT(*) ${dv} AND dv.status='in_use' AND dv.next_service_date IS NOT NULL AND dv.next_service_date<=?) AS service_due,
+      (SELECT COUNT(*) FROM inst_jobs j WHERE j.clinic_id=c.id AND j.${OPEN_JOB}) AS open_jobs,
+      (SELECT COUNT(*) ${dv} AND dv.source='import' AND dv.verified_by IS NULL) AS not_checked,
+      (SELECT COUNT(*) ${dv} AND dv.source='import') AS imported,
+      (SELECT COUNT(*) FROM inst_warranties w JOIN inst_devices dv ON dv.id=w.device_id WHERE dv.clinic_id=c.id AND dv.voided_at IS NULL AND dv.merged_into IS NULL
+         AND dv.status NOT IN ('removed','replaced') AND w.status='active' AND w.start_date IS NULL) AS no_start
+    FROM inst_clinics c WHERE ${filter === 'voided' ? 'c.voided_at IS NOT NULL' : 'c.voided_at IS NULL AND c.active=1'} ORDER BY c.name COLLATE NOCASE, c.id`, today, alertEnd, serviceEnd);
+  const areas = [...new Set(rows.map((c) => c.area).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const text = westernDigits(str(sp.get('q'), 120)), area = nameKey(str(sp.get('area'), 120));
+  if (text) {
+    const nk = nameKey(text), pk = phoneKey(text), m = /^c-?\s*(\d+)$/i.exec(text.trim());
+    rows = rows.filter((c) => (m && c.id === Number(m[1])) || nameKey(c.name).includes(nk) || nameKey(c.doctor).includes(nk) || (pk && (c.phone_key.includes(pk) || c.phone2_key.includes(pk))));
+  }
+  if (area) rows = rows.filter((c) => nameKey(c.area) === area);
+  if (filter) rows = rows.filter(CLINIC_FILTERS[filter]);
+  const page = pageOf(sp.get('page')), total = rows.length;
+  return {
+    clinics: rows.slice((page - 1) * 50, page * 50).map((c) => ({ id: c.id, no: clinicNo(c.id), kind: c.kind, name: c.name, doctor: c.doctor, area: c.area, phone: c.phone,
+      check_details: c.check_details, devices: c.devices, warranties_ending: c.warranties_ending, service_due: c.service_due, open_jobs: c.open_jobs,
+      not_checked: c.not_checked, no_start: c.no_start, voided: !!c.voided_at })),
+    total, page, pages: Math.max(1, Math.ceil(total / 50)), areas, can_oversee: instAdmin(u),
+  };
+});
+
+// GET /api/inst/clinics/:id (5.11): the clinic, its devices (the page groups them by room), jobs, linked projects and the timeline.
+route('GET', '/api/inst/clinics/:id', (ctx) => {
+  const u = ctx.user; instReg(u);
+  const c = clinicById(int(ctx.params.id));
+  if (!c || (c.voided_at && !instAdmin(u))) notFound('Clinic not found.');
+  if (c.merged_into) return { merged_into: c.merged_into, clinic: clinicOut(c) };
+  const sp = new URL(ctx.req.url, 'http://x').searchParams, showVoided = sp.get('voided') === '1' && instAdmin(u);
+  const today = localDay(), alertDays = alertDaysNow(), cats = instCategories();
+  const devs = q.all(`SELECT * FROM inst_devices WHERE clinic_id=? AND merged_into IS NULL ${showVoided ? '' : 'AND voided_at IS NULL'} ORDER BY room COLLATE NOCASE, COALESCE(parent_id, id), id`, c.id);
+  const ws = warrantiesOf(devs.map((x) => x.id));
+  const tl = timelineRows(`SELECT 'clinic' AS kind, e.id, e.clinic_id, NULL AS device_id, e.action, e.note, e.detail, e.user_id, e.source, e.created_at AS at, substr(e.created_at,1,10) AS day, e.other_clinic_id
+      FROM inst_clinic_events e WHERE e.clinic_id=?
+    UNION ALL SELECT 'device', e.id, NULL, e.device_id, e.action, e.note, e.detail, e.user_id, e.source, e.created_at, e.event_date, NULL
+      FROM inst_device_events e WHERE e.device_id IN (SELECT id FROM inst_devices WHERE clinic_id=?)`, [c.id, c.id], pageOf(sp.get('tpage')));
+  return {
+    clinic: clinicOut(c),
+    devices: devs.map((dv) => deviceCard(dv, ws.get(dv.id), cats, today, alertDays)),
+    jobs: q.all(`SELECT id, kind, title, status, urgency, created_at FROM inst_jobs WHERE clinic_id=? ORDER BY id DESC LIMIT 100`, c.id).map((j) => ({ ...j, no: jobNo(j.id) })),
+    projects: q.all(`SELECT p.id, p.name, p.doctor, p.phase, p.archived FROM inst_project_links l JOIN projects p ON p.id=l.project_id WHERE l.clinic_id=? ORDER BY p.id DESC`, c.id),
+    papers: [], // Task 7
+    timeline: tl.rows, timeline_more: tl.more,
+    can_oversee: instAdmin(u),
+  };
+});
+
+// POST /api/inst/clinics: engineers and oversight; Reception (Service calls) with name, doctor, phone and area only, flagged "check details".
+route('POST', '/api/inst/clinics', (ctx) => {
+  const u = ctx.user, b = ctx.body, full = regAccess(u);
+  if (!full && !isRec(u)) forbid(INST_NO_TOOL);
+  const row = validateClinic(b, full ? 'manual' : 'call');
+  const possible = possibleClinics(row);
+  if (possible.length && b.force !== true) throw new HttpError(409, `Possible same clinic: ${possible.map((p) => `${clinicNo(p.id)} ${p.name}`).join(', ')}`, { possible });
+  const id = tx(() => {
+    const t = now();
+    const id = insertRow('inst_clinics', { ...row, phone_key: phoneKey(row.phone), phone2_key: phoneKey(row.phone2), created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+    clinicEvent(id, 'added', { user: u, note: row.source === 'call' ? 'Added while sending a call' : '' });
+    // "It is a different clinic" (4.4): the choice is logged with the clinics it was told about
+    if (possible.length) log(u, 'inst_clinic_forced', { entity_type: 'inst_clinic', entity_id: id, detail: `${clinicNo(id)} ${row.name}: a different clinic from ${possible.map((p) => clinicNo(p.id)).join(', ')}` });
+    return id;
+  });
+  return { id, no: clinicNo(id) };
+});
+
+// PATCH /api/inst/clinics/:id: base_updated_at; one 'edited' event with old -> new, so an old doctor or phone is never lost.
+route('PATCH', '/api/inst/clinics/:id', (ctx) => {
+  const u = ctx.user, b = ctx.body; instReg(u);
+  const c = clinicItself(int(ctx.params.id));
+  if (String(b.base_updated_at ?? '') !== c.updated_at) throw new HttpError(409, 'This clinic changed; reload.');
+  const input = {}; for (const f of CLINIC_FIELDS) if (b[f] !== undefined) input[f] = b[f];
+  const row = validateClinic({ ...c, ...input }, 'manual');
+  const changes = diffOf(c, row, CLINIC_FIELDS);
+  if (!Object.keys(changes).length) return { ok: true, updated_at: c.updated_at };
+  const updatedAt = stampAfter(c.updated_at);
+  tx(() => {
+    const set = {}; for (const f of Object.keys(changes)) set[f] = row[f];
+    updateRow('inst_clinics', c.id, { ...set, phone_key: phoneKey(row.phone), phone2_key: phoneKey(row.phone2), updated_by: u.id, updated_at: updatedAt });
+    clinicEvent(c.id, 'edited', { user: u, detail: changes });
+  });
+  return { ok: true, updated_at: updatedAt };
+});
+
+// POST /api/inst/clinics/:id/merge (oversight): devices, open jobs and project links move to the kept clinic; signed visits are never
+// rewritten (they keep their job, whose clinic only moves while it is open). The old row stays, merged_into and active=0.
+route('POST', '/api/inst/clinics/:id/merge', (ctx) => {
+  const u = ctx.user, b = ctx.body; instOver(u);
+  const c = clinicItself(int(ctx.params.id));
+  const into = clinicById(int(b.into_id));
+  if (!into || into.voided_at || into.merged_into || !into.active) bad('Choose the clinic to keep.');
+  if (into.id === c.id) bad('Choose another clinic to keep.');
+  const reason = reasonOf(b.reason);
+  tx(() => {
+    const t = now();
+    for (const dv of q.all(`SELECT id FROM inst_devices WHERE clinic_id=?`, c.id))
+      deviceEvent(dv.id, 'moved', { user: u, note: `${clinicNo(c.id)} ${c.name} merged into ${clinicNo(into.id)} ${into.name}`, detail: { clinic_id: { old: c.id, new: into.id } } });
+    q.run(`UPDATE inst_devices SET clinic_id=?, updated_at=? WHERE clinic_id=?`, into.id, t, c.id);
+    q.run(`UPDATE inst_jobs SET clinic_id=?, updated_at=? WHERE clinic_id=? AND ${OPEN_JOB}`, into.id, t, c.id);
+    q.run(`UPDATE inst_project_links SET clinic_id=?, updated_by=?, updated_at=? WHERE clinic_id=?`, into.id, u.id, t, c.id);
+    updateRow('inst_clinics', c.id, { merged_into: into.id, active: 0, updated_by: u.id, updated_at: stampAfter(c.updated_at) });
+    clinicEvent(c.id, 'merged_away', { user: u, note: reason, other_clinic_id: into.id });
+    clinicEvent(into.id, 'merged_in', { user: u, note: reason, other_clinic_id: c.id });
+    log(u, 'inst_clinic_merged', { entity_type: 'inst_clinic', entity_id: into.id, detail: `${clinicNo(c.id)} ${c.name} merged into ${clinicNo(into.id)} ${into.name}: ${reason}` });
+  });
+  return { ok: true, id: into.id };
+});
+
+// POST /api/inst/clinics/:id/void (oversight): only a clinic with no live device and no open job; the row stays with who and why.
+route('POST', '/api/inst/clinics/:id/void', (ctx) => {
+  const u = ctx.user; instOver(u);
+  const c = clinicItself(int(ctx.params.id)), reason = reasonOf(ctx.body.reason);
+  if (q.get(`SELECT 1 FROM inst_devices WHERE clinic_id=? AND ${LIVE_DEVICE}`, c.id) || q.get(`SELECT 1 FROM inst_jobs WHERE clinic_id=? AND ${OPEN_JOB}`, c.id))
+    throw new HttpError(409, 'This clinic still has devices or open jobs.');
+  tx(() => {
+    const t = stampAfter(c.updated_at);
+    updateRow('inst_clinics', c.id, { voided_by: u.id, voided_at: t, void_reason: reason, updated_by: u.id, updated_at: t });
+    clinicEvent(c.id, 'voided', { user: u, note: reason });
+    log(u, 'inst_clinic_voided', { entity_type: 'inst_clinic', entity_id: c.id, detail: `${clinicNo(c.id)} ${c.name}: ${reason}` });
+  });
+  return { ok: true };
+});
+
+// GET /api/inst/devices/new-defaults?clinic=&category= (5.13): what Add device fills in. The MK Roots warranty only once Setup holds a length (Q4).
+route('GET', '/api/inst/devices/new-defaults', (ctx) => {
+  instReg(ctx.user);
+  const sp = new URL(ctx.req.url, 'http://x').searchParams, cats = instCategories();
+  let clinic = null;
+  if (sp.get('clinic')) { const c = clinicById(int(sp.get('clinic'))); if (!c || c.voided_at) notFound('Clinic not found.'); clinic = { id: c.id, no: clinicNo(c.id), name: c.name }; }
+  const cat = cats.get(str(sp.get('category'), 40));
+  const months = Number(instSetting('inst_mkroots_warranty_months')) || 0;
+  return {
+    clinic,
+    category: cat ? { key: cat.key, label: cat.label, service_months: cat.service_months, needs: cat.needs, counter_kind: cat.counter_kind, xray: cat.xray } : null,
+    warranties: months > 0 ? [{ kind: 'mkroots', basis: 'handover', months }] : [],
+    categories: [...cats.values()].filter((x) => x.active).map((x) => ({ key: x.key, label: x.label, xray: x.xray, service_months: x.service_months, needs: x.needs })),
+    rooms: INST_ROOMS, site_needs: SITE_NEEDS, statuses: ['planned', 'delivered', 'in_use', 'out_of_service', 'at_agent'].map((k) => ({ key: k, label: DEVICE_STATUS[k] })),
+    projects: clinic ? q.all(`SELECT p.id, p.name FROM inst_project_links l JOIN projects p ON p.id=l.project_id WHERE l.clinic_id=? ORDER BY p.id DESC`, clinic.id) : [],
+  };
+});
+
+// POST /api/inst/devices (Idem): Add device (validateDevice, 8.7), its warranties inline, the 'added' line in its history.
+route('POST', '/api/inst/devices', (ctx) => {
+  const u = ctx.user; instReg(u);
+  return idem(ctx, 'inst_device', () => {
+    const b = ctx.body;
+    if (b.clinic_id === undefined || b.clinic_id === null || b.clinic_id === '') bad('Fill in the clinic.');
+    const cl = clinicForWrite(int(b.clinic_id));
+    noPhotosYet(b.photo_ids);
+    const { row } = validateDevice(b, { mode: 'manual', clinic: cl, reason: str(b.reason, 1000) });
+    const projectId = projectRefOk(b.project_id, cl.id);
+    const dup = dupDecision(b, row);
+    const list = b.warranties === undefined || b.warranties === null ? [] : b.warranties;
+    if (!Array.isArray(list) || list.length > 10) bad('Send at most 10 warranties.');
+    const wrows = list.map((w) => validateWarranty(w, row));
+    const t = now();
+    const id = insertRow('inst_devices', { ...row, clinic_id: cl.id, project_id: projectId, ...dup, source: 'manual', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+    const cca = str(b.client_created_at, 40) || null;
+    deviceEvent(id, 'added', { user: u, client_created_at: cca, note: dup.possible_dup_of ? `Possible duplicate of ${deviceNo(dup.possible_dup_of)}: ${dup.possible_dup_reason}` : '' });
+    for (const w of wrows) {
+      const wid = insertRow('inst_warranties', { ...w, device_id: id, status: 'active', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+      deviceEvent(id, 'warranty_added', { user: u, detail: { warranty_id: wid, kind: w.kind, basis: w.basis, start_date: w.start_date, months: w.months, end_date: w.end_date } });
+    }
+    return { id, no: deviceNo(id) };
+  });
+});
+
+// GET /api/inst/devices/:id (5.12): the device, its warranties with their words, its history (paged), sub-devices, jobs. Photos and papers: Tasks 7-8.
+route('GET', '/api/inst/devices/:id', (ctx) => {
+  const u = ctx.user; instReg(u);
+  const dv = deviceById(int(ctx.params.id));
+  if (!dv || (dv.voided_at && !instAdmin(u))) notFound('Device not found.');
+  if (dv.merged_into) return { merged_into: dv.merged_into };
+  const today = localDay(), alertDays = alertDaysNow(), cats = instCategories(), nc = notCheckedOf(dv);
+  const ws = q.all(`SELECT * FROM inst_warranties WHERE device_id=? ORDER BY status='active' DESC, id`, dv.id);
+  const c = clinicById(dv.clinic_id), cat = cats.get(dv.category) || {};
+  const tl = timelineRows(`SELECT 'device' AS kind, e.id, e.device_id, e.action, e.note, e.detail, e.user_id, e.source, e.job_id, e.visit_id, e.created_at AS at, e.event_date AS day
+      FROM inst_device_events e WHERE e.device_id=?`, [dv.id], pageOf(new URL(ctx.req.url, 'http://x').searchParams.get('tpage')));
+  const subs = q.all(`SELECT * FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE} ORDER BY id`, dv.id), subWs = warrantiesOf(subs.map((x) => x.id));
+  const name = (id) => (id ? (q.get(`SELECT name FROM users WHERE id=?`, id) || {}).name || '' : '');
+  return {
+    device: { ...dv, no: deviceNo(dv.id), status_word: statusWord(dv), category_label: cat.label || dv.category, xray: !!cat.xray, not_checked: nc,
+      word: deviceWarrantyWord(ws, today, alertDays, nc), verified_by_name: name(dv.verified_by), voided_by_name: name(dv.voided_by) },
+    clinic: c ? { id: c.id, no: clinicNo(c.id), name: c.name, doctor: c.doctor, area: c.area } : null,
+    warranties: ws.map((w) => warrantyOut(w, today, alertDays, nc)),
+    timeline: tl.rows, timeline_more: tl.more,
+    parent: dv.parent_id ? (({ id, brand, model }) => ({ id, no: deviceNo(id), brand, model }))(deviceById(dv.parent_id)) : null,
+    subs: subs.map((s) => deviceCard(s, subWs.get(s.id), cats, today, alertDays)),
+    replaced_by: dv.replaced_by_id ? { id: dv.replaced_by_id, no: deviceNo(dv.replaced_by_id) } : null,
+    replaces: q.all(`SELECT id FROM inst_devices WHERE replaced_by_id=?`, dv.id).map((x) => ({ id: x.id, no: deviceNo(x.id) })),
+    duplicate_of: dv.possible_dup_of ? { id: dv.possible_dup_of, no: deviceNo(dv.possible_dup_of) } : null,
+    project: dv.project_id ? q.get(`SELECT id, name FROM projects WHERE id=?`, dv.project_id) || null : null,
+    jobs: q.all(`SELECT j.id, j.kind, j.title, j.status, j.created_at FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? ORDER BY j.id DESC LIMIT 50`, dv.id).map((j) => ({ ...j, no: jobNo(j.id) })),
+    photos: [], papers: [], // Tasks 7 and 8
+    can_oversee: instAdmin(u),
+  };
+});
+
+// PATCH /api/inst/devices/:id: base_updated_at; one event per save with old -> new ('service_changed' when the interval is taken away);
+// warranties that count from a changed date are worked out again (7.1).
+route('PATCH', '/api/inst/devices/:id', (ctx) => {
+  const u = ctx.user, b = ctx.body; instReg(u);
+  const dv = deviceForWrite(int(ctx.params.id));
+  if (String(b.base_updated_at ?? '') !== dv.updated_at) throw new HttpError(409, 'This device changed; reload.');
+  const input = {}; for (const f of DEVICE_FIELDS) if (b[f] !== undefined) input[f] = b[f];
+  const cl = clinicById(dv.clinic_id), reason = str(b.reason, 1000);
+  const merged = { ...dv, ...input };
+  if (input.serial !== undefined && westernDigits(str(input.serial, 120))) merged.serial_unknown = 0;
+  const { row } = validateDevice(merged, { mode: 'manual', clinic: cl, current: dv, reason });
+  // only the fields sent are judged as "sent" for the reason rules (validateDevice saw the stored ones too)
+  if (b.service_months === undefined) row.service_months = dv.service_months;
+  const projectId = b.project_id !== undefined ? projectRefOk(b.project_id, dv.clinic_id) : dv.project_id;
+  const next = { ...row, project_id: projectId };
+  const changes = diffOf(dv, next, DEVICE_DIFF);
+  if (!Object.keys(changes).length) return { ok: true, updated_at: dv.updated_at };
+  const dup = changes.serial || changes.brand ? dupDecision(b, row, dv.id) : null;
+  const updatedAt = stampAfter(dv.updated_at);
+  tx(() => {
+    const set = { serial_key: next.serial_key, updated_by: u.id, updated_at: updatedAt };
+    for (const f of Object.keys(changes)) set[f] = next[f];
+    if (dup) Object.assign(set, dup);
+    updateRow('inst_devices', dv.id, set);
+    const noService = changes.service_months && next.service_months == null;
+    deviceEvent(dv.id, noService ? 'service_changed' : 'edited', { user: u, detail: changes, note: reason });
+    recomputeBasis({ ...dv, ...next }, Object.keys(changes), u);
+  });
+  return { ok: true, updated_at: updatedAt };
+});
+
+// POST /api/inst/devices/:id/verify (Idem; 14.6.12): "Details checked on site" verifies only during a visit at this device's clinic that the
+// caller is booked on or went to, on site now or reported today (the camera nameplate photo of today arrives with Task 8). Anything else
+// writes "Checked (no visit)" and the device stays "Not checked on site yet".
+route('POST', '/api/inst/devices/:id/verify', (ctx) => {
+  const u = ctx.user; instReg(u);
+  return idem(ctx, 'inst_device', () => {
+    const b = ctx.body, dv = deviceForWrite(int(ctx.params.id));
+    noPhotosYet(b.photo_ids);
+    const note = str(b.note, 2000);
+    let visit = null;
+    if (b.visit_id !== undefined && b.visit_id !== null && b.visit_id !== '') {
+      const v = q.get(`SELECT v.*, j.clinic_id FROM inst_visits v JOIN inst_jobs j ON j.id=v.job_id WHERE v.id=?`, int(b.visit_id));
+      const today = localDay();
+      if (v && v.clinic_id === dv.clinic_id && bookedOn(u.id, v.id, ['booked', 'went'])
+        && (v.status === 'on_site' || (v.reported_at && localDay(new Date(v.reported_at)) === today))) visit = v;
+    }
+    if (visit) {
+      const t = stampAfter(dv.updated_at);
+      updateRow('inst_devices', dv.id, { verified_by: u.id, verified_at: now(), verified_how: 'visit', verified_visit_id: visit.id, updated_by: u.id, updated_at: t });
+      deviceEvent(dv.id, 'verified', { user: u, visit_id: visit.id, job_id: visit.job_id, note: note || 'Details checked on site', source: 'visit' });
+    } else deviceEvent(dv.id, 'checked_no_visit', { user: u, note: note || 'Checked (no visit)' });
+    return { ok: true, id: dv.id, verified: !!visit };
+  });
+});
+
+// POST /api/inst/devices/:id/status (14.6.1 Device; 6.12): removed, replaced, out of service and at the agent need a reason.
+route('POST', '/api/inst/devices/:id/status', (ctx) => {
+  const u = ctx.user, b = ctx.body; instReg(u);
+  const dv = deviceForWrite(int(ctx.params.id)), to = b.status;
+  if (!Object.hasOwn(DEVICE_STATUS, to)) bad('Choose a device status from the list.');
+  const from = dv.status;
+  const allowed = to !== from && (to === 'removed' || to === 'replaced' || (DEVICE_MOVES[from] || []).includes(to));
+  if (!allowed) throw new HttpError(409, `This device cannot move from ${DEVICE_STATUS[from] || from} to ${DEVICE_STATUS[to]}.`);
+  const reason = str(b.reason, 1000);
+  if (['removed', 'replaced', 'out_of_service', 'at_agent'].includes(to) && !reason) bad('Say why.');
+  let replacedBy = null;
+  if (to === 'replaced') {
+    const nd = deviceById(int(b.replaced_by_id));
+    if (!nd || nd.id === dv.id || nd.voided_at || nd.merged_into) bad('Choose the device that replaced it.');
+    replacedBy = nd.id;
+  }
+  const set = { status: to, status_note: reason, updated_by: u.id, updated_at: stampAfter(dv.updated_at) };
+  if (replacedBy) set.replaced_by_id = replacedBy;
+  if (to === 'delivered') set.delivery_date = instDate(b.date, 'Delivery date') || localDay();
+  if (to === 'in_use' && (from === 'planned' || from === 'delivered')) { const day = instDate(b.date, 'Install date'); if (day) set.install_date = day; }
+  const c = clinicById(dv.clinic_id), mails = [];
+  tx(() => {
+    updateRow('inst_devices', dv.id, set);
+    const detail = diffOf(dv, { ...dv, ...set }, ['status', 'replaced_by_id', 'delivery_date', 'install_date']);
+    const action = to === 'delivered' ? 'delivered' : to === 'replaced' ? 'replaced' : 'status';
+    deviceEvent(dv.id, action, { user: u, detail, note: to === 'replaced' ? `Replaced by ${deviceNo(replacedBy)}: ${reason}` : reason });
+    if (replacedBy) deviceEvent(replacedBy, 'note', { user: u, note: `Replaces ${deviceNo(dv.id)}` });
+    recomputeBasis({ ...dv, ...set }, Object.keys(detail), u);
+    // Out of service / At the agent: the coordinator is told (6.12)
+    if (to === 'out_of_service' || to === 'at_agent') {
+      const m = instNotify(coordinatorIds(), 'inst_device', `${deviceNo(dv.id)} is ${to === 'at_agent' ? 'at the agent' : 'out of service'}: ${c.name}`, reason,
+        instLink.register(`device=${dv.id}`), u.id, { deferEmail: true });
+      if (typeof m === 'function') mails.push(m);
+    }
+  });
+  sendLater(mails);
+  return { ok: true };
+});
+
+// POST /api/inst/devices/:id/move: another room or clinic; the history keeps both places; warranties and service dates go with the device.
+route('POST', '/api/inst/devices/:id/move', (ctx) => {
+  const u = ctx.user, b = ctx.body; instReg(u);
+  const dv = deviceForWrite(int(ctx.params.id));
+  if (b.to_clinic_id === undefined || b.to_clinic_id === null || b.to_clinic_id === '') bad('Choose the clinic it moves to.');
+  const to = clinicForWrite(int(b.to_clinic_id));
+  const room = str(b.room, 60); if (!room) bad('Fill in the room.');
+  const reason = reasonOf(b.reason);
+  if (to.id === dv.clinic_id && room === dv.room) bad('Choose another clinic or room.');
+  const from = clinicById(dv.clinic_id), t = stampAfter(dv.updated_at);
+  tx(() => {
+    const set = { clinic_id: to.id, room, updated_by: u.id, updated_at: t };
+    if (to.id !== dv.clinic_id) set.parent_id = null; // a main device at the old clinic is no longer its parent
+    updateRow('inst_devices', dv.id, set);
+    deviceEvent(dv.id, 'moved', { user: u, detail: diffOf(dv, { ...dv, ...set }, ['clinic_id', 'room']),
+      note: `From ${clinicNo(from.id)} ${from.name} (${dv.room}) to ${clinicNo(to.id)} ${to.name} (${room}): ${reason}` });
+    if (to.id !== dv.clinic_id) for (const s of q.all(`SELECT id FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE}`, dv.id)) {
+      q.run(`UPDATE inst_devices SET clinic_id=?, updated_at=? WHERE id=?`, to.id, t, s.id);
+      deviceEvent(s.id, 'moved', { user: u, detail: { clinic_id: { old: dv.clinic_id, new: to.id } }, note: `Moved with ${deviceNo(dv.id)}: ${reason}` });
+    }
+  });
+  const cat = q.get(`SELECT xray FROM inst_categories WHERE key=?`, dv.category);
+  return cat && cat.xray ? { ok: true, warning: XRAY_MOVE } : { ok: true };
+});
+
+// POST /api/inst/devices/:id/notes (Idem): a dated note in the device's history.
+route('POST', '/api/inst/devices/:id/notes', (ctx) => {
+  const u = ctx.user; instReg(u);
+  return idem(ctx, 'inst_device_note', () => {
+    const b = ctx.body, dv = deviceForWrite(int(ctx.params.id));
+    const note = typeof b.note === 'string' ? b.note.trim() : '';
+    if (!note) bad('Write the note.');
+    if (note.length > 2000) bad('A note can be at most 2000 characters.');
+    if (b.photo_ids !== undefined && b.photo_ids !== null && (!Array.isArray(b.photo_ids) || b.photo_ids.length > 4)) bad('Attach at most 4 photos.');
+    noPhotosYet(b.photo_ids);
+    const id = deviceEvent(dv.id, 'note', { user: u, note, client_created_at: str(b.client_created_at, 40) || null });
+    return { ok: true, id, device_id: dv.id };
+  });
+});
+
+// POST /api/inst/devices/:id/void (oversight): not while an open job includes it; the row stays with who and why.
+route('POST', '/api/inst/devices/:id/void', (ctx) => {
+  const u = ctx.user; instOver(u);
+  const dv = deviceForWrite(int(ctx.params.id)), reason = reasonOf(ctx.body.reason);
+  const j = q.get(`SELECT j.id FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? AND jd.removed_at IS NULL AND j.${OPEN_JOB} ORDER BY j.id LIMIT 1`, dv.id);
+  if (j) throw new HttpError(409, `This device is on an open job (${jobNo(j.id)}).`);
+  tx(() => {
+    const t = stampAfter(dv.updated_at);
+    updateRow('inst_devices', dv.id, { voided_by: u.id, voided_at: t, void_reason: reason, updated_by: u.id, updated_at: t });
+    deviceEvent(dv.id, 'voided', { user: u, note: reason });
+    log(u, 'inst_device_voided', { entity_type: 'inst_device', entity_id: dv.id, detail: `${deviceNo(dv.id)} ${dv.brand} ${dv.model}: ${reason}` });
+  });
+  return { ok: true };
+});
+
+// POST /api/inst/devices/:id/merge (oversight, for duplicates): warranties, open jobs and open alerts move to the kept device; signed visit rows
+// keep their device id and are read through merged_into.
+route('POST', '/api/inst/devices/:id/merge', (ctx) => {
+  const u = ctx.user, b = ctx.body; instOver(u);
+  const dv = deviceForWrite(int(ctx.params.id));
+  const into = deviceById(int(b.into_id));
+  if (!into || into.voided_at || into.merged_into) bad('Choose the device to keep.');
+  if (into.id === dv.id) bad('Choose another device to keep.');
+  const reason = reasonOf(b.reason);
+  tx(() => {
+    const t = now();
+    q.run(`UPDATE inst_warranties SET device_id=?, updated_by=?, updated_at=? WHERE device_id=?`, into.id, u.id, t, dv.id);
+    for (const jd of q.all(`SELECT jd.job_id FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? AND jd.removed_at IS NULL AND j.${OPEN_JOB}`, dv.id)) {
+      q.run(`INSERT OR IGNORE INTO inst_job_devices (job_id, device_id, note, added_by, added_at) VALUES (?,?,?,?,?)`, jd.job_id, into.id, `Merged from ${deviceNo(dv.id)}`, u.id, t);
+      q.run(`UPDATE inst_job_devices SET removed_by=?, removed_at=?, note=? WHERE job_id=? AND device_id=?`, u.id, t, `Merged into ${deviceNo(into.id)}`, jd.job_id, dv.id);
+    }
+    q.run(`UPDATE inst_alert_items SET device_id=? WHERE device_id=? AND alert_id IN (SELECT id FROM inst_alerts WHERE status='open')`, into.id, dv.id);
+    q.run(`UPDATE inst_devices SET parent_id=?, updated_at=? WHERE parent_id=?`, into.id, t, dv.id);
+    q.run(`UPDATE inst_devices SET possible_dup_of=NULL, possible_dup_reason='' WHERE id=? AND possible_dup_of=?`, into.id, dv.id); // decided
+    updateRow('inst_devices', dv.id, { merged_into: into.id, updated_by: u.id, updated_at: stampAfter(dv.updated_at) });
+    deviceEvent(dv.id, 'merged', { user: u, note: `Merged into ${deviceNo(into.id)}: ${reason}`, detail: { merged_into: { old: null, new: into.id } } });
+    deviceEvent(into.id, 'merged', { user: u, note: `${deviceNo(dv.id)} merged into this device: ${reason}` });
+    log(u, 'inst_device_merged', { entity_type: 'inst_device', entity_id: into.id, detail: `${deviceNo(dv.id)} merged into ${deviceNo(into.id)}: ${reason}` });
+  });
+  return { ok: true, id: into.id };
+});
+
+// POST /api/inst/devices/:id/warranties, PATCH /api/inst/warranties/:id (validateWarranty, 7.1); every change kept old -> new.
+route('POST', '/api/inst/devices/:id/warranties', (ctx) => {
+  const u = ctx.user; instReg(u);
+  const dv = deviceForWrite(int(ctx.params.id));
+  const w = validateWarranty(ctx.body, dv);
+  const id = tx(() => {
+    const t = now();
+    const id = insertRow('inst_warranties', { ...w, device_id: dv.id, status: 'active', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+    deviceEvent(dv.id, 'warranty_added', { user: u, detail: { warranty_id: id, kind: w.kind, basis: w.basis, start_date: w.start_date, months: w.months, end_date: w.end_date } });
+    return id;
+  });
+  return { id };
+});
+route('PATCH', '/api/inst/warranties/:id', (ctx) => {
+  const u = ctx.user, b = ctx.body; instReg(u);
+  const w = q.get(`SELECT * FROM inst_warranties WHERE id=?`, int(ctx.params.id)) || notFound('Warranty not found.');
+  if (w.status !== 'active') throw new HttpError(409, 'This warranty was voided.');
+  const dv = deviceForWrite(w.device_id);
+  if (String(b.base_updated_at ?? '') !== w.updated_at) throw new HttpError(409, 'This warranty changed; reload.');
+  const row = validateWarranty(b, dv, { current: w });
+  const changes = diffOf(w, row, W_FIELDS);
+  if (!Object.keys(changes).length) return { ok: true, updated_at: w.updated_at };
+  const updatedAt = stampAfter(w.updated_at);
+  tx(() => {
+    const set = { updated_by: u.id, updated_at: updatedAt }; for (const f of Object.keys(changes)) set[f] = row[f];
+    updateRow('inst_warranties', w.id, set);
+    deviceEvent(dv.id, 'warranty_changed', { user: u, note: 'Warranty edited', detail: { warranty_id: w.id, ...changes } });
+  });
+  return { ok: true, updated_at: updatedAt };
+});
+route('POST', '/api/inst/warranties/:id/void', (ctx) => {
+  const u = ctx.user; instOver(u);
+  const w = q.get(`SELECT * FROM inst_warranties WHERE id=?`, int(ctx.params.id)) || notFound('Warranty not found.');
+  if (w.status !== 'active') throw new HttpError(409, 'This warranty was voided.');
+  const reason = reasonOf(ctx.body.reason);
+  tx(() => {
+    const t = stampAfter(w.updated_at);
+    updateRow('inst_warranties', w.id, { status: 'void', voided_by: u.id, voided_at: t, void_reason: reason, updated_by: u.id, updated_at: t });
+    deviceEvent(w.device_id, 'warranty_void', { user: u, note: reason, detail: { warranty_id: w.id, status: { old: 'active', new: 'void' } } });
+    log(u, 'inst_warranty_voided', { entity_type: 'inst_warranty', entity_id: w.id, detail: `${deviceNo(w.device_id)} ${w.kind} warranty: ${reason}` });
+  });
+  return { ok: true };
+});
+
+// GET/PUT /api/inst/categories (oversight): label, interval, needs, counter, sort, active; switched off, never deleted; logged old -> new.
+route('GET', '/api/inst/categories', (ctx) => { instOver(ctx.user); return { categories: [...instCategories().values()], site_needs: SITE_NEEDS }; });
+route('PUT', '/api/inst/categories', (ctx) => {
+  const u = ctx.user; instOver(u);
+  const list = ctx.body.categories; if (!Array.isArray(list) || !list.length || list.length > 100) bad('Send the categories to save.');
+  const cats = instCategories(), rows = [];
+  for (const x of list) {
+    const o = x && typeof x === 'object' ? x : {};
+    const key = typeof o.key === 'string' ? o.key.trim() : '';
+    const cur = cats.get(key);
+    if (!cur && !/^[a-z][a-z0-9_]{1,39}$/.test(key)) bad('A new category needs a key of small letters, digits and _.');
+    const get = (k, def) => (o[k] !== undefined ? o[k] : cur ? cur[k] : def);
+    const label = cleanName(str(get('label', ''), 200)); if (!label || label.length > 80) bad('A category name is 1 to 80 characters.');
+    let months = get('service_months', null);
+    if (months === '' || months === null) months = null;
+    else { months = Number(months); if (!Number.isInteger(months) || months < 1 || months > 60) bad('A service interval is a whole number of months from 1 to 60, or none.'); }
+    const counter = get('counter_kind', null) || null; if (counter && !COUNTER_KINDS.includes(counter)) bad('Choose a counter: hours, cycles or exposures, or none.');
+    const needsIn = get('needs', ''), needs = (Array.isArray(needsIn) ? needsIn : String(needsIn ?? '').split(',')).map((s) => String(s).trim()).filter(Boolean);
+    if (needs.some((s) => !SITE_NEEDS.includes(s))) bad('Choose site needs from the list.');
+    const sort = int(get('sort', 0)) ?? 0;
+    rows.push({ key, cur, next: { key, label, service_months: months, counter_kind: counter, needs: [...new Set(needs)].join(','), xray: flag(get('xray', 0)), sort, active: flag(get('active', 1)) } });
+  }
+  const show = (v) => (v === null || v === undefined || v === '' ? 'none' : v);
+  tx(() => {
+    for (const { key, cur, next } of rows) {
+      if (!cur) { insertRow('inst_categories', next); log(u, 'inst_categories', { detail: `${key}: added (${next.label})` }); continue; }
+      const ch = diffOf(cur, next, ['label', 'service_months', 'counter_kind', 'needs', 'xray', 'sort', 'active']);
+      if (!Object.keys(ch).length) continue;
+      q.run(`UPDATE inst_categories SET label=?, service_months=?, counter_kind=?, needs=?, xray=?, sort=?, active=? WHERE key=?`, next.label, next.service_months, next.counter_kind, next.needs, next.xray, next.sort, next.active, key);
+      log(u, 'inst_categories', { detail: `${key}: ${Object.entries(ch).map(([f, v]) => `${f.replace(/_/g, ' ')} ${show(v.old)} → ${show(v.new)}`).join('; ')}` });
+    }
+  });
+  return { ok: true, categories: [...instCategories().values()] };
+});
+
+// GET /api/inst/search?q= (engineers and oversight): clinics (name, doctor, phone digits from 6), devices (serial, D-number, model), jobs
+// (J-number). Western digits first. At most 30.
+route('GET', '/api/inst/search', (ctx) => {
+  instReg(ctx.user);
+  const text = westernDigits(str(new URL(ctx.req.url, 'http://x').searchParams.get('q'), 120)).trim();
+  if (!text) return { results: [] };
+  const out = [], add = (r) => { if (out.length < 30 && !out.some((x) => x.type === r.type && x.id === r.id)) out.push(r); };
+  const num = (letter) => { const m = new RegExp(`^${letter}-?\\s*(\\d{1,12})$`, 'i').exec(text); return m ? Number(m[1]) : null; };
+  const names = new Map(q.all(`SELECT id, name FROM inst_clinics`).map((c) => [c.id, c.name]));
+  const devOut = (d) => ({ type: 'device', id: d.id, no: deviceNo(d.id), title: `${d.brand} ${d.model}`.trim() || d.category, sub: `${deviceNo(d.id)} · ${names.get(d.clinic_id) || ''} · ${d.room}`, clinic_id: d.clinic_id });
+  const jn = num('j'); if (jn) { const j = q.get(`SELECT id, title, clinic_id FROM inst_jobs WHERE id=?`, jn); if (j) add({ type: 'job', id: j.id, no: jobNo(j.id), title: j.title, sub: names.get(j.clinic_id) || '', clinic_id: j.clinic_id }); }
+  const dn = num('d'); if (dn) { const d = q.get(`SELECT * FROM inst_devices WHERE id=? AND ${LIVE_DEVICE}`, dn); if (d) add(devOut(d)); }
+  const cn = num('c'); if (cn) { const c = q.get(`SELECT * FROM inst_clinics WHERE id=? AND voided_at IS NULL AND active=1`, cn); if (c) add({ type: 'clinic', id: c.id, no: clinicNo(c.id), title: c.name, sub: [c.doctor, c.area].filter(Boolean).join(' · ') }); }
+  const nk = nameKey(text), digits = text.replace(/\D/g, ''), pk = digits.length >= 6 ? phoneKey(text) : '', sk = serialKey(text);
+  for (const c of q.all(`SELECT * FROM inst_clinics WHERE voided_at IS NULL AND active=1 ORDER BY name COLLATE NOCASE, id`)) {
+    if ((nk.length >= 2 && (nameKey(c.name).includes(nk) || nameKey(c.doctor).includes(nk))) || (pk && (c.phone_key.includes(pk) || c.phone2_key.includes(pk))))
+      add({ type: 'clinic', id: c.id, no: clinicNo(c.id), title: c.name, sub: [c.doctor, c.area].filter(Boolean).join(' · ') });
+  }
+  for (const d of q.all(`SELECT * FROM inst_devices WHERE ${LIVE_DEVICE} ORDER BY id DESC`)) {
+    if ((sk.length >= 3 && d.serial_key.includes(sk)) || (nk.length >= 2 && nameKey(d.model).includes(nk))) add(devOut(d));
+  }
+  return { results: out };
+});
+
+// GET /api/inst/lookup?q= | ?clinic=ID (Reception while sending a call, engineers, oversight; spec 3.3): only the short summary: per clinic its
+// name, doctor, area and phone, per device its type, brand, model, room and "In warranty". Never serials, histories or papers (C11).
+// q needs 3 letters or 6 digits; at most 10 clinics. ?clinic= only for a clinic this person's lookup gave in the last 30 minutes, or the
+// clinic of a call their department sent. 60 calls a minute per person.
+const LOOKUP_SEEN = new Map(); // user id -> Map(clinic id -> ms when the lookup gave it)
+const LOOKUP_CALLS = new Map(); // user id -> the times of their calls in the last minute
+function lookupRows(clinics) {
+  const ids = clinics.map((c) => c.id), today = localDay(), cats = instCategories();
+  const devs = ids.length ? q.all(`SELECT id, clinic_id, category, brand, model, room FROM inst_devices WHERE clinic_id IN (SELECT value FROM json_each(?)) AND ${LIVE_DEVICE}
+    AND status NOT IN ('removed','replaced') ORDER BY room COLLATE NOCASE, id`, JSON.stringify(ids)) : [];
+  const ws = warrantiesOf(devs.map((x) => x.id));
+  return clinics.map((c) => ({ id: c.id, name: c.name, doctor: c.doctor, area: c.area, phone: c.phone,
+    devices: devs.filter((x) => x.clinic_id === c.id).map((x) => ({ category: (cats.get(x.category) || {}).label || x.category, brand: x.brand, model: x.model, room: x.room, in_warranty: inWarranty(ws.get(x.id), today) })) }));
+}
+route('GET', '/api/inst/lookup', (ctx) => {
+  const u = ctx.user, full = regAccess(u);
+  if (!full && !isRec(u)) forbid(INST_NO_TOOL);
+  const t = Date.now(), calls = (LOOKUP_CALLS.get(u.id) || []).filter((x) => t - x < 60000);
+  if (calls.length >= 60) { LOOKUP_CALLS.set(u.id, calls); throw new HttpError(429, 'Too many lookups. Wait a minute and try again.'); }
+  calls.push(t); LOOKUP_CALLS.set(u.id, calls);
+  const seen = LOOKUP_SEEN.get(u.id) || new Map();
+  for (const [k, at] of seen) if (t - at > 30 * 60000) seen.delete(k);
+  const sp = new URL(ctx.req.url, 'http://x').searchParams;
+  const live = `SELECT id, name, doctor, area, phone, phone_key, phone2_key FROM inst_clinics WHERE voided_at IS NULL AND active=1`;
+  if (sp.get('clinic') !== null) {
+    const c = q.get(`${live} AND id=?`, int(sp.get('clinic')));
+    if (!c || (!full && !seen.has(c.id) && !q.get(`SELECT 1 FROM inst_jobs WHERE clinic_id=? AND from_department_id=?`, c.id, u.department_id))) notFound('Clinic not found.');
+    return { clinics: lookupRows([c]) };
+  }
+  const text = westernDigits(str(sp.get('q'), 120)), digits = text.replace(/\D/g, ''), letters = nameKey(text).replace(/[^\p{L}]/gu, '');
+  let rows;
+  if (digits.length >= 6) { const pk = phoneKey(text) || digits; rows = q.all(`${live} ORDER BY name COLLATE NOCASE, id`).filter((c) => c.phone_key.includes(pk) || c.phone2_key.includes(pk)); }
+  else if (letters.length >= 3) { const nk = nameKey(text); rows = q.all(`${live} ORDER BY name COLLATE NOCASE, id`).filter((c) => nameKey(c.name).includes(nk) || nameKey(c.doctor).includes(nk)); }
+  else bad('Type at least 3 letters or 6 digits.');
+  rows = rows.slice(0, 10);
+  for (const c of rows) seen.set(c.id, t);
+  LOOKUP_SEEN.set(u.id, seen);
+  return { clinics: lookupRows(rows) };
 });
 
 // ---- the Installation demo (spec 12.2 T3, R-5, R-13): only with `--demo --inst-demo`, once (inst_demo_v1). Plain --demo and every 1.2 test see none
@@ -4212,7 +5142,7 @@ const server = http.createServer(async (req, res) => {
     // ids in a route are whole positive numbers (1.5, 1e2, -1, 01 are no such record); checked after sign-in so strangers still get 401
     for (const k of ['id', 'sid']) if (k in params && !/^[1-9]\d{0,14}$/.test(params[k])) return send(res, 404, { error: 'Not found.' });
     const body = r.opts.raw ? null : (req.method === 'GET' ? {} : await readJson(req));
-    const out = await r.handler({ req, res, params, user, body });
+    const out = await r.handler({ req, res, params, user, body, route: `${r.method} ${r.pattern}` }); // route: the pattern, for idem() (Site spec 17.9.4)
     if (out !== null) send(res, 200, out);
   } catch (e) {
     if (res.headersSent) { if (!(e instanceof HttpError)) console.error(e); return res.destroy(); }
