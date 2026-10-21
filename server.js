@@ -4830,33 +4830,45 @@ route('DELETE', '/api/files/:id', (ctx) => {
 });
 
 // ---------------------------------------------------------------- cross-department requests
-route('POST', '/api/requests', (ctx) => {
-  const b = ctx.body; const to = int(b.to_department_id); if (!dept(to)) bad('Choose the department you need help from.');
-  const from = isOversight(ctx.user) ? (int(b.from_department_id) || null) : ctx.user.department_id;
+// sendRequest(user, {from, to, title, details, urgency, project_id, tag}, {deferEmail, system}) -> {id, mail?}: the one way a request is sent
+// (Installation spec 11.3, 1.2 change 3; ruling F30). POST /api/requests calls it with {} and keeps exactly its 1.2 checks, writes and
+// notifications (tests/api/requests.test.mjs, pinned by tests/unit/inst-section.test.mjs). Installation sends its parts orders through it as an
+// ordinary request (spec Appendix A); `user` is always a real person (F3: requests.created_by is NOT NULL and every list joins users on it).
+// opts.deferEmail: the notifications are written now and their email is returned as mail(), for the caller to send after its COMMIT.
+// opts.system: only for what Roots sends inside a signed report: it skips requireModule(from,'requests') and the project-department check, so
+// project_id must then be NULL. Nothing else changes.
+function sendRequest(user, o = {}, opts = {}) {
+  const to = int(o.to); if (!dept(to)) bad('Choose the department you need help from.');
+  const from = isOversight(user) ? (int(o.from) || null) : user.department_id;
   if (!from || !dept(from)) bad('Choose the requesting department.');
   if (from === to) bad('Send the request to a different department.');
-  requireModule(ctx.user, from, 'requests');
-  const title = str(b.title, 200); if (!title) bad('Give the request a title.');
-  const pid = int(b.project_id) || null;
+  if (!opts.system) requireModule(user, from, 'requests');
+  const title = str(o.title, 200); if (!title) bad('Give the request a title.');
+  const pid = int(o.project_id) || null;
+  if (pid && opts.system) bad('A request Roots sends by itself links no project.');
   if (pid) { // A13: one answer for "no such project" and "someone else's project", so the request cannot be used to look up another department's project names
     const lp = q.get(`SELECT * FROM projects WHERE id=?`, pid);
-    if (!lp || (!isOversight(ctx.user) && lp.department_id !== from)) bad("Link one of the requesting department's projects.");
+    if (!lp || (!isOversight(user) && lp.department_id !== from)) bad("Link one of the requesting department's projects.");
     assertLive(lp);
   }
-  const tag = int(b.tagged_user_id) || null;
+  const tag = int(o.tag) || null;
   if (tag && !q.get(`SELECT id FROM users WHERE id=? AND active=1 AND department_id=?`, tag, to)) bad('The tagged person is not in that department.');
-  const urgency = clampUrgency(b.urgency);
+  const urgency = clampUrgency(o.urgency);
   const r = q.run(`INSERT INTO requests (from_department_id,to_department_id,project_id,title,details,tagged_user_id,urgency,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
-    from, to, pid, title, str(b.details), tag, urgency, ctx.user.id, now());
-  log(ctx.user, 'request_sent', { entity_type: 'request', entity_id: r.lastInsertRowid, department_id: from, project_id: pid, detail: `${title} → ${deptName(to)}` });
+    from, to, pid, title, str(o.details), tag, urgency, user.id, now());
+  log(user, 'request_sent', { entity_type: 'request', entity_id: r.lastInsertRowid, department_id: from, project_id: pid, detail: `${title} → ${deptName(to)}` });
   // C7: urgent for the receiving lead(s) and the tagged person (R2: no lead, the department's members; nobody there, the coordinator and CEO,
   // who then answer it). Everyone else told about it gets a normal one.
-  const rid = Number(r.lastInsertRowid), alerted = requestActors({ to_department_id: to, tagged_user_id: tag }, ctx.user.id);
-  notify([...oversightIds(), ...alerted], 'request', `Request from ${deptName(from)}: ${title}`, `Urgency ${urgency}/5 · ${ctx.user.name}`, `#/dept/${to}/requests`, ctx.user.id,
-    { major: alerted, entity: ['request', rid] });
+  const rid = Number(r.lastInsertRowid), alerted = requestActors({ to_department_id: to, tagged_user_id: tag }, user.id), defer = opts.deferEmail ? { deferEmail: true } : {};
+  const m1 = notify([...oversightIds(), ...alerted], 'request', `Request from ${deptName(from)}: ${title}`, `Urgency ${urgency}/5 · ${user.name}`, `#/dept/${to}/requests`, user.id,
+    { major: alerted, entity: ['request', rid], ...defer });
   // C7 (Task A4): the sending department's lead(s) see what their department asks of others
-  notify(deptHeads(from).filter((x) => !alerted.includes(x)), 'request', `Request sent to ${deptName(to)}: ${title}`, `Urgency ${urgency}/5 · ${ctx.user.name}`, `#/dept/${from}/requests`, ctx.user.id, { entity: ['request', rid] });
-  return { id: r.lastInsertRowid };
+  const m2 = notify(deptHeads(from).filter((x) => !alerted.includes(x)), 'request', `Request sent to ${deptName(to)}: ${title}`, `Urgency ${urgency}/5 · ${user.name}`, `#/dept/${from}/requests`, user.id, { entity: ['request', rid], ...defer });
+  return opts.deferEmail ? { id: r.lastInsertRowid, mail: () => { m1(); m2(); } } : { id: r.lastInsertRowid };
+}
+route('POST', '/api/requests', (ctx) => {
+  const b = ctx.body;
+  return { id: sendRequest(ctx.user, { from: b.from_department_id, to: b.to_department_id, title: b.title, details: b.details, urgency: b.urgency, project_id: b.project_id, tag: b.tagged_user_id }, {}).id };
 });
 // A13: what a request can move to. Only the coordinator or CEO can reopen one (status 'open').
 const NEXT = { open: ['accepted', 'done', 'declined'], accepted: ['done', 'declined'], done: [], declined: [] };
