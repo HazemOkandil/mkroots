@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { startInst, crew, sql, row, idsOf, runJob, uuid, unique, mkClinic, mkDevice } from '../helpers/inst.mjs';
+import { gpsTiff, jpegEverywhere, jpegShapeOk } from '../helpers/exif.mjs';
 
 let d, c, ids, t1, t2, admin, ceo, rec, acc, c1, c2, d1, imported;
 const NO_TOOL = 'This tool is not switched on for your department.';
@@ -37,15 +38,18 @@ const counts = () => sql(d, (x) => Object.fromEntries(x.prepare(`SELECT name FRO
 const q = (o) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined)).toString();
 // a tiny valid JPEG with an Idempotency-Key (the phone's way), its id
 async function photo(cl, clinicId, step, o = {}) {
-  const r = await cl.upload(`/api/inst/photos?${q({ clinic: clinicId, step, source: o.source || 'camera', taken_at: o.taken_at, exif_taken_at: o.exif_taken_at, w: 2, h: 2, compressed: 1, project: o.project })}`,
+  // taken_at: the phone's own time, now unless the test gives one (review M-3: the nameplate check reads it)
+  const r = await cl.upload(`/api/inst/photos?${q({ clinic: clinicId, step, source: o.source || 'camera', taken_at: o.taken_at === undefined ? new Date().toISOString() : o.taken_at,
+    exif_taken_at: o.exif_taken_at, w: 2, h: 2, compressed: 1, project: o.project })}`,
     o.name || 'photo.jpg', o.bytes || JPEG, { 'idempotency-key': o.key || uuid() });
   if (r.status !== 200) throw new Error(`photo: ${r.status} ${r.text}`);
   return r.json.id;
 }
 const thumb = (cl, id, bytes = JPEG) => cl.req('POST', `/api/inst/photos/${id}/thumb`, undefined, { raw: bytes, headers: { 'content-type': 'image/jpeg' } });
 const up = (cl, query, name, bytes, headers) => cl.upload(`/api/inst/photos?${q(query)}`, name, bytes, headers);
-// An oversize upload: the server answers 413 from the announced size and closes the connection, maybe while the body is still going out
-// (a busy machine), so the answer is read as it arrives and a reset after it is not an error.
+// An oversize upload: the server answers 413 from the announced size, before reading the body, and then closes the connection. Only the
+// first 64 KB are sent before waiting for that answer: pushing all of it could make the close a reset that (on Windows) also throws away
+// the answer already received (a flaky "no answer" seen in fix round 1).
 function sendBig(cl, p, name, buf) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => { req.destroy(); reject(new Error('no answer to the oversize upload')); }, 20000);
@@ -54,7 +58,7 @@ function sendBig(cl, p, name, buf) {
       res.on('end', () => { clearTimeout(timer); req.destroy(); let json = null; try { json = JSON.parse(t); } catch { /* not JSON */ } resolve({ status: res.statusCode, json }); });
     });
     req.on('error', (e) => { if (e.code !== 'ECONNRESET' && e.code !== 'EPIPE') { clearTimeout(timer); reject(e); } });
-    req.end(buf);
+    req.write(buf.subarray(0, 65536)); // the rest is never sent: the answer must come from the announced size
   });
 }
 
@@ -332,6 +336,91 @@ test('a photo sent in pieces (/api/uploads, the 1.2 piece loop) is stored the sa
   await t1.req('PUT', `/api/uploads/${s2.json.id}?offset=0`, undefined, { raw: PNG_BYTES, headers: { 'content-type': 'application/octet-stream' } });
   assert.equal((await t1.req('POST', `/api/uploads/${s2.json.id}/complete`, {})).json.error, 'This file is not the photo it says it is.');
   await t1.req('DELETE', `/api/uploads/${s2.json.id}`);
+});
+
+// ---- Task 8 review, fix round 1
+test('I-1: a JPEG carrying a real GPS IFD in APP1, APP11, COM, between scans and in an MPF image after EOI is stored without any of it', async () => {
+  const { gps } = gpsTiff(), e = jpegEverywhere();
+  const id = await photo(t1, c1, 'note', { bytes: e.file, name: 'original.jpg' });
+  const stored = fs.readFileSync(path.join(d.dataDir, 'uploads', ph(id).stored_name));
+  assert.equal(stored.includes(gps), false); assert.equal(stored.includes(Buffer.from('MM\0*')), false);
+  assert.ok(jpegShapeOk(stored), 'the image still opens: SOI, a frame, scans, one EOI at the end');
+  assert.deepEqual(stored, e.clean);
+  const dl = await t1.req('GET', `/api/inst/photos/${id}/download`);
+  assert.equal(dl.status, 200); assert.equal(Buffer.from(dl.text, 'latin1').includes(Buffer.from('VENDOR-TRAILER')), false);
+});
+
+test('M-3: the office nameplate check needs the photo taken today too (the phone\'s time, and the camera\'s when sent)', async () => {
+  const yesterday = new Date(Date.now() - 864e5);
+  const dv = await mkDevice(t1, { clinic_id: c1 }); sql(d, (x) => x.prepare(`UPDATE inst_devices SET source='import' WHERE id=?`).run(dv));
+  const p2 = (n) => String(n).padStart(2, '0'), exif = (t) => `${t.getFullYear()}:${p2(t.getMonth() + 1)}:${p2(t.getDate())} 10:00:00`;
+  for (const o of [{ taken_at: yesterday.toISOString() }, { exif_taken_at: exif(yesterday) }, { taken_at: '' }]) {
+    const p = await photo(t1, c1, 'nameplate', { source: 'camera', ...o });
+    assert.equal((await t1.req('POST', `/api/inst/devices/${dv}/verify`, { note: 'try', photo_ids: [p] })).json.verified, false, JSON.stringify(o));
+  }
+  const ok = await photo(t1, c1, 'nameplate', { source: 'camera', exif_taken_at: exif(new Date()) });
+  assert.equal((await t1.req('POST', `/api/inst/devices/${dv}/verify`, { note: 'now', photo_ids: [ok] })).json.verified, true);
+});
+
+test('M-1: a device photo opens exactly for who may open the device (Clinics & devices; a voided device for oversight only)', async () => {
+  const dv = await mkDevice(t1, { clinic_id: c1 }), p = await photo(t1, c1, 'note');
+  await t1.req('POST', `/api/inst/devices/${dv}/notes`, { note: 'photo', photo_ids: [p] });
+  assert.equal((await t2.req('GET', `/api/inst/photos/${p}/view`)).status, 200);
+  // Jobs on, Clinics & devices off: an engineer of Jobs only does not open the register, nor its photos
+  const inst = (await admin.req('GET', '/api/me')).json.departments.find((x) => x.key === 'installation');
+  assert.equal((await admin.req('PATCH', '/api/departments/' + inst.id, { modules: inst.modules.filter((m) => m !== 'inst_register') })).status, 200);
+  try {
+    assert.equal((await t2.req('GET', `/api/inst/devices/${dv}`)).status, 403);
+    assert.equal((await t2.req('GET', `/api/inst/photos/${p}/view`)).status, 403);
+    assert.equal((await admin.req('GET', `/api/inst/photos/${p}/view`)).status, 200);
+  } finally { assert.equal((await admin.req('PATCH', '/api/departments/' + inst.id, { modules: inst.modules })).status, 200); }
+  assert.equal((await admin.req('POST', `/api/inst/devices/${dv}/void`, { reason: 'Wrong entry' })).status, 200);
+  assert.equal((await t2.req('GET', `/api/inst/devices/${dv}`)).status, 404);
+  assert.equal((await t2.req('GET', `/api/inst/photos/${p}/view`)).status, 403);
+  assert.equal((await admin.req('GET', `/api/inst/photos/${p}/view`)).status, 200);
+});
+
+test('M-2: a device merge takes its photos to the kept device; a clinic merge takes its unattached photos to the kept clinic', async () => {
+  const a = await mkDevice(t1, { clinic_id: c1 }), b = await mkDevice(t1, { clinic_id: c1 });
+  const pa = await photo(t1, c1, 'nameplate'), pn = await photo(t1, c1, 'note');
+  await t1.req('POST', `/api/inst/devices/${a}/notes`, { note: 'old plate', photo_ids: [pa, pn] });
+  assert.equal((await admin.req('POST', `/api/inst/devices/${a}/merge`, { into_id: b, reason: 'Duplicate' })).status, 200);
+  const kept = (await t1.req('GET', `/api/inst/devices/${b}`)).json;
+  assert.deepEqual(kept.photos.map((x) => x.id), [pa, pn]);
+  const line = kept.timeline.find((e) => e.action === 'merged');
+  assert.deepEqual(line.detail.photo_ids, [pa, pn]); assert.match(line.note, /with 2 photos/);
+  // a clinic merged into another: a photo taken there and not attached yet can be attached at the kept clinic
+  const old = await mkClinic(t1, { name: unique('Merged away') }), keep = await mkClinic(t1, { name: unique('Kept clinic') });
+  const free = await photo(t1, old, 'note'), dk = await mkDevice(t1, { clinic_id: keep });
+  assert.equal((await admin.req('POST', `/api/inst/clinics/${old}/merge`, { into_id: keep, reason: 'Same clinic' })).status, 200);
+  assert.equal(ph(free).clinic_id, keep);
+  assert.equal((await t1.req('POST', `/api/inst/devices/${dk}/notes`, { note: 'after the merge', photo_ids: [free] })).status, 200);
+});
+
+test('M-6: the same form sent again with its Idempotency-Key gets the same answer: one note, its photos attached once', async () => {
+  const p = await photo(t1, c1, 'note'), key = uuid(), n = () => sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM inst_device_events WHERE device_id=? AND action='note'`).get(d1).n);
+  const before = n();
+  const a = await t1.req('POST', `/api/inst/devices/${d1}/notes`, { note: 'sent twice', photo_ids: [p] }, { headers: { 'idempotency-key': key } });
+  const b = await t1.req('POST', `/api/inst/devices/${d1}/notes`, { note: 'sent twice', photo_ids: [p] }, { headers: { 'idempotency-key': key } });
+  assert.deepEqual([a.status, b.status, b.json.id], [200, 200, a.json.id]);
+  assert.equal(n(), before + 1);
+});
+
+test('M-7: thumbnails and removals answer 403 before 404 for people who may not act, so ids are not revealed', async () => {
+  assert.equal((await thumb(t1, 999999)).status, 403);
+  assert.equal((await t1.req('DELETE', '/api/inst/photos/999999', { reason: 'x' })).status, 403);
+  assert.equal((await ceo.req('DELETE', '/api/inst/photos/999999', { reason: 'x' })).status, 403);
+  assert.equal((await admin.req('DELETE', '/api/inst/photos/999999', { reason: 'x' })).status, 404);
+});
+
+test('M-9: Reception adds intake photos for the clinic of an OPEN call its department sent; a closed call drops off', async () => {
+  const cl = await mkClinic(t1, { name: unique('Called clinic') });
+  const reception = sql(d, (x) => x.prepare(`SELECT id FROM departments WHERE key='reception'`).get().id), ts = new Date().toISOString();
+  const job = sql(d, (x) => Number(x.prepare(`INSERT INTO inst_jobs (kind, origin, clinic_id, title, status, status_at, from_department_id, created_at, updated_at) VALUES ('repair','call',?,?,?,?,?,?,?)`)
+    .run(cl, 'Fixture call', 'new', ts, reception, ts, ts).lastInsertRowid));
+  assert.equal((await up(rec, { clinic: cl, step: 'intake' }, 'a.jpg', JPEG)).status, 200);
+  sql(d, (x) => x.prepare(`UPDATE inst_jobs SET status='done' WHERE id=?`).run(job));
+  assert.deepEqual([(await up(rec, { clinic: cl, step: 'intake' }, 'a.jpg', JPEG)).json.error], ['Look the clinic up first.']);
 });
 
 // last: it switches the tools off for a moment (and back on)

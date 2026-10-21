@@ -107,10 +107,10 @@ export const offlineError = (e) => (e instanceof TypeError ? Object.assign(new E
 // never saves under their sign-in. Returns the error to throw, or null.
 export const otherUserBlock = () => (S.otherUser ? Object.assign(new Error(EXPIRED_TEXT.session), { toasted: true, expired: 'session' }) : null);
 export const api = {
-  async req(method, url, body) {
+  async req(method, url, body, headers) { // headers (optional): extra request headers, e.g. an Idempotency-Key (Installation 1.6)
     const blocked = otherUserBlock(); if (blocked) throw blocked;
     // redirect:'manual': a redirect (Access sending the request to its sign-in page) comes back as an opaqueredirect instead of being followed
-    const opt = { method, headers: { 'X-Requested-With': 'XMLHttpRequest' }, redirect: 'manual' };
+    const opt = { method, headers: { ...(headers || {}), 'X-Requested-With': 'XMLHttpRequest' }, redirect: 'manual' };
     if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
     let r;
     try { r = await fetch(url, opt); } catch (e) { if (HOOKS.isCloudExpiry && await HOOKS.isCloudExpiry(null, e)) throw expiredError('cloud'); throw offlineError(e); }
@@ -120,7 +120,7 @@ export const api = {
     if (!r.ok) { const e = new Error(data && data.error ? pickLang(data.error, !S.accEn && onAccountingScreen()) : 'Something went wrong.'); e.status = r.status; e.data = data; throw e; } // e.data: the whole reply (e.g. department_id)
     return data;
   },
-  get: (u) => api.req('GET', u), post: (u, b) => api.req('POST', u, b ?? {}), patch: (u, b) => api.req('PATCH', u, b), del: (u) => api.req('DELETE', u),
+  get: (u) => api.req('GET', u), post: (u, b, h) => api.req('POST', u, b ?? {}, h), patch: (u, b) => api.req('PATCH', u, b), del: (u) => api.req('DELETE', u),
 };
 
 // What "your access" means: role, department, tools (each department's switched-on modules) and Overview access. Nothing else: names, counts,

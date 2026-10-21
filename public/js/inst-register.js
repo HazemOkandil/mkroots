@@ -10,7 +10,7 @@
    (dir="auto"), so an Arabic clinic or doctor reads right to left without turning the page; long names wrap. Task 6 builds these; Task 7
    adds By project, Papers and the project summary; Tasks 8 (photos), 9 (Jobs, New job) and 15 (Import) fill the rest. */
 import { UI, ACT, FORM, S, api, empty, modal, closeModal, toast, go, after, isOversight, isAdmin, $ } from './core.js';
-import { photoField, sendPhotos, photoTile } from './photo.js';
+import { photoField, sendPhotos, photoTile, formKey } from './photo.js';
 import { esc, fmtDate, fmtDayTime, fmtSize, ext, icon, phaseLabel } from './format.js';
 import { instPage } from './installation.js';
 import { seenOf } from './requests.js';
@@ -270,12 +270,12 @@ ACT['inst-verify'] = (el) => modal(`<h2>Details checked on site</h2><form data-f
   <label class="field"><span>Note (optional)</span><textarea class="textarea" name="note" dir="auto"></textarea></label>${formActions('Record the check')}</form>`);
 FORM['inst-verify'] = async (f, data) => {
   const photo_ids = await sendPhotos(f, deviceClinic());
-  const r = await api.post(`/api/inst/devices/${f.dataset.id}/verify`, { note: data.note, photo_ids });
+  const r = await api.post(`/api/inst/devices/${f.dataset.id}/verify`, { note: data.note, photo_ids }, formKey(f));
   after(r.verified ? 'Details checked on site' : 'Recorded: Checked (no visit)');
 };
 ACT['inst-add-note'] = (el) => modal(`<h2>Add note</h2><form data-form="inst-note" data-id="${el.dataset.id}"><label class="field"><span>Note</span><textarea class="textarea" name="note" maxlength="2000" required dir="auto"></textarea></label>
   ${photoField('note', { max: 4, label: 'Photos (optional)' })}${formActions('Add note')}</form>`);
-FORM['inst-note'] = async (f, data) => { const photo_ids = await sendPhotos(f, deviceClinic()); await api.post(`/api/inst/devices/${f.dataset.id}/notes`, { note: data.note, photo_ids }); after('Note added'); };
+FORM['inst-note'] = async (f, data) => { const photo_ids = await sendPhotos(f, deviceClinic()); await api.post(`/api/inst/devices/${f.dataset.id}/notes`, { note: data.note, photo_ids }, formKey(f)); after('Note added'); };
 // The coordinator removes a photo (a patient in the picture, the wrong clinic): the file goes, Roots keeps who removed it and why (spec 1.3)
 ACT['inst-photo-remove'] = (el) => modal(`<h2>Remove this photo?</h2><form data-form="inst-photo-remove" data-id="${el.dataset.id}">
   <p class="lead">The photo file is deleted. Roots keeps a note that it existed, with who removed it and why.</p>
@@ -461,7 +461,7 @@ FORM['inst-device-add'] = async (f, data) => {
   body.warranties = ws;
   body.photo_ids = await sendPhotos(f, clinic);
   let r;
-  try { r = await api.post('/api/inst/devices', body); } catch (e) {
+  try { r = await api.post('/api/inst/devices', body, formKey(f)); } catch (e) {
     if (e.status === 409 && e.data && e.data.duplicate_id) f.querySelector('.inst-dup')?.classList.remove('hide'); // a serial already in the register: say it is another device, with a reason
     throw e;
   }

@@ -76,9 +76,20 @@ function paint(el) {
   el.querySelector('[data-photo-list]').innerHTML = s.items.map((it, i) => `<figure class="photo-item">
       <img src="${esc(it.url)}" alt="${esc(`${STEP_LABEL[s.step] || 'Photo'} ${i + 1}`)}">
       <figcaption class="row wrap"><span class="badge st-brief">${esc(STEP_LABEL[s.step] || s.step)}</span>${it.source === 'gallery' ? '<span class="badge st-waiting">From gallery</span>' : ''}${it.id ? '<span class="badge st-done">Sent</span>' : ''}</figcaption>
-      <button class="btn sm quiet" type="button" data-act="photo-drop" data-i="${i}" aria-label="Remove photo ${i + 1}">Remove</button></figure>`).join('');
+      <button class="btn sm quiet" type="button" data-act="photo-drop" data-i="${i}" aria-label="Remove photo ${i + 1}"${s.busy ? ' disabled' : ''}>Remove</button></figure>`).join('');
   el.querySelector('[data-photo-count]').textContent = `${s.items.length} of ${s.max}`;
-  for (const inp of el.querySelectorAll('.photo-input')) inp.disabled = s.items.length >= s.max;
+  // while the field's photos are being sent (review M-6) nothing can be added or removed, so the list being sent never shifts
+  for (const inp of el.querySelectorAll('.photo-input')) inp.disabled = !!s.busy || s.items.length >= s.max;
+}
+// An Idempotency-Key that lives as long as the form (review M-6): a form sent again after a lost answer is answered the same way by the
+// server (one note, one device), never written twice. A version-4 uuid from getRandomValues, which also works on the laptop's plain http address.
+export function formKey(form) {
+  if (!form.dataset.idem) {
+    const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80;
+    const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+    form.dataset.idem = `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  }
+  return { 'Idempotency-Key': form.dataset.idem };
 }
 document.addEventListener('change', (ev) => {
   const inp = ev.target; if (!(inp instanceof HTMLInputElement) || !inp.matches('.photo-field .photo-input')) return;
@@ -89,35 +100,40 @@ document.addEventListener('change', (ev) => {
 });
 ACT['photo-drop'] = (b) => {
   const el = b.closest('.photo-field'); if (!el) return;
-  const s = stateOf(el), it = s.items.splice(Number(b.dataset.i), 1)[0];
+  const s = stateOf(el); if (s.busy) return;
+  const it = s.items.splice(Number(b.dataset.i), 1)[0];
   if (it) URL.revokeObjectURL(it.url);
   paint(el);
 };
 // Sends the field's photos not sent yet (one at a time, one progress bar) and returns every photo id of the field, in order. A photo already
 // sent keeps its id, so a form sent again after an error (a duplicate serial, no signal) does not send its photos twice.
 export async function sendPhotos(form, clinicId, { target = 'inst_photo', path = 'inst' } = {}) {
-  const out = [];
-  for (const el of form.querySelectorAll('.photo-field')) {
-    const s = stateOf(el);
-    for (const [i, it] of s.items.entries()) {
-      if (!it.id) {
-        const show = (pct, note) => upShow(`Photo ${i + 1} of ${s.items.length} · ${note || pct + '%'}`, pct);
-        show(0, 'Preparing…');
-        try {
-          const p = await shrink(it.file);
-          const params = { clinic: String(clinicId), step: s.step, source: it.source, taken_at: new Date(it.file.lastModified || Date.now()).toISOString(),
-            ...(p.exif_taken_at ? { exif_taken_at: p.exif_taken_at } : {}), ...(p.w ? { w: String(p.w), h: String(p.h) } : {}), compressed: String(p.compressed) };
-          const r = await uploadPhoto(p.data, target, params, show);
-          it.id = r.id;
-          // a missing thumbnail only shows "No preview"; the answer is read to its end so the request is finished
-          if (p.thumb) await fetch(`/api/${path}/photos/${r.id}/thumb`, { method: 'POST', body: p.thumb, headers: { 'content-type': 'image/jpeg', 'X-Requested-With': 'XMLHttpRequest' } }).then((x) => x.text()).catch(() => {});
-        } finally { upHide(); }
-        paint(el);
+  const out = [], els = [...form.querySelectorAll('.photo-field')];
+  for (const el of els) { stateOf(el).busy = true; paint(el); } // review M-6: the field is locked until the sending ends
+  try {
+    for (const el of els) {
+      const s = stateOf(el);
+      for (const [i, it] of [...s.items].entries()) {
+        if (!it.id) await sendOne(el, s, it, i, clinicId, target, path);
+        out.push(it.id);
       }
-      out.push(it.id);
     }
-  }
+  } finally { for (const el of els) { stateOf(el).busy = false; paint(el); } }
   return out;
+}
+async function sendOne(el, s, it, i, clinicId, target, path) {
+  const show = (pct, note) => upShow(`Photo ${i + 1} of ${s.items.length} · ${note || pct + '%'}`, pct);
+  show(0, 'Preparing…');
+  try {
+    const p = await shrink(it.file);
+    const params = { clinic: String(clinicId), step: s.step, source: it.source, taken_at: new Date(it.file.lastModified || Date.now()).toISOString(),
+      ...(p.exif_taken_at ? { exif_taken_at: p.exif_taken_at } : {}), ...(p.w ? { w: String(p.w), h: String(p.h) } : {}), compressed: String(p.compressed) };
+    const r = await uploadPhoto(p.data, target, params, show);
+    it.id = r.id;
+    // a missing thumbnail only shows "No preview"; the answer is read to its end so the request is finished
+    if (p.thumb) await fetch(`/api/${path}/photos/${r.id}/thumb`, { method: 'POST', body: p.thumb, headers: { 'content-type': 'image/jpeg', 'X-Requested-With': 'XMLHttpRequest' } }).then((x) => x.text()).catch(() => {});
+  } finally { upHide(); }
+  paint(el);
 }
 // A photo already in Roots, as a small tile: its thumbnail opens the full photo; a removed one says who removed it and why.
 export function photoTile(p, { path = 'inst', remove = false } = {}) {

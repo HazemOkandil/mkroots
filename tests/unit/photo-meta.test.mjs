@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { REPO_ROOT } from '../helpers/demo-server.mjs';
+import { gpsTiff, jpegEverywhere, jpegShapeOk, exifApp1, SOI, EOI, DQT, SOF0, scan } from '../helpers/exif.mjs';
 
 function load() {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'server.js'), 'utf8');
@@ -84,6 +85,35 @@ test('JPEG: every APP1 (Exif, XMP) and APP13 segment goes; everything else is ke
     assert.equal(stripPhotoMeta(bad, '.jpg'), null, bad.toString('hex'));
 });
 
+test('JPEG (review I-1): a real GPS IFD in APP1, APP11, COM, an APP1 between scans and an MPF image after the first EOI: all gone, the image still opens', () => {
+  const { stripPhotoMeta } = load();
+  const { gps } = gpsTiff(), e = jpegEverywhere();
+  assert.equal(e.file.includes(gps), true, 'the fixture really carries it');
+  const out = stripPhotoMeta(e.file, '.jpg');
+  assert.equal(out.includes(gps), false, 'no GPS IFD bytes remain');
+  assert.equal(has(out, 'MM\0*'), false, 'no TIFF block remains');
+  assert.equal(has(out, 'VENDOR-TRAILER'), false, 'nothing after the first end of image');
+  assert.deepEqual(out, e.clean, 'exactly the frame, tables and both scans');
+  assert.ok(jpegShapeOk(out));
+  assert.deepEqual(stripPhotoMeta(out, '.jpg'), out, 'a second pass changes nothing');
+  // one at a time, each place on its own
+  const base = (...mid) => Buffer.concat([SOI, JFIF, ...mid, DQT, SOF0, scan(), EOI]);
+  for (const [what, file] of [['APP1', base(exifApp1())], ['APP11', base(seg(0xeb, gpsTiff().tiff))], ['COM', base(seg(0xfe, gpsTiff().tiff))],
+    ['APP2 that is not ICC', base(seg(0xe2, Buffer.concat([Buffer.from('MPF\0'), gpsTiff().tiff])))],
+    ['APP1 between scans', Buffer.concat([SOI, JFIF, DQT, SOF0, scan(), exifApp1(), scan([0x77]), EOI])],
+    ['an MPF image after EOI', Buffer.concat([base(), SOI, exifApp1(), scan([1]), EOI])]]) {
+    const o = stripPhotoMeta(file, '.jpg');
+    assert.ok(o, what); assert.equal(o.includes(gps), false, what); assert.ok(jpegShapeOk(o), what);
+  }
+  // APP14 (Adobe) and an ICC APP2 are kept
+  const adobe = seg(0xee, Buffer.from('Adobe\0d\0\0\0\0\x01', 'latin1'));
+  const keep = Buffer.concat([SOI, JFIF, ICC, adobe, DQT, SOF0, scan(), EOI]);
+  assert.deepEqual(stripPhotoMeta(keep, '.jpg'), keep);
+  // a scan that never ends, or no scan at all, is not a photo
+  assert.equal(stripPhotoMeta(Buffer.concat([SOI, JFIF, DQT, SOF0, scan()]), '.jpg'), null);
+  assert.equal(stripPhotoMeta(Buffer.concat([SOI, JFIF, EOI]), '.jpg'), null);
+});
+
 test('PNG: eXIf and text chunks go; the image chunks stay', () => {
   const { stripPhotoMeta } = load();
   const ihdr = chunk('IHDR', Buffer.alloc(13)), idat = chunk('IDAT', Buffer.from([1, 2, 3])), iend = chunk('IEND', Buffer.alloc(0));
@@ -91,6 +121,12 @@ test('PNG: eXIf and text chunks go; the image chunks stay', () => {
   assert.deepEqual(out, Buffer.concat([PNG_SIG, ihdr, idat, iend]));
   assert.equal(stripPhotoMeta(Buffer.concat([PNG_SIG, ihdr, idat]), '.png'), null, 'no IEND: cut short');
   assert.equal(stripPhotoMeta(Buffer.concat([PNG_SIG, Buffer.from([0, 0, 0, 99]), Buffer.from('IDAT')]), '.png'), null);
+  // review M-4: an allow-list. A private chunk, C2PA's caBX, pHYs and data after IEND go; the colour chunks stay.
+  const { tiff, gps } = gpsTiff();
+  const colour = [chunk('PLTE', Buffer.alloc(3)), chunk('tRNS', Buffer.alloc(1)), chunk('cHRM', Buffer.alloc(32)), chunk('gAMA', Buffer.alloc(4)), chunk('iCCP', Buffer.from('p\0\0x')), chunk('sRGB', Buffer.alloc(1))];
+  const out2 = stripPhotoMeta(Buffer.concat([PNG_SIG, ihdr, ...colour, chunk('prVt', tiff), chunk('caBX', tiff), chunk('eXIf', tiff), chunk('pHYs', Buffer.alloc(9)), idat, iend, tiff]), '.png');
+  assert.deepEqual(out2, Buffer.concat([PNG_SIG, ihdr, ...colour, idat, iend]));
+  assert.equal(out2.includes(gps), false);
 });
 
 test('WebP: the EXIF and XMP chunks go, the VP8X flags say so, the RIFF size is right', () => {
@@ -122,6 +158,12 @@ test('HEIC/HEIF: the Exif and XMP items are blanked where they lie; the image an
   // the second item's extent offset: after the type (4), version and flags (4), the sizes (2), the count (2) and the first item (14), its id, reference and count (6)
   const L = h.file.indexOf(Buffer.from('iloc')), broken = Buffer.from(h.file); broken.writeUInt32BE(h.file.length + 50, L + 4 + 4 + 2 + 2 + 14 + 6);
   assert.equal(stripPhotoMeta(broken, '.heic'), null);
+  // review M-4: a stray Exif block in a top-level 'free' box is zeroed too; the layout stays
+  const { tiff, gps } = gpsTiff();
+  const withFree = Buffer.concat([h.file, box('free', Buffer.from('Exif\0\0', 'latin1'), tiff)]);
+  const o2 = stripPhotoMeta(withFree, '.heic');
+  assert.equal(o2.length, withFree.length); assert.equal(o2.includes(gps), false);
+  assert.deepEqual(o2.subarray(h.file.length, h.file.length + 8), withFree.subarray(h.file.length, h.file.length + 8), 'the free box header stays');
 });
 
 test('an unknown extension is never a photo', () => {

@@ -1655,34 +1655,53 @@ function photoMagicOk(b, ext) {
   if (ext === '.webp') return b.length > 12 && b.toString('latin1', 0, 4) === 'RIFF' && b.toString('latin1', 8, 12) === 'WEBP';
   return ext === '.heic' || ext === '.heif'; // no first bytes to check (spec); stripPhotoMeta reads their boxes
 }
-// JPEG: every APP1 (Exif, XMP) and APP13 (IPTC) segment is left out; the rest, from the start of the scan on, is kept as it is.
+// JPEG (Task 8 review I-1): the marker segments are walked to the FIRST end of image, scan data included (after each SOS the coded bytes run
+// to the next marker that is not FF00 or a restart), so markers between progressive scans follow the same rules. Everything after that
+// first EOI goes (MPF secondary images such as gain maps and previews, vendor trailers). Of the application segments only APP0 (JFIF),
+// APP2 holding an ICC profile and APP14 (Adobe colour) are kept; every other APPn (APP1 Exif/XMP, APP11 JUMBF/C2PA, APP13 IPTC, …) and
+// every COM is left out, wherever it stands. The frame, tables and scans are kept byte for byte. A file with no scan, or no end, is refused.
+const jpegKeepApp = (b, i, m, len) => m === 0xe0 || m === 0xee || (m === 0xe2 && len >= 14 && b.toString('latin1', i + 4, i + 16) === 'ICC_PROFILE\0');
 function stripJpeg(b) {
   if (!(b[0] === 0xff && b[1] === 0xd8)) return null;
   const keep = [b.subarray(0, 2)];
+  let scanned = false;
   for (let i = 2; i < b.length;) {
     if (b[i] !== 0xff || i + 1 >= b.length) return null;
     const m = b[i + 1];
     if (m === 0xff) { i++; continue; } // a fill byte
-    if (m === 0xd9) { keep.push(b.subarray(i, i + 2)); return Buffer.concat(keep); } // the end, with no image: kept as it was
+    if (m === 0xd9) { if (!scanned) return null; keep.push(b.subarray(i, i + 2)); return Buffer.concat(keep); } // the first end: nothing after it
     if ((m >= 0xd0 && m <= 0xd7) || m === 0x01) { keep.push(b.subarray(i, i + 2)); i += 2; continue; }
     if (i + 4 > b.length) return null;
     const len = b.readUInt16BE(i + 2);
     if (len < 2 || i + 2 + len > b.length) return null;
-    if (m === 0xda) { keep.push(b.subarray(i)); return Buffer.concat(keep); } // the scan: the image data to the end
-    if (m !== 0xe1 && m !== 0xed) keep.push(b.subarray(i, i + 2 + len));
+    const app = (m >= 0xe0 && m <= 0xef) || m === 0xfe;
+    if (!app || jpegKeepApp(b, i, m, len)) keep.push(b.subarray(i, i + 2 + len));
     i += 2 + len;
+    if (m === 0xda) { // the coded data of this scan, to its next marker
+      let j = i;
+      while (j < b.length) {
+        if (b[j] !== 0xff) { j++; continue; }
+        if (j + 1 >= b.length) return null;
+        const n = b[j + 1];
+        if (n === 0x00 || (n >= 0xd0 && n <= 0xd7) || n === 0xff) { j += n === 0xff ? 1 : 2; continue; }
+        break;
+      }
+      if (j >= b.length) return null; // the scan never ends
+      keep.push(b.subarray(i, j)); i = j; scanned = true;
+    }
   }
-  return null; // never reached the image
+  return null; // no end of image
 }
-// PNG: the eXIf chunk and the text chunks (tEXt, zTXt, iTXt: XMP lives there) are left out; every other chunk is kept whole.
-const PNG_DROP = ['eXIf', 'tEXt', 'zTXt', 'iTXt'];
+// PNG (review M-4): an allow-list. Only the chunks an image needs (IHDR, PLTE, tRNS, IDAT, IEND) and its colour chunks (cHRM, gAMA, iCCP,
+// sRGB) are kept; everything else (eXIf, text chunks with XMP, caBX/C2PA, any private chunk) is left out, and nothing after IEND is kept.
+const PNG_KEEP = ['IHDR', 'PLTE', 'tRNS', 'IDAT', 'IEND', 'cHRM', 'gAMA', 'iCCP', 'sRGB'];
 function stripPng(b) {
   if (!(b.length > 8 && PNG_SIG.every((x, i) => b[i] === x))) return null;
   const keep = [b.subarray(0, 8)];
   for (let i = 8; i + 12 <= b.length;) {
     const len = b.readUInt32BE(i), type = b.toString('latin1', i + 4, i + 8), next = i + 12 + len;
     if (next > b.length) return null;
-    if (!PNG_DROP.includes(type)) keep.push(b.subarray(i, next));
+    if (PNG_KEEP.includes(type)) keep.push(b.subarray(i, next));
     if (type === 'IEND') return Buffer.concat(keep);
     i = next;
   }
@@ -1766,6 +1785,10 @@ function stripHeif(b) {
       out.fill(0, from, from + len);
     }
   }
+  // review M-4: free space ('free'/'skip' boxes, at the top or inside meta) holds nothing an image needs; its bytes are zeroed too, so a stray
+  // Exif block left there by an editor goes. (The limit: bytes inside a referenced item other than Exif/XMP, or in unreferenced parts of mdat,
+  // are not read; the phone's re-drawn JPEG never has them.)
+  for (const x of [...top, ...inner]) if (x.type === 'free' || x.type === 'skip') out.fill(0, x.body, x.end);
   return out;
 }
 // The photo with its location and camera data removed, or null when it is not a photo of the kind its name says.
@@ -1833,8 +1856,9 @@ function photoStore(cfg) {
     // POST /:id/thumb (the uploader): a JPEG of at most 300 KB, once only, while the photo is not attached (spec 4.8). The row is claimed
     // first (guarded), then the file is written; a failed write gives the claim back.
     async thumb(ctx) {
-      const r = byId(int(ctx.params.id)); if (!r) notFound(PHOTO_NOT_FOUND);
-      if (r.uploaded_by !== ctx.user.id || !cfg.canView(ctx.user, r)) forbid('Only the person who took the photo can add its thumbnail.');
+      // review M-7: 403 for anyone but the uploader, whether or not the id exists (ids are not revealed)
+      const r = byId(int(ctx.params.id));
+      if (!r || r.uploaded_by !== ctx.user.id || !cfg.canView(ctx.user, r)) forbid('Only the person who took the photo can add its thumbnail.');
       if (r.deleted_at) notFound(PHOTO_NOT_FOUND);
       const once = () => { throw new HttpError(409, 'The thumbnail is already there.'); };
       if (r.thumb_name || r.attached_type) once();
@@ -1863,8 +1887,9 @@ function photoStore(cfg) {
     },
     // DELETE /:id (the coordinator), {reason 1-300}: the file and its thumbnail go; the row stays with who, when and why (spec 1.3, 4.8).
     del(ctx) {
-      const u = ctx.user, r = byId(int(ctx.params.id)); if (!r) notFound(PHOTO_NOT_FOUND);
-      if (!cfg.canDelete(u)) forbid('Only the coordinator can remove a photo.');
+      const u = ctx.user;
+      if (!cfg.canDelete(u)) forbid('Only the coordinator can remove a photo.'); // review M-7: before the id is looked up
+      const r = byId(int(ctx.params.id)); if (!r) notFound(PHOTO_NOT_FOUND);
       const reason = str(ctx.body.reason, 400); if (!reason) bad('Say why the photo is removed.');
       if (reason.length > 300) bad('The reason can be at most 300 characters.');
       if (r.deleted_at) throw new HttpError(409, 'This photo was already removed.');
@@ -3069,6 +3094,8 @@ route('POST', '/api/inst/clinics/:id/merge', (ctx) => {
     q.run(`UPDATE inst_devices SET clinic_id=?, updated_at=? WHERE clinic_id=?`, into.id, t, c.id);
     q.run(`UPDATE inst_jobs SET clinic_id=?, updated_at=? WHERE clinic_id=? AND ${OPEN_JOB}`, into.id, t, c.id);
     q.run(`UPDATE inst_project_links SET clinic_id=?, updated_by=?, updated_at=? WHERE clinic_id=?`, into.id, u.id, t, c.id);
+    // Task 8 review M-2: photos taken for the merged clinic and not attached yet can still be attached at the kept one (attached ones stay as taken)
+    q.run(`UPDATE inst_photos SET clinic_id=? WHERE clinic_id=? AND attached_type IS NULL AND deleted_at IS NULL`, into.id, c.id);
     updateRow('inst_clinics', c.id, { merged_into: into.id, active: 0, updated_by: u.id, updated_at: stampAfter(c.updated_at) });
     clinicEvent(c.id, 'merged_away', { user: u, note: reason, other_clinic_id: into.id });
     clinicEvent(into.id, 'merged_in', { user: u, note: reason, other_clinic_id: c.id });
@@ -3236,9 +3263,12 @@ route('POST', '/api/inst/devices/:id/verify', (ctx) => {
     }
     const pids = INST_PHOTOS.attach(b.photo_ids, u.id, dv.clinic_id, 'device', dv.id);
     const detail = pids.length ? { photo_ids: pids } : null;
-    // Task 8 (4.8): from the office, a nameplate photo taken with the camera (not picked from the gallery) and uploaded today also verifies
-    const plate = !visit && pids.length ? q.all(`SELECT id, created_at FROM inst_photos WHERE id IN (SELECT value FROM json_each(?)) AND step='nameplate' AND source='camera'`, JSON.stringify(pids))
-      .find((p) => localDay(new Date(p.created_at)) === today) : null;
+    // Task 8 (4.8): from the office, a nameplate photo taken with the camera (not picked from the gallery), uploaded today and taken today
+    // (review M-3: the phone's taken_at, and the camera's own EXIF time when it sent one) also verifies
+    const sameDay = (iso) => { const t = iso ? new Date(iso) : null; return !!t && !isNaN(t) && localDay(t) === today; };
+    const exifDay = (s) => !s || String(s).slice(0, 10).replace(/:/g, '-') === today;
+    const plate = !visit && pids.length ? q.all(`SELECT id, created_at, taken_at, exif_taken_at FROM inst_photos WHERE id IN (SELECT value FROM json_each(?)) AND step='nameplate' AND source='camera'`, JSON.stringify(pids))
+      .find((p) => sameDay(p.created_at) && sameDay(p.taken_at) && exifDay(p.exif_taken_at)) : null;
     if (visit || plate) {
       const t = stampAfter(dv.updated_at);
       updateRow('inst_devices', dv.id, { verified_by: u.id, verified_at: now(), verified_how: visit ? 'visit' : 'nameplate', verified_visit_id: visit ? visit.id : null, updated_by: u.id, updated_at: t });
@@ -3386,7 +3416,11 @@ route('POST', '/api/inst/devices/:id/merge', (ctx) => {
     q.run(`UPDATE inst_devices SET possible_dup_of=NULL, possible_dup_reason='' WHERE id=? AND possible_dup_of=?`, into.id, dv.id); // decided
     updateRow('inst_devices', dv.id, { merged_into: into.id, updated_by: u.id, updated_at: stampAfter(dv.updated_at) });
     deviceEvent(dv.id, 'merged', { user: u, note: `Merged into ${deviceNo(into.id)}: ${reason}`, detail: { merged_into: { old: null, new: into.id } } });
-    deviceEvent(into.id, 'merged', { user: u, note: `${deviceNo(dv.id)} merged into this device: ${reason}` });
+    // Task 8 review M-2: the merged device's photos (nameplate, notes) move to the kept device; its merge line names them
+    const moved = q.all(`SELECT id FROM inst_photos WHERE attached_type='device' AND attached_id=? ORDER BY id`, dv.id).map((p) => p.id);
+    if (moved.length) q.run(`UPDATE inst_photos SET attached_id=? WHERE attached_type='device' AND attached_id=?`, into.id, dv.id);
+    deviceEvent(into.id, 'merged', { user: u, note: `${deviceNo(dv.id)} merged into this device${moved.length ? ` (with ${moved.length} photo${moved.length === 1 ? '' : 's'})` : ''}: ${reason}`,
+      detail: moved.length ? { photo_ids: moved } : null });
     log(u, 'inst_device_merged', { entity_type: 'inst_device', entity_id: into.id, detail: `${deviceNo(dv.id)} merged into ${deviceNo(into.id)}: ${reason}` });
   });
   return { ok: true, id: into.id };
@@ -3542,10 +3576,11 @@ route('GET', '/api/inst/lookup', (ctx) => {
 const INST_PHOTO_STEPS = ['before', 'after', 'check', 'nameplate', 'intake', 'note'];
 const INST_PHOTO_PARAMS = ['clinic', 'step', 'source', 'taken_at', 'exif_taken_at', 'w', 'h', 'compressed', 'project'];
 const instPhotoPeople = (u) => instAdmin(u) || isEngineer(u, 'inst_register') || isEngineer(u, 'inst_jobs');
-// Reception may add a photo for a clinic its lookup gave in the last 30 minutes (the same memory as ?clinic=), or the clinic of a call it sent.
+// Reception may add a photo for a clinic its lookup gave in the last 30 minutes (the same memory as ?clinic=), or the clinic of an OPEN call its
+// department sent (review M-9: the calls it follows; a closed call drops off).
 function recSawClinic(u, clinicId) {
   const at = (LOOKUP_SEEN.get(u.id) || new Map()).get(clinicId);
-  return (at != null && Date.now() - at <= 30 * 60000) || !!q.get(`SELECT 1 FROM inst_jobs WHERE clinic_id=? AND from_department_id=?`, clinicId, u.department_id);
+  return (at != null && Date.now() - at <= 30 * 60000) || !!q.get(`SELECT 1 FROM inst_jobs WHERE clinic_id=? AND from_department_id=? AND ${OPEN_JOB}`, clinicId, u.department_id);
 }
 // The phone's own words for when the photo was taken: an ISO time (taken_at) and the camera's EXIF form "2026:10:21 11:14:58" (exif_taken_at).
 const photoWhen = (v) => { const s = str(v, 40); return s && /^\d{4}[-:]\d{2}[-:]\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d{1,6})?)?)?(Z|[+-]\d{2}:?\d{2})?$/.test(s) ? s : null; };
@@ -3566,7 +3601,10 @@ function instPhotoJob(r) {
 function instPhotoView(u, r) {
   if (!u || !instOn()) return false;
   if (r.attached_type == null) return instAdmin(u) || (r.uploaded_by === u.id && (instPhotoPeople(u) || isRec(u)));
-  if (r.attached_type === 'device') return instPhotoPeople(u);
+  if (r.attached_type === 'device') { // review M-1: exactly the device page's rule (Clinics & devices; a voided device for oversight only)
+    const dv = q.get(`SELECT voided_at FROM inst_devices WHERE id=?`, r.attached_id);
+    return dv ? regAccess(u) && (!dv.voided_at || instAdmin(u)) : instAdmin(u);
+  }
   const j = instPhotoJob(r);
   if (!j) return instAdmin(u);
   if (canSeeJobFull(u, j)) return true;
