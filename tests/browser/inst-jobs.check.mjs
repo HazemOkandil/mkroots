@@ -84,6 +84,27 @@ test('Jobs home at 360 px: "Clinic stopped" first, one gold "I\'ll take this"', 
   } finally { await page.close(); }
 });
 
+test('fix round 1 C1: a question from the caller makes the composer default to an Answer for the caller; Internal says the caller never sees it', { timeout: 120000 }, async () => {
+  const rec = await as(demo, 'rec');
+  await rec.req('GET', '/api/inst/lookup?q=Capital');
+  const j = (await rec.req('POST', '/api/inst/jobs', { kind: 'repair', clinic_id: CAPITAL, urgency: 3, asks: ['Composer test'] })).json.id;
+  assert.equal((await rec.req('POST', `/api/inst/jobs/${j}/messages`, { kind: 'question', body: 'When will you come?' })).status, 200);
+  const page = await open({ width: 390, height: 844, mobile: true }, 'ilead');
+  try {
+    await go(page, `#/dept/${INST}/inst_jobs?item=${j}`, `!!document.querySelector('#app .inst-msg-form [name=audience]')`);
+    const composer = `[document.querySelector('#app .inst-msg-form [name=kind]').value, document.querySelector('#app .inst-msg-form [name=audience]').value]`;
+    assert.deepEqual(await page.eval(composer), ['answer', 'sender']);
+    assert.equal(await page.eval(`document.querySelector('#app .inst-msg-form [name=audience] option[value=internal]').textContent`), 'Internal — the caller never sees this');
+    await page.type('#app .inst-msg-form [name=body]', 'Tomorrow at 10');
+    await page.click('#app .inst-msg-form [type=submit]');
+    await page.waitFor(`[...document.querySelectorAll('#app .inst-msg-body')].some((x) => x.textContent === 'Tomorrow at 10')`, 8000);
+    assert.equal(sql(demo, (x) => x.prepare(`SELECT audience FROM inst_job_msgs WHERE job_id=? AND body='Tomorrow at 10'`).get(j).audience), 'sender');
+    // answered: nothing waits now, so the composer is back to an internal question
+    assert.deepEqual(await page.eval(composer), ['question', 'internal']);
+    assert.deepEqual(errors(page), []);
+  } finally { await page.close(); }
+});
+
 test('a double tap on "I\'ll take this" sends one request', { timeout: 120000 }, async () => {
   const j = await call({ urgency: 5, asks: ['Double tap test'] });
   const page = await open({ width: 390, height: 844, mobile: true }, 'ilead');

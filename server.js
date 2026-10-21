@@ -4040,13 +4040,22 @@ function openInstallJob(deviceId) {
     AND (j.kind='install' OR (j.kind='site_visit' AND j.site_mode='install')) AND j.${OPEN_JOB} ORDER BY j.id LIMIT 1`, deviceId);
   return r ? { id: r.id, no: jobNo(r.id) } : null;
 }
-// A repeat fault (5.2): another repair of this device finished within 90 days before this job
+// The engineers working on a job, who hear its questions (review M1): its checker. Task 11 adds the engineers booked on its open visits.
+const jobWorkers = (j) => (j.taken_by ? [j.taken_by] : []);
+// 4.4: a device is on at most one open installation job. Every path that puts devices on an install job (an Install call, Plan installation;
+// later the install site visit and adding a device to a job) calls this inside its transaction: 409 "D-n is already on J-m."
+function assertNoInstallJob(deviceIds) {
+  for (const id of deviceIds) { const on = openInstallJob(id); if (on) throw new HttpError(409, `${deviceNo(id)} is already on ${on.no}.`); }
+}
+// A repeat fault (5.2): another repair of this device finished within the 90 days before THIS job was made (review M2: measured to the job's
+// own creation, so the tag never drifts with the calendar). The warning text says how long ago that repair was, counted to today.
 function repeatFault(deviceId, j, today) {
-  const r = q.get(`SELECT j.id, COALESCE(j.done_at, j.closed_at, j.updated_at) AS at FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id
-    WHERE jd.device_id=? AND j.id<>? AND j.kind='repair' AND j.status IN ('done','closed_unsigned') AND j.created_at<=? ORDER BY at DESC, j.id DESC LIMIT 1`, deviceId, j.id, j.created_at);
+  const r = q.get(`SELECT x.id, x.at FROM (SELECT j.id, COALESCE(j.done_at, j.closed_at, j.updated_at) AS at FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id
+    WHERE jd.device_id=? AND j.id<>? AND j.kind='repair' AND j.status IN ('done','closed_unsigned')) x WHERE x.at<=? ORDER BY x.at DESC, x.id DESC LIMIT 1`, deviceId, j.id, j.created_at);
   if (!r) return null;
-  const days = daysBetween(localDay(new Date(r.at)), today);
-  if (days < 0 || days > 90) return null;
+  const gap = daysBetween(localDay(new Date(r.at)), localDay(new Date(j.created_at)));
+  if (gap < 0 || gap > 90) return null;
+  const days = Math.max(0, daysBetween(localDay(new Date(r.at)), today));
   return { job_id: r.id, word: `Repaired ${days === 0 ? 'today' : days === 1 ? '1 day ago' : `${days} days ago`} — ${jobNo(r.id)}` };
 }
 // Who sent the job (the person who typed the call), and the link that person opens: Reception its Service calls tab, everyone else the job.
@@ -4307,6 +4316,7 @@ route('POST', '/api/inst/jobs', (ctx) => {
     const urgency = readUrgency(b.urgency);
     const asks = readAsks(b.asks, JOB_ASKS_NEEDED.includes(b.kind));
     const deviceIds = readJobDevices(b.device_ids, cl.id);
+    if (b.kind === 'install') assertNoInstallJob(deviceIds); // review I1 (4.4): never a second open installation job, checked inside this tx
     let projectId = null;
     if (b.project_id !== undefined && b.project_id !== null && b.project_id !== '') {
       if (rec) bad('Choose a project linked to this clinic.');
@@ -4353,7 +4363,7 @@ route('POST', '/api/inst/projects/:id/plan-installation', (ctx) => {
       const dv = q.get(`SELECT * FROM inst_devices WHERE id=?`, id);
       if (!dv || dv.project_id !== p.id || dv.clinic_id !== cl.id || dv.voided_at || dv.merged_into || !['planned', 'delivered'].includes(dv.status))
         throw new HttpError(409, `${deviceNo(id)} is not a planned or delivered device of this project.`);
-      const on = openInstallJob(id); if (on) throw new HttpError(409, `${deviceNo(id)} is already on ${on.no}.`);
+      assertNoInstallJob([id]);
     }
     const asks = readAsks(b.asks, false), urgency = readUrgency(b.urgency, 1), eng = isEngineer(u, 'inst_jobs'), t = now();
     const title = `Install — ${cl.name} (${ids.length} device${ids.length === 1 ? '' : 's'})`;
@@ -4485,14 +4495,18 @@ route('POST', '/api/inst/jobs/:id/messages', (ctx) => {
     INST_PHOTOS.attach(b.photo_ids, u.id, j.clinic_id, 'msg', id);
     q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
     const mails = [], entity = ['inst_job', j.id], opts = { deferEmail: true, entity };
+    // Review C1 (C11): an internal message reaches only people who read the whole job (canSeeJobFull), never the caller's department.
+    const fullOnly = (ids) => ids.filter((x) => { const p = x == null ? null : q.get(`SELECT * FROM users WHERE id=?`, x); return !!p && canSeeJobFull(p, j); });
     if (kind === 'question') {
-      const inside = [...coordinatorIds(), ...(!full && j.taken_by ? [j.taken_by] : [])];
+      // the coordinator, and (review M1) the engineers working on the job: its checker; Task 11 adds the engineers booked on its visits here
+      const inside = fullOnly([...coordinatorIds(), ...jobWorkers(j)]);
       keepMail(mails, instNotify(inside, 'inst_job', `Question on ${jobNo(j.id)}`, body, instLink.job(j.id), u.id, opts));
       if (audience === 'sender' && j.from_department_id != null) keepMail(mails, instNotify(deptHeads(j.from_department_id), 'inst_job', `Question on ${jobNo(j.id)}`, body, instLink.call(j.from_department_id, j.id), u.id, opts));
     } else if (kind === 'answer') {
-      const asked = q.get(`SELECT author_id FROM inst_job_msgs WHERE job_id=? AND kind='question' AND id<? ${audience === 'sender' ? `AND audience='sender'` : ''} ORDER BY id DESC LIMIT 1`, j.id, id);
+      // the answer goes to whoever asked the last question of the same audience; an internal answer only to someone who reads the whole job
+      const asked = q.get(`SELECT author_id FROM inst_job_msgs WHERE job_id=? AND kind='question' AND id<? AND audience=? ORDER BY id DESC LIMIT 1`, j.id, id, audience);
       const who = asked ? q.get(`SELECT * FROM users WHERE id=?`, asked.author_id) : null;
-      if (who) keepMail(mails, instNotify([who.id], 'inst_job', `Answer on ${jobNo(j.id)}`, body, linkFor(who, j), u.id, opts));
+      if (who && (audience === 'sender' || canSeeJobFull(who, j))) keepMail(mails, instNotify([who.id], 'inst_job', `Answer on ${jobNo(j.id)}`, body, linkFor(who, j), u.id, opts));
     }
     return { body: { id, ok: true }, after: () => sendLater(mails) };
   });
@@ -4542,6 +4556,12 @@ route('POST', '/api/inst/jobs/:id/cancel', (ctx) => {
     const nj = instJob(j.id), cl = clinicById(j.clinic_id);
     if (j.taken_by && j.taken_by !== u.id) keepMail(mails, instNotify([j.taken_by], 'inst_job', `${jobNo(j.id)} was cancelled: ${cl.name}`, reason, instLink.job(j.id), u.id, { deferEmail: true, entity: ['inst_job', j.id] }));
     tellSender(nj, `Call cancelled: ${jobNo(j.id)}`, note, u, mails);
+    // Review M4 (ruling): Reception cancelled its own call. Its "Service call from …" note to the coordinator is no longer news (marked read;
+    // clearMajor above covers it were it urgent), and the coordinator gets a normal note instead.
+    if (!over && j.from_department_id != null) {
+      q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE read=0 AND entity_type='inst_job' AND entity_id=? AND title LIKE 'Service call from %'`, t, j.id);
+      keepMail(mails, instNotify(coordinatorIds(), 'inst_job', `Call cancelled by ${deptName(j.from_department_id)}: ${jobNo(j.id)} ${cl.name}`, reason, instLink.job(j.id), u.id, { deferEmail: true, entity: ['inst_job', j.id] }));
+    }
   });
   sendLater(mails);
   return { id: j.id, ok: true };

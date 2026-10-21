@@ -331,6 +331,61 @@ test('a device on an open job cannot be voided', async () => {
   assert.deepEqual([r.status, r.json.error], [409, `This device is on an open job (J-${j}).`]);
 });
 
+test('fix round 1 C1: an internal answer never reaches the caller; an answer for the caller does; M1: oversight\'s question reaches the checker', async () => {
+  const j = await mkCall(rec, { clinic_id: c1 }); await take(t1, j);
+  assert.equal((await rec.req('POST', `/api/inst/jobs/${j}/messages`, { kind: 'question', body: 'When will you come?' })).status, 200);
+  assert.equal(notes(d, ids.t1, `Question on J-${j}`).length, 1, 'the checker hears Reception\'s question');
+  // the engineer answers with the default audience (internal): Reception gets no notification, no email, no row in its thread
+  assert.equal((await t1.req('POST', `/api/inst/jobs/${j}/messages`, { kind: 'answer', body: 'INTERNAL: price is 5000' })).status, 200);
+  assert.equal(notes(d, ids.rec, `Answer on J-${j}`).length, 0);
+  assert.equal(sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM notifications WHERE user_id=? AND body LIKE '%INTERNAL%'`).get(ids.rec).n), 0, 'no notification, so no email');
+  assert.ok(!(await rec.req('GET', `/api/inst/jobs/${j}`)).json.msgs.some((m) => /INTERNAL/.test(m.body)));
+  // the answer for the caller does reach Reception
+  assert.equal((await t1.req('POST', `/api/inst/jobs/${j}/messages`, { kind: 'answer', body: 'Tomorrow at 10', audience: 'sender' })).status, 200);
+  const ans = notes(d, ids.rec, `Answer on J-${j}`);
+  assert.equal(ans.length, 1); assert.equal(ans[0].body, 'Tomorrow at 10');
+  // M1: the coordinator's question to the engineers reaches the engineer checking the job, and stays inside
+  assert.equal((await admin.req('POST', `/api/inst/jobs/${j}/messages`, { kind: 'question', body: 'Do you need the agent?' })).status, 200);
+  assert.equal(notes(d, ids.t1, `Question on J-${j}`).length, 2);
+  assert.equal(notes(d, ids.rec, `Question on J-${j}`).length, 0, 'an internal question stays inside');
+});
+
+test('fix round 1 I1: a device is never on two open installation jobs, whichever way it is added (an Install call too); two at once → one', async () => {
+  const dv = await mkDevice(t1, { clinic_id: c1, serial: unique('INS').replace(' ', '-') });
+  const send = () => admin.req('POST', '/api/inst/jobs', { kind: 'install', clinic_id: c1, urgency: 1, asks: ['Install it'], device_ids: [dv] });
+  const [a, b] = await Promise.all([send(), send()]);
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  const won = (a.status === 200 ? a : b).json.id;
+  assert.equal((a.status === 409 ? a : b).json.error, `D-${dv} is already on J-${won}.`);
+  const third = await send();
+  assert.deepEqual([third.status, third.json.error], [409, `D-${dv} is already on J-${won}.`]);
+  // a repair of the same device is fine (only installation jobs are exclusive)
+  assert.equal((await admin.req('POST', '/api/inst/jobs', { kind: 'repair', clinic_id: c1, urgency: 3, asks: ['x'], device_ids: [dv] })).status, 200);
+});
+
+test('fix round 1 M2: "Repeat fault" is measured to the job\'s own creation, not to today', async () => {
+  const dv = await mkDevice(t1, { clinic_id: c1, serial: unique('RPT2').replace(' ', '-') });
+  const old = await mkCall(admin, { clinic_id: c1, device_ids: [dv] });
+  sql(d, (x) => x.prepare(`UPDATE inst_jobs SET status='done', done_at=?, created_at=? WHERE id=?`).run(daysAgo(100), daysAgo(101), old));
+  const j2 = (await t1.req('POST', `/api/inst/jobs/${old}/again`)).json.id;
+  sql(d, (x) => x.prepare('UPDATE inst_jobs SET created_at=? WHERE id=?').run(daysAgo(80), j2)); // opened 20 days after the repair, read 80 days later
+  const g = (await t1.req('GET', `/api/inst/jobs/${j2}`)).json;
+  assert.ok(g.tags.includes('Repeat fault'));
+  assert.ok(g.devices[0].warnings.includes(`Repaired 100 days ago — J-${old}`), JSON.stringify(g.devices[0].warnings));
+  sql(d, (x) => x.prepare('UPDATE inst_jobs SET done_at=? WHERE id=?').run(daysAgo(180), old)); // 100 days before the job: not a repeat
+  assert.ok(!(await t1.req('GET', `/api/inst/jobs/${j2}`)).json.tags.includes('Repeat fault'));
+});
+
+test('fix round 1 M4: Reception cancelling its own call tells the coordinator, and the "Service call from" note is marked read', async () => {
+  const j = await mkCall(rec, { clinic_id: c1 });
+  const title = `Service call from Admin & Reception: J-${j} Capital Dental`;
+  assert.equal(notes(d, ids.admin, title)[0].read, 0);
+  assert.equal((await rec.req('POST', `/api/inst/jobs/${j}/cancel`, { reason: 'The doctor fixed it' })).status, 200);
+  assert.equal(notes(d, ids.admin, title)[0].read, 1);
+  const n = notes(d, ids.admin, `Call cancelled by Admin & Reception: J-${j} Capital Dental`);
+  assert.equal(n.length, 1); assert.equal(n[0].major, null); assert.equal(n[0].body, 'The doctor fixed it');
+});
+
 // Last in the file: it uses up Reception's lookups for this minute (pre-flight F7).
 test('Reception\'s "Possible same clinic" answer counts as a lookup: its clinics may be used for the call, and it counts toward 60 a minute (Task 6 M9)', async () => {
   const r = await rec.req('POST', '/api/inst/clinics', { name: 'Old Clinic — Dr Adel', doctor: 'Dr. Adel', phone: '', area: '' });

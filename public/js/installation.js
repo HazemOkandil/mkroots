@@ -134,11 +134,14 @@ async function jobView(dep, id) {
     ${p.stages.length ? `<div class="list mt-8">${p.stages.map((st) => `<div class="item row between wrap small"><span dir="auto">${esc(st.name)}</span><span class="muted">${esc(String(st.progress))}%</span></div>`).join('')}</div>` : ''}
     ${p.papers.length ? `<div class="row wrap mt-8">${p.papers.map((f) => `<a class="btn sm quiet" href="/api/files/${f.id}/view" target="_blank" rel="noopener">${icon('file')} <bdi>${esc(f.title || f.original_name)}</bdi></a>`).join('')}</div>` : ''}</div>`) : '';
   // 8. questions: internal by default; "For the caller" reaches the department that sent the call
-  const lastQ = [...d.msgs].reverse().find((m) => m.kind === 'question'), waiting = d.tags.includes('Question waiting') && !!lastQ && !lastQ.mine;
+  // review C1/M5: the question waiting for this person is the newest question, not their own, with no answer after it in its own audience; the
+  // composer then defaults to Answer, to that audience (an answer to the caller goes to the caller; internal is a choice made on purpose)
+  const waitingQ = [...d.msgs].reverse().find((m, i, rev) => m.kind === 'question' && !m.mine && !rev.slice(0, i).some((x) => x.kind === 'answer' && x.audience === m.audience));
+  const waiting = !!waitingQ, toCaller = !!(can.for_caller && waitingQ && waitingQ.audience === 'sender');
   const thread = `<div class="panel list">${d.msgs.length ? d.msgs.map((m) => msgRow(m)).join('') : '<div class="item muted small">No questions yet.</div>'}
     <form class="item inst-msg-form" data-form="inst-msg" data-id="${j.id}">
       <div class="two"><label class="field"><span>Kind</span><select class="select" name="kind"><option value="question">Question</option><option value="answer"${waiting ? ' selected' : ''}>Answer</option><option value="note">Note</option></select></label>
-      ${can.for_caller ? `<label class="field"><span>For</span><select class="select" name="audience"><option value="internal">Installation and the coordinator</option><option value="sender">The caller (${esc(j.from_department_name)})</option></select></label>` : '<span></span>'}</div>
+      ${can.for_caller ? `<label class="field"><span>For</span><select class="select" name="audience" data-audience><option value="internal">Internal — the caller never sees this</option><option value="sender"${toCaller ? ' selected' : ''}>The caller (${esc(j.from_department_name)})</option></select></label>` : '<span></span>'}</div>
       <label class="field"><span>Message</span><textarea class="textarea" name="body" required maxlength="2000" dir="auto"></textarea></label>
       <div class="form-error"></div><div class="row end"><button class="btn" type="submit">Send</button></div></form></div>`;
   const history = `<div class="panel panel-body"><ul class="inst-tl">${d.events.map((e) => `<li class="inst-tl-item small"><b>${esc(fmtDayTime(e.created_at))}</b> · ${esc(EVENT[e.action] || e.action.replace(/_/g, ' '))}${e.by_name ? ` · <bdi>${esc(e.by_name)}</bdi>` : ''}${e.note ? `<div dir="auto">${esc(e.note)}</div>` : ''}</li>`).join('')}</ul></div>`;
