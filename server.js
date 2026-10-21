@@ -1027,7 +1027,7 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
       JOIN users u ON u.id=e.created_by LEFT JOIN departments t ON t.id=e.escalated_to_department_id
       WHERE e.department_id=? OR e.escalated_to_department_id=? ORDER BY (e.status='open') DESC, e.urgency DESC, e.created_at DESC LIMIT 100`, id, id))),
     papers: withSeen(ctx.user, 'file', withProjectVisible(ctx.user, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name FROM files f JOIN users u ON u.id=f.uploaded_by
-      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? ORDER BY f.created_at DESC LIMIT ${PAPERS_DEPT_LIMIT}`, id)), fileSeen),
+      LEFT JOIN projects p ON p.id=f.project_id WHERE f.kind='paper' AND f.department_id=? AND ${NOT_INST_LINKED} ORDER BY f.created_at DESC LIMIT ${PAPERS_DEPT_LIMIT}`, id)), fileSeen),
     papers_limit: PAPERS_DEPT_LIMIT, // C10 fix M2: the app says "Showing the newest 200" when the list is full
     documents: (!isOversight(ctx.user) && !deptMods(id).includes('documents')) ? [] : documentRows(ctx.user, id), // A5: the Documents tool applies here too
   };
@@ -1035,6 +1035,9 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
 // C10 fix M2: the newest papers a list carries (a department's own, or every department's for the coordinator and CEO); papers_limit in the
 // reply lets the app say so when a list is full. Every paper of a project is still on that project's own Papers tab (no limit).
 const PAPERS_DEPT_LIMIT = 200, PAPERS_ALL_LIMIT = 500;
+// Installation 1.6 (spec 11.3 change 9, 14.5): papers attached to clinics, devices, jobs and imports are left out of these lists in the SQL, before
+// the limit, so they never push a department's own papers out; Installation lists them apart (GET /api/inst/papers).
+const NOT_INST_LINKED = `f.id NOT IN (SELECT file_id FROM inst_links WHERE unlinked_at IS NULL AND file_id IS NOT NULL)`;
 function documentRows(user, deptId) {
   const scope = isOversight(user) && deptId == null ? '1=1' : '(f.department_id IS NULL OR f.department_id=?)';
   const params = isOversight(user) && deptId == null ? [] : [deptId ?? user.department_id];
@@ -1050,7 +1053,7 @@ route('GET', '/api/papers', (ctx) => {
   const u = ctx.user, ov = isOversight(u), limit = ov ? PAPERS_ALL_LIMIT : PAPERS_DEPT_LIMIT;
   const papers = !ov && u.department_id == null ? [] : withSeen(u, 'file', withProjectVisible(u, q.all(`SELECT f.*, u.name AS uploaded_by_name, p.name AS project_name, d.name AS department_name
     FROM files f JOIN users u ON u.id=f.uploaded_by LEFT JOIN projects p ON p.id=f.project_id LEFT JOIN departments d ON d.id=f.department_id
-    WHERE f.kind='paper' AND ${ov ? '1=1' : 'f.department_id=?'} ORDER BY f.created_at DESC LIMIT ${limit}`, ...(ov ? [] : [u.department_id]))), fileSeen);
+    WHERE f.kind='paper' AND ${ov ? '1=1' : 'f.department_id=?'} AND ${NOT_INST_LINKED} ORDER BY f.created_at DESC LIMIT ${limit}`, ...(ov ? [] : [u.department_id]))), fileSeen);
   const documents = (!ov && !deptMods(u.department_id).includes('documents')) ? [] : documentRows(u, ov ? null : u.department_id);
   return { papers, papers_limit: limit, documents };
 });
@@ -1069,6 +1072,7 @@ route('POST', '/api/projects', (ctx) => {
   const pid = r.lastInsertRowid;
   ensureProjectCostCenter(pid);
   mktOnProjectCreated(project(pid), ctx.user);
+  instOnProjectCreated(project(pid), ctx.user); // Installation 1.6 (spec 11.3 change 2): the link row, the clinic, "List the devices"
   log(ctx.user, 'project_created', { entity_type: 'project', entity_id: pid, department_id: did, project_id: pid, detail: str(name, 200) });
   notify([...deptUserIds(did), ...oversightIds()], 'project', 'New project: ' + str(name, 200), `${deptName(did)} · ${str(doctor, 200)}`, `#/project/${pid}`, ctx.user.id);
   return { id: pid };
@@ -1205,7 +1209,7 @@ route('POST', '/api/projects/:id/submissions', (ctx) => {
     sig = typeof b.signature === 'string' ? b.signature : ''; if (!typedSigOk(sig)) bad('The signature could not be read. Type your name again.');
   }
   // A7: only the person's own submission file that is not attached anywhere yet, or already attached to this same project (a resubmission)
-  const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND (project_id IS NULL OR project_id=?) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL)`, fid, ctx.user.id, p.id)) bad('Attached file not found.'); // a request's done file counts as attached (17.11)
+  const fid = int(b.file_id); if (fid && !q.get(`SELECT id FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND (project_id IS NULL OR project_id=?) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL) AND id NOT IN (SELECT file_id FROM inst_links WHERE unlinked_at IS NULL AND file_id IS NOT NULL)`, fid, ctx.user.id, p.id)) bad('Attached file not found.'); // a request's done file counts as attached (17.11), and so does a paper attached in Installation (1.6, 11.3 change 6)
   if (tid && q.get(`SELECT id FROM submissions WHERE project_id=? AND template_id=? AND status IN ('submitted','verified')`, p.id, tid)) bad('This task is already submitted or verified. Ask a lead to return it if it needs re-work.');
   const r = q.run(`INSERT INTO submissions (project_id,template_id,name,details,file_id,signature,signature_source,signature_name,submitted_by,submitted_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
     p.id, tid || null, name, str(b.details), fid || null, sig, sigSource, sigName, ctx.user.id, now());
@@ -2162,6 +2166,7 @@ route('PUT', '/api/inst/settings', (ctx) => {
     }
   });
   sendLater(mails);
+  if (changed.includes('inst_visit_departments')) sendLater(instLinkAll()); // 4.4: the link rows of the new visit departments' projects
   return { ok: true, changed };
 });
 
@@ -2701,7 +2706,11 @@ route('GET', '/api/inst/clinics/:id', (ctx) => {
     devices: devs.map((dv) => deviceCard(dv, ws.get(dv.id), cats, today, alertDays)),
     jobs: q.all(`SELECT id, kind, title, status, urgency, created_at FROM inst_jobs WHERE clinic_id=? ORDER BY id DESC LIMIT 100`, c.id).map((j) => ({ ...j, no: jobNo(j.id) })),
     projects: q.all(`SELECT p.id, p.name, p.doctor, p.phase, p.archived FROM inst_project_links l JOIN projects p ON p.id=l.project_id WHERE l.clinic_id=? ORDER BY p.id DESC`, c.id),
-    papers: [], // Task 7
+    // Task 7, "Link a project" (oversight, 5.11): the live projects not linked to a clinic yet, newest first
+    ...(instAdmin(u) ? { linkable_projects: q.all(`SELECT p.id, p.name, d.name AS department_name FROM projects p JOIN departments d ON d.id=p.department_id
+      LEFT JOIN inst_project_links l ON l.project_id=p.id WHERE p.archived=0 AND l.clinic_id IS NULL ORDER BY p.id DESC LIMIT 300`) } : {}),
+    // Task 7: the papers of the clinic, its devices, jobs and visits (the first page; the Papers tab pages through GET /api/inst/papers)
+    ...(() => { const pp = instPapers(u, { type: 'clinic', id: c.id }, 1); return { papers: pp.papers, papers_total: pp.total }; })(),
     timeline: tl.rows, timeline_more: tl.more,
     can_oversee: instAdmin(u),
   };
@@ -2802,7 +2811,7 @@ route('GET', '/api/inst/devices/new-defaults', (ctx) => {
       .map((x) => ({ id: x.id, no: deviceNo(x.id), label: `${deviceNo(x.id)} ${x.brand} ${x.model} (${x.room})`.replace(/\s+/g, ' ') })) : [],
     // review M3: Replaced by… opens Add device pre-filled from the old device
     replaces: (() => { const o = sp.get('replaces') ? deviceById(int(sp.get('replaces'))) : null;
-      return o && !o.voided_at && !o.merged_into ? { id: o.id, no: deviceNo(o.id), category: o.category, brand: o.brand, model: o.model, room: o.room, clinic_id: o.clinic_id } : null; })(),
+      return o && !o.voided_at && !o.merged_into && o.status !== 'replaced' && (!clinic || o.clinic_id === clinic.id) ? { id: o.id, no: deviceNo(o.id), category: o.category, brand: o.brand, model: o.model, room: o.room, clinic_id: o.clinic_id } : null; })(),
   };
 });
 
@@ -2824,7 +2833,8 @@ route('POST', '/api/inst/devices', (ctx) => {
     let old = null, replaceReason = '';
     if (b.replaces_id !== undefined && b.replaces_id !== null && b.replaces_id !== '') {
       old = deviceById(int(b.replaces_id));
-      if (!old || old.voided_at || old.merged_into || old.status === 'replaced') bad('Choose the device it replaces.');
+      // Task 6 carry N2: the replacement stands where the old device stood (the same clinic)
+      if (!old || old.voided_at || old.merged_into || old.status === 'replaced' || old.clinic_id !== cl.id) bad('Choose the device it replaces.');
       replaceReason = reasonOf(b.replace_reason);
     }
     const t = now();
@@ -2870,7 +2880,7 @@ route('GET', '/api/inst/devices/:id', (ctx) => {
     duplicate_of: dv.possible_dup_of ? { id: dv.possible_dup_of, no: deviceNo(dv.possible_dup_of) } : null,
     project: dv.project_id ? q.get(`SELECT id, name FROM projects WHERE id=?`, dv.project_id) || null : null,
     jobs: q.all(`SELECT j.id, j.kind, j.title, j.status, j.created_at FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? ORDER BY j.id DESC LIMIT 50`, dv.id).map((j) => ({ ...j, no: jobNo(j.id) })),
-    photos: [], papers: [], // Tasks 7 and 8
+    photos: [], papers: instPapers(u, { type: 'device', id: dv.id }, 1).papers, // photos: Task 8
     can_oversee: instAdmin(u),
   };
 });
@@ -2944,7 +2954,7 @@ route('POST', '/api/inst/devices/:id/status', (ctx) => {
   let replacedBy = null;
   if (to === 'replaced') {
     const nd = deviceById(int(b.replaced_by_id));
-    if (!nd || nd.id === dv.id || nd.voided_at || nd.merged_into) bad('Choose the device that replaced it.');
+    if (!nd || nd.id === dv.id || nd.voided_at || nd.merged_into || nd.clinic_id !== dv.clinic_id) bad('Choose the device that replaced it.'); // N2: at the same clinic
     replacedBy = nd.id;
   }
   const set = { status: to, status_note: reason, updated_by: u.id, updated_at: stampAfter(dv.updated_at) };
@@ -3022,9 +3032,15 @@ route('POST', '/api/inst/devices/:id/void', (ctx) => {
   const j = q.get(`SELECT j.id FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? AND jd.removed_at IS NULL AND j.${OPEN_JOB} ORDER BY j.id LIMIT 1`, dv.id);
   if (j) throw new HttpError(409, `This device is on an open job (${jobNo(j.id)}).`);
   // review M7: its sub-devices may be real (a handpiece on a wrongly entered chair), so they are dealt with first, one by one (6.12)
-  if (q.get(`SELECT 1 FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE}`, dv.id)) throw new HttpError(409, 'Move or void its sub-devices first.');
+  // Task 6 carry N1: a sub-device already removed or replaced is history, not a real part waiting for a decision: it never blocks the void
+  if (q.get(`SELECT 1 FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE} AND status NOT IN ('removed','replaced')`, dv.id)) throw new HttpError(409, 'Move or void its sub-devices first.');
   tx(() => {
     const t = stampAfter(dv.updated_at);
+    // ...and is let go (no longer under the voided device), with a line in its own history
+    for (const s of q.all(`SELECT id FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE}`, dv.id)) {
+      q.run(`UPDATE inst_devices SET parent_id=NULL, updated_by=?, updated_at=? WHERE id=?`, u.id, t, s.id);
+      deviceEvent(s.id, 'edited', { user: u, detail: { parent_id: { old: dv.id, new: null } }, note: `No longer under ${deviceNo(dv.id)}: ${deviceNo(dv.id)} was voided` });
+    }
     updateRow('inst_devices', dv.id, { voided_by: u.id, voided_at: t, void_reason: reason, updated_by: u.id, updated_at: t });
     deviceEvent(dv.id, 'voided', { user: u, note: reason });
     log(u, 'inst_device_voided', { entity_type: 'inst_device', entity_id: dv.id, detail: `${deviceNo(dv.id)} ${dv.brand} ${dv.model}: ${reason}` });
@@ -3210,6 +3226,273 @@ route('GET', '/api/inst/lookup', (ctx) => {
   return { clinics: lookupRows(rows) };
 });
 
+// ---- the register, part II (Task 7; spec 3.3 with R-6, 4.4 inst_project_links and inst_links, 4.7 step 5, 4.8, 5.11, 5.22, 11.3 1.2 changes
+// 2, 4, 5, 6 and 9): project links, the project summary Installation may read, and Installation's own papers. Nothing is deleted here: an
+// unlink is the link row with who and when; the coordinator's delete of a file leaves its link row, which keeps the name (file_title).
+const ONLY_OVER = 'Only the coordinator or CEO can do this.';
+// -- project links
+// The clinic of a new project is made from its name and doctor, unless the duplicate guard (4.4) finds a possible match; then the link stays
+// without a clinic and oversight links it (PUT …/link). When the clinic is first set on a fit-out, every engineer is told once.
+function linkClinicSet(p, clinicId, user, mails, { event = true } = {}) {
+  q.run(`UPDATE inst_project_links SET clinic_id=? WHERE project_id=?`, clinicId, p.id);
+  if (event) clinicEvent(clinicId, 'linked_project', { user, project_id: p.id, note: p.name, source: user ? 'manual' : 'project' });
+  const l = q.get(`SELECT devices_prompted_at FROM inst_project_links WHERE project_id=?`, p.id);
+  if (l.devices_prompted_at || p.job_type === 'lab') return;
+  q.run(`UPDATE inst_project_links SET devices_prompted_at=? WHERE project_id=?`, now(), p.id);
+  const m = instNotify(instPeople(), 'inst_device', `List the devices for ${p.name}`, [deptName(p.department_id), p.doctor].filter(Boolean).join(' · '),
+    instLink.register(`project=${p.id}`), user ? user.id : undefined, { deferEmail: true });
+  if (mails && typeof m === 'function') mails.push(m);
+}
+// instLinkProject(p, { user, mails }) -> { clinic_id, created }. INSERT OR IGNORE: a project already linked is left as it is. armed_at is now,
+// or (a start finding a project made while 1.6 was not running, 4.7 step 5) the project's own created_at. A lab job's visits are off.
+// started_at is stamped when the project has already started. mails: a list the caller sends after its COMMIT (none at start-up).
+function instLinkProject(p, { user = null, mails = null } = {}) {
+  return tx(() => {
+    const t = now(), first = getSet('inst_first_start'), lab = p.job_type === 'lab';
+    const armed = !user && first && p.created_at > first ? p.created_at : t;
+    const ins = q.run(`INSERT OR IGNORE INTO inst_project_links (project_id, visits, visits_off_reason, armed_at, started_at, linked_by, linked_at, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+      p.id, lab ? 'off' : 'on', lab ? 'Lab job: no site visits' : '', armed, projectStarted(p.id) ? t : null, user ? user.id : null, t, user ? user.id : null, t);
+    if (!Number(ins.changes)) return { clinic_id: q.get(`SELECT clinic_id FROM inst_project_links WHERE project_id=?`, p.id).clinic_id, created: false };
+    const cand = { name: cleanName(p.name).slice(0, 200) || `Project ${p.id}`, doctor: cleanName(p.doctor).slice(0, 200), phone: '', phone2: '', city: '' };
+    if (possibleClinics(cand).length) return { clinic_id: null, created: true };
+    const id = insertRow('inst_clinics', { kind: 'clinic', name: cand.name, doctor: cand.doctor, check_details: 1, source: 'project',
+      created_by: user ? user.id : null, created_at: t, updated_by: user ? user.id : null, updated_at: t });
+    clinicEvent(id, 'added', { user, source: 'project', project_id: p.id, note: `Made from the project ${p.name}` });
+    linkClinicSet(p, id, user, mails);
+    return { clinic_id: id, created: true };
+  });
+}
+// POST /api/projects (spec 11.3 1.2 change 2), next to mktOnProjectCreated: a live, non-lab project of a visit department, while Installation is on.
+// A failure here never fails the project: it is written already, and the next start's sweep links it.
+function instOnProjectCreated(p, user) {
+  if (!instOn() || p.archived || p.job_type === 'lab' || !instVisitDepts().includes(p.department_id)) return;
+  const mails = [];
+  try { instLinkProject(p, { user, mails }); } catch (e) { console.error('  Linking the project for Installation failed:', e.message); return; }
+  sendLater(mails);
+}
+// The sweep (4.7 step 5): at every start, after a department save and when the visit departments change. Returns the mail functions.
+function instLinkAll() {
+  const mails = [], depts = instVisitDepts();
+  if (!instOn() || !depts.length) return mails;
+  for (const p of q.all(`SELECT * FROM projects WHERE archived=0 AND COALESCE(job_type,'')<>'lab' AND department_id IN (${depts.map(() => '?').join(',')})
+      AND id NOT IN (SELECT project_id FROM inst_project_links) ORDER BY id`, ...depts)) {
+    try { instLinkProject(p, { mails }); } catch (e) { console.error('  Linking a project for Installation failed:', e.message); }
+  }
+  return mails;
+}
+// The two site visits as the summary shows them until Task 13 builds them: on or off (with the reason), "Not needed" (with the reason), visit 2's
+// chosen stage.
+function visitsOf(l) {
+  const off = !l || l.visits === 'off';
+  const one = (n) => ({ on: !off, word: !l ? 'No site visits' : off ? 'Site visits switched off' : l[`visit${n}_skip`] ? 'Not needed' : 'Not started yet',
+    reason: off ? (l ? l.visits_off_reason : '') : l[`visit${n}_skip`] || '', ...(n === 2 ? { level_id: l ? l.visit2_level_id : null } : {}) });
+  return { 1: one(1), 2: one(2) };
+}
+// GET /api/inst/projects/:id (canSeeInstProject; 3.3 with R-6): the summary view only. Never the project's team, members, submissions, requests,
+// problems or money; its papers read-only (opening one goes through fileAccess and serveFile, which records Seen by).
+route('GET', '/api/inst/projects/:id', (ctx) => {
+  const u = ctx.user;
+  if (!instAdmin(u) && !isEngineer(u, 'inst_register') && !isEngineer(u, 'inst_jobs')) forbid(INST_NO_TOOL);
+  const p = q.get(`SELECT * FROM projects WHERE id=?`, int(ctx.params.id)) || notFound('Project not found.');
+  if (!canSeeInstProject(u, p)) forbid();
+  const l = q.get(`SELECT * FROM inst_project_links WHERE project_id=?`, p.id);
+  const c = l && l.clinic_id ? clinicById(l.clinic_id) : null;
+  const today = localDay(), alertDays = alertDaysNow(), cats = instCategories();
+  const devs = q.all(`SELECT * FROM inst_devices WHERE project_id=? AND ${LIVE_DEVICE} ORDER BY room COLLATE NOCASE, COALESCE(parent_id, id), id`, p.id);
+  const ws = warrantiesOf(devs.map((x) => x.id));
+  return {
+    id: p.id, name: p.name, doctor: p.doctor, phase: p.phase, department_name: deptName(p.department_id), job_type: p.job_type, details: p.details,
+    stages: q.all(`SELECT id, name, progress, start_date, end_date, sort FROM levels WHERE project_id=? ORDER BY sort, id`, p.id),
+    visits: visitsOf(l),
+    clinic: c ? { id: c.id, name: c.name } : null,
+    devices: devs.map((dv) => ({ ...deviceCard(dv, ws.get(dv.id), cats, today, alertDays), expected_delivery_date: dv.expected_delivery_date, delivery_date: dv.delivery_date,
+      expected_install_date: dv.expected_install_date, install_date: dv.install_date, handover_date: dv.handover_date })),
+    jobs: q.all(`SELECT id, kind, title, status, created_at FROM inst_jobs WHERE project_id=? ORDER BY id DESC LIMIT 100`, p.id).map((j) => ({ ...j, no: jobNo(j.id) })),
+    papers: q.all(`SELECT id, title, original_name, created_at FROM files WHERE kind='paper' AND project_id=? ORDER BY created_at DESC, id DESC`, p.id),
+  };
+});
+// PUT /api/inst/projects/:id/link (oversight): the clinic, the site visits on or off (off needs a reason; a lab job's are always off) and visit
+// 2's stage. Makes the row for a project of any department. Every change: a log row old -> new, a link_changed clinic event, and a note to the
+// other oversight person.
+route('PUT', '/api/inst/projects/:id/link', (ctx) => {
+  const u = ctx.user, b = ctx.body || {}; instOver(u);
+  const p = liveProject(int(ctx.params.id)), lab = p.job_type === 'lab';
+  const cur = q.get(`SELECT * FROM inst_project_links WHERE project_id=?`, p.id);
+  let visits = b.visits === undefined ? (cur ? cur.visits : 'on') : b.visits;
+  if (visits !== 'on' && visits !== 'off') bad('Choose whether the site visits are on or off.');
+  let reason = visits === 'off' ? (b.visits_off_reason !== undefined ? str(b.visits_off_reason, 300) : cur && cur.visits === 'off' ? cur.visits_off_reason : '') : '';
+  if (lab) { visits = 'off'; reason = reason || 'Lab job: no site visits'; } else if (visits === 'off' && !reason) bad('Say why the site visits are switched off.');
+  const clinicId = b.clinic_id !== undefined && b.clinic_id !== null && b.clinic_id !== '' ? clinicForWrite(int(b.clinic_id)).id : cur ? cur.clinic_id : null;
+  let v2 = cur ? cur.visit2_level_id : null;
+  if (b.visit2_level_id !== undefined) {
+    // "only while visit 2 shows No stage matched" (409 "Visit 2 already follows a stage of this project.") arrives with the visit resolver, Task 13
+    if (b.visit2_level_id === null || b.visit2_level_id === '') v2 = null;
+    else { const lv = q.get(`SELECT id FROM levels WHERE id=? AND project_id=?`, int(b.visit2_level_id), p.id); if (!lv) bad('Choose a stage of this project.'); v2 = lv.id; }
+  }
+  const before = cur || { clinic_id: null, visits: 'on', visits_off_reason: '', visit2_level_id: null };
+  const next = { clinic_id: clinicId, visits, visits_off_reason: reason, visit2_level_id: v2 };
+  const changes = diffOf(before, next, ['clinic_id', 'visits', 'visits_off_reason', 'visit2_level_id']);
+  if (cur && !Object.keys(changes).length) return { ok: true };
+  const parts = [];
+  if (changes.visits || changes.visits_off_reason) parts.push(visits === 'off' ? `switched off (${reason})` : 'switched on');
+  if (changes.clinic_id) { const cl = clinicId ? clinicById(clinicId) : null; parts.push(cl ? `linked to ${clinicNo(cl.id)} ${cl.name}` : 'no clinic'); }
+  if (changes.visit2_level_id) parts.push(v2 ? `visit 2 follows ${q.get(`SELECT name FROM levels WHERE id=?`, v2).name}` : 'visit 2 stage cleared');
+  const what = parts.join('; ') || 'linked';
+  const mails = [];
+  tx(() => {
+    const t = now();
+    if (!cur) q.run(`INSERT INTO inst_project_links (project_id, visits, visits_off_reason, visit2_level_id, armed_at, started_at, linked_by, linked_at, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      p.id, visits, reason, v2, t, projectStarted(p.id) ? t : null, u.id, t, u.id, t);
+    else q.run(`UPDATE inst_project_links SET visits=?, visits_off_reason=?, visit2_level_id=?, updated_by=?, updated_at=? WHERE project_id=?`, visits, reason, v2, u.id, t, p.id);
+    if (clinicId && clinicId !== before.clinic_id) linkClinicSet(p, clinicId, u, mails, { event: false }); // the engineers are told once
+    for (const cid of new Set([clinicId, before.clinic_id].filter(Boolean))) clinicEvent(cid, 'link_changed', { user: u, project_id: p.id, note: `${p.name}: ${what}`, detail: changes });
+    log(u, 'inst_project_link', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id,
+      detail: `${p.name}: ${Object.entries(changes).map(([k, v]) => `${k} ${v.old ?? '—'} → ${v.new ?? '—'}`).join('; ')}` });
+    const m = instNotify(oversightIds(), 'inst_device', `${u.name} changed the site visits of ${p.name}: ${what}`, '', instLink.register(`project=${p.id}`), u.id, { deferEmail: true });
+    if (typeof m === 'function') mails.push(m);
+  });
+  sendLater(mails);
+  return { ok: true };
+});
+
+// -- Installation's own papers (inst_links). A paper belongs to a clinic, a device, a job, a visit of a job, or an import.
+const INST_PAPER_TYPES = { warranty_card: 'Warranty card', invoice: 'Invoice', delivery_note: 'Delivery note', manual: 'Manual', install_report: 'Installation report',
+  xray_licence: 'X-ray licence', qa_report: 'QA report', quote: 'Quotation', service_report: 'Service report', spreadsheet: 'Spreadsheet', whatsapp_media: 'WhatsApp media', other: 'Other' };
+const INST_LINK_ENTITIES = ['clinic', 'device', 'job', 'visit', 'import'];
+// The people who open Installation's papers (spec 11.3 change 4): the coordinator and CEO while Installation is on, and the engineers with either
+// tool (canSeeJobFull's people). The one rule for fileAccess, the papers list and every paper route.
+const paperPeople = (u) => instAdmin(u) || isEngineer(u, 'inst_register') || isEngineer(u, 'inst_jobs');
+// The Installation department, where Installation's own papers are kept; while the tools are off there is none, and nothing is filed
+const instHomeIdOrBad = () => { const h = instHomeId(); if (h == null) forbid(INST_NO_TOOL); return h; };
+const liveLinkOf = (fileId) => q.get(`SELECT * FROM inst_links WHERE file_id=? AND unlinked_at IS NULL ORDER BY id LIMIT 1`, fileId);
+// D-1043, C-12, J-87, "J-87 · visit 2", "Import 3": what a refused delete names
+function instEntityLabel(type, id) {
+  if (type === 'device') return deviceNo(id);
+  if (type === 'clinic') return clinicNo(id);
+  if (type === 'job') return jobNo(id);
+  if (type === 'visit') { const v = q.get(`SELECT job_id, seq FROM inst_visits WHERE id=?`, id); return v ? `${jobNo(v.job_id)} · visit ${v.seq}` : `visit ${id}`; }
+  return `Import ${id}`;
+}
+// The record a paper is attached to, checked for a write: { type, id, job? }. A clinic merged since gives way to the one it went into.
+function linkTarget(type, rawId) {
+  if (!INST_LINK_ENTITIES.includes(type)) bad('Choose what the paper belongs to.');
+  const id = int(rawId);
+  if (type === 'clinic') return { type, id: clinicForWrite(id).id };
+  if (type === 'device') return { type, id: deviceForWrite(id).id };
+  if (type === 'job') return { type, id, job: q.get(`SELECT * FROM inst_jobs WHERE id=?`, id) || notFound('Job not found.') };
+  if (type === 'visit') { const v = q.get(`SELECT v.id, v.job_id FROM inst_visits v WHERE v.id=?`, id) || notFound('Visit not found.'); return { type, id, job: q.get(`SELECT * FROM inst_jobs WHERE id=?`, v.job_id) }; }
+  return { type, id: (q.get(`SELECT id FROM inst_imports WHERE id=?`, id) || notFound('Import not found.')).id };
+}
+// Who may attach a paper to the target: Installation's people anything; Reception (Service calls) only to a call its own department sent.
+function canAttach(u, target) {
+  if (paperPeople(u)) return true;
+  return target.type === 'job' && isRec(u, target.job);
+}
+// The line in the record's own history (the timeline shows the paper; there is no "paper uploaded" broadcast)
+function paperEvent(target, action, user, note) {
+  if (target.type === 'device') deviceEvent(target.id, action, { user, note });
+  else if (target.type === 'clinic') clinicEvent(target.id, action, { user, note });
+  else if (target.type === 'job' || target.type === 'visit') {
+    const jobId = target.type === 'job' ? target.id : (q.get(`SELECT job_id FROM inst_visits WHERE id=?`, target.id) || {}).job_id;
+    if (jobId) q.run(`INSERT INTO inst_job_events (job_id, visit_id, user_id, action, note, created_at) VALUES (?,?,?,?,?,?)`, jobId, target.type === 'visit' ? target.id : null, user ? user.id : null, action, note, now());
+  }
+}
+const paperNote = (title, paperType) => `${INST_PAPER_TYPES[paperType] || 'Paper'}: ${title}`;
+// The scope of a papers list: every live link, or those of one record (a clinic's own and its devices', jobs' and visits'; a job's own and its visits').
+function papersScope(scope) {
+  if (!scope) return ['1=1', []];
+  const { type, id } = scope;
+  if (type === 'clinic') return [`((l.entity_type='clinic' AND l.entity_id=?) OR (l.entity_type='device' AND l.entity_id IN (SELECT id FROM inst_devices WHERE clinic_id=?))
+    OR (l.entity_type='job' AND l.entity_id IN (SELECT id FROM inst_jobs WHERE clinic_id=?))
+    OR (l.entity_type='visit' AND l.entity_id IN (SELECT v.id FROM inst_visits v JOIN inst_jobs j ON j.id=v.job_id WHERE j.clinic_id=?)))`, [id, id, id, id]];
+  if (type === 'job') return [`((l.entity_type='job' AND l.entity_id=?) OR (l.entity_type='visit' AND l.entity_id IN (SELECT id FROM inst_visits WHERE job_id=?)))`, [id, id]];
+  return [`(l.entity_type=? AND l.entity_id=?)`, [type, id]];
+}
+// The papers of a scope, 50 per page, newest link first, with Seen by for the people who get it. A file deleted since reads "(removed)".
+function instPapers(u, scope, page) {
+  const [where, params] = papersScope(scope);
+  const total = q.get(`SELECT COUNT(*) n FROM inst_links l WHERE l.unlinked_at IS NULL AND ${where}`, ...params).n;
+  const rows = q.all(`SELECT l.id AS link_id, l.file_id, l.file_title, l.entity_type, l.entity_id, l.paper_type, l.linked_at, lu.name AS linked_by_name,
+      f.original_name, f.title, f.size, f.created_at, f.uploaded_by, f.department_id, uu.name AS uploaded_by_name
+    FROM inst_links l LEFT JOIN files f ON f.id=l.file_id LEFT JOIN users lu ON lu.id=l.linked_by LEFT JOIN users uu ON uu.id=f.uploaded_by
+    WHERE l.unlinked_at IS NULL AND ${where} ORDER BY l.linked_at DESC, l.id DESC LIMIT 50 OFFSET ?`, ...params, (page - 1) * 50)
+    .map((r) => ({ id: r.file_id && r.original_name != null ? r.file_id : null, link_id: r.link_id, title: r.original_name != null ? r.title || r.original_name : r.file_title,
+      original_name: r.original_name ?? r.file_title, size: r.size ?? null, removed: r.original_name == null, paper_type: r.paper_type, paper_type_label: INST_PAPER_TYPES[r.paper_type] || r.paper_type,
+      entity_type: r.entity_type, entity_id: r.entity_id, entity_label: instEntityLabel(r.entity_type, r.entity_id), linked_at: r.linked_at, linked_by_name: r.linked_by_name || '',
+      uploaded_by: r.uploaded_by ?? null, uploaded_by_name: r.uploaded_by_name || '', department_id: r.department_id ?? null, created_at: r.created_at || r.linked_at }));
+  const seen = new Map(withSeen(u, 'file', rows.filter((r) => r.id), fileSeen).map((r) => [r.link_id, r]));
+  return { papers: rows.map((r) => seen.get(r.link_id) || r), total, page, pages: Math.max(1, Math.ceil(total / 50)) };
+}
+// GET /api/inst/papers?entity=&id=&page= (Eng, Over): "Clinic & device papers" (5.22), and the papers of one record.
+route('GET', '/api/inst/papers', (ctx) => {
+  const u = ctx.user; if (!paperPeople(u)) forbid(INST_NO_TOOL);
+  const sp = new URL(ctx.req.url, 'http://x').searchParams, type = sp.get('entity');
+  let scope = null;
+  if (type) { if (!INST_LINK_ENTITIES.includes(type)) bad('Choose what the papers belong to.'); scope = { type, id: int(sp.get('id')) }; if (!scope.id) bad('Choose what the papers belong to.'); }
+  return instPapers(u, scope, pageOf(sp.get('page')));
+});
+// POST /api/inst/files?entity=&id=&paper_type=&title= (raw body): Installation's people upload a paper (kind paper in the Installation department,
+// no project); Reception a file for a call its department sent (kind submission in its own department). The file row and the link row are
+// written together; there is no "paper uploaded" broadcast (the record's history shows it). Size and type follow the 1.2 upload rules.
+route('POST', '/api/inst/files', async (ctx) => {
+  const u = ctx.user, full = paperPeople(u);
+  if (!full && !isRec(u)) forbid(INST_NO_TOOL);
+  const sp = new URL(ctx.req.url, 'http://x').searchParams;
+  const paperType = sp.get('paper_type') || 'other'; if (!Object.hasOwn(INST_PAPER_TYPES, paperType)) bad('Choose the kind of paper.');
+  const target = linkTarget(sp.get('entity'), sp.get('id'));
+  if (!canAttach(u, target)) forbid(INST_NO_TOOL);
+  const kind = full ? 'paper' : 'submission', did = full ? instHomeIdOrBad() : u.department_id;
+  const original = uploadName(ctx.req, 'file'), title = str(sp.get('title'), 200);
+  assertUploadSize(declaredSize(ctx.req), MAX_UPLOAD_MB);
+  const stored = storedName({ target: 'file', ext: path.extname(original).toLowerCase().slice(0, 12) }), dest = path.join(UPLOAD_DIR, stored);
+  const size = await saveUpload(ctx, dest, MAX_UPLOAD, `File is larger than ${MAX_UPLOAD_MB} MB.`); if (size === null) return null;
+  if (!size) { fs.rm(dest, () => {}); bad('The file is empty.'); }
+  try {
+    return tx(() => {
+      const t2 = linkTarget(target.type, target.id); // the record may have been voided while the file arrived
+      const t = now();
+      const fid = Number(q.run(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,NULL,?,?)`,
+        original, stored, mimeOf(original), size, kind, title || original, did, u.id, t).lastInsertRowid);
+      const lid = Number(q.run(`INSERT INTO inst_links (file_id,file_title,entity_type,entity_id,paper_type,linked_by,linked_at) VALUES (?,?,?,?,?,?,?)`, fid, title || original, t2.type, t2.id, paperType, u.id, t).lastInsertRowid);
+      paperEvent(t2, 'paper_linked', u, paperNote(title || original, paperType));
+      return { id: fid, link_id: lid, name: original, size };
+    });
+  } catch (e) { fs.rm(dest, () => {}); throw e; } // all or nothing: no row without its file
+}, { raw: true });
+// POST /api/inst/links (the uploader; for a big file sent in pieces through /api/uploads): {file_id, entity_type, entity_id, paper_type}. A7: the
+// caller's own upload, of no project, not a submission's or a request's done file, not linked already; one answer for all of these.
+route('POST', '/api/inst/links', (ctx) => {
+  const u = ctx.user, b = ctx.body || {}, full = paperPeople(u);
+  if (!full && !isRec(u)) forbid(INST_NO_TOOL);
+  const paperType = b.paper_type === undefined || b.paper_type === null || b.paper_type === '' ? 'other' : b.paper_type;
+  if (!Object.hasOwn(INST_PAPER_TYPES, paperType)) bad('Choose the kind of paper.');
+  const target = linkTarget(b.entity_type, b.entity_id);
+  if (!canAttach(u, target)) forbid(INST_NO_TOOL);
+  const f = q.get(`SELECT * FROM files WHERE id=? AND uploaded_by=? AND project_id IS NULL AND (kind='submission' OR (kind='paper' AND department_id IS ?))
+      AND id NOT IN (SELECT file_id FROM submissions WHERE file_id IS NOT NULL) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL)
+      AND id NOT IN (SELECT file_id FROM inst_links WHERE unlinked_at IS NULL AND file_id IS NOT NULL)`, int(b.file_id), u.id, instHomeId());
+  if (!f || (!full && f.kind !== 'submission')) bad('Attached file not found.');
+  const id = tx(() => {
+    const t = now(), title = f.title || f.original_name;
+    const lid = Number(q.run(`INSERT INTO inst_links (file_id,file_title,entity_type,entity_id,paper_type,linked_by,linked_at) VALUES (?,?,?,?,?,?,?)`, f.id, title, target.type, target.id, paperType, u.id, t).lastInsertRowid);
+    paperEvent(target, 'paper_linked', u, paperNote(title, paperType));
+    return lid;
+  });
+  return { id };
+});
+// POST /api/inst/links/:id/unlink (Eng, Over): the row stays, with who and when. A paper of a reported visit or of an import is oversight's.
+route('POST', '/api/inst/links/:id/unlink', (ctx) => {
+  const u = ctx.user; if (!paperPeople(u)) forbid(INST_NO_TOOL);
+  const l = q.get(`SELECT * FROM inst_links WHERE id=?`, int(ctx.params.id)) || notFound('Paper not found.');
+  if (l.unlinked_at) throw new HttpError(409, 'This paper is already unlinked.');
+  if (!instAdmin(u) && (l.entity_type === 'import' || (l.entity_type === 'visit' && q.get(`SELECT 1 FROM inst_visits WHERE id=? AND reported_at IS NOT NULL`, l.entity_id)))) forbid(ONLY_OVER);
+  tx(() => {
+    q.run(`UPDATE inst_links SET unlinked_by=?, unlinked_at=? WHERE id=? AND unlinked_at IS NULL`, u.id, now(), l.id);
+    paperEvent({ type: l.entity_type, id: l.entity_id }, 'paper_unlinked', u, paperNote(l.file_title, l.paper_type));
+  });
+  return { ok: true };
+});
+
 // ---- the Installation demo (spec 12.2 T3, R-5, R-13): only with `--demo --inst-demo`, once (inst_demo_v1). Plain --demo and every 1.2 test see none
 // of it. Order matters (Task 4 rules): Jobs goes on for Installation first, then Clinics & devices, then Service calls for Reception.
 // Later tasks append their rows below, each under a comment "// Task N demo rows".
@@ -3232,16 +3515,93 @@ function seedInstDemo() {
     p('Old fit-out — Dr Adel', 'Dr. Adel', 'Finished fit-out, kept for the record.', 'clinic', 'delivered', 1);
     q.run(`UPDATE levels SET progress=90 WHERE name='MEP rough-in' AND project_id=(SELECT id FROM projects WHERE name='Nile Dental Center — Fit-out')`);
     // Task 6 demo rows
+    // Task 7 demo rows: four clinics (Capital Dental with Installation's own project linked; Nile Dental Center linked to the Site fit-out, with a
+    // quotation paper on that project; the Arabic extension with its Arabic doctor; an old clinic with no project), about 25 devices with
+    // handpieces under their chairs, planned devices on Nile with expected dates, warranties ending in 12 and 40 days and one with no start date,
+    // devices due for service, and one warranty card attached to a device.
+    {
+      // localDay() is defined further down the file (it cannot be called this early at start-up): the same local day, written out
+      const t = now(), dd = new Date(), today = `${dd.getFullYear()}-${String(dd.getMonth() + 1).padStart(2, '0')}-${String(dd.getDate()).padStart(2, '0')}`;
+      const sLead = (q.get(`SELECT id FROM users WHERE department_id=? AND role='lead' ORDER BY id LIMIT 1`, dep.site) || {}).id || admin;
+      const proj = (name) => (q.get(`SELECT id FROM projects WHERE name=?`, name) || {}).id || null;
+      const cl = (name, doctor, phone, area) => {
+        const id = insertRow('inst_clinics', { kind: 'clinic', name, doctor, phone, phone_key: phoneKey(phone), area, city: 'Cairo', created_by: admin, created_at: t, updated_by: admin, updated_at: t });
+        clinicEvent(id, 'added', { note: 'Demo clinic' }); return id;
+      };
+      const capital = cl('Capital Dental', 'Dr. Yara Fathy', '0100 555 1201', 'Heliopolis');
+      const nile = cl('Nile Dental Center', 'Dr. Mona Adel', '0100 555 1202', 'Zamalek');
+      const nileAr = cl('عيادة النيل — توسعة', 'د. منى عادل', '0100 555 1203', 'المعادي');
+      const oldc = cl('Old Clinic — Dr Adel', 'Dr. Adel', '0100 555 1204', 'Dokki');
+      const link = (pid, clinicId) => {
+        if (!pid) return;
+        q.run(`INSERT OR IGNORE INTO inst_project_links (project_id, clinic_id, visits, armed_at, started_at, devices_prompted_at, linked_by, linked_at, updated_by, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+          pid, clinicId, 'on', t, projectStarted(pid) ? t : null, t, admin, t, admin, t);
+        clinicEvent(clinicId, 'linked_project', { project_id: pid, note: (q.get(`SELECT name FROM projects WHERE id=?`, pid) || {}).name || '' });
+      };
+      const pCapital = proj('Capital Dental — Chairs & Imaging'), pNile = proj('Nile Dental Center — Fit-out');
+      link(pCapital, capital); link(pNile, nile); link(proj('عيادة النيل — توسعة'), nileAr);
+      let n = 0;
+      const dvc = (clinicId, o) => {
+        const serial = o.serial === undefined ? `DEMO-${String(++n).padStart(4, '0')}` : o.serial;
+        const id = insertRow('inst_devices', { clinic_id: clinicId, project_id: o.project || null, parent_id: o.parent || null, category: o.category, brand: o.brand, model: o.model,
+          serial, serial_key: serialKey(serial), serial_unknown: serial ? 0 : 1, room: o.room, status: o.status || 'in_use', delivery_date: o.delivery || null, install_date: o.install || null,
+          handover_date: o.handover || null, expected_delivery_date: o.expDelivery || null, expected_install_date: o.expInstall || null, service_months: o.service ?? null,
+          last_service_date: o.last || null, next_service_date: o.next || null, site_needs: o.needs || '', supplied_by: 'mkroots', source: 'manual',
+          created_by: admin, created_at: t, updated_by: admin, updated_at: t });
+        deviceEvent(id, 'added', { note: 'Demo device', event_date: today }); return id;
+      };
+      const war = (deviceId, o) => insertRow('inst_warranties', { device_id: deviceId, kind: o.kind || 'manufacturer', provider: o.provider || '', basis: o.start === null ? 'install' : 'manual',
+        start_date: o.start ?? null, months: o.months ?? null, end_date: o.end ?? null, status: 'active', created_by: admin, created_at: t, updated_by: admin, updated_at: t });
+      const ago = (days) => addDays(today, -days), ahead = (days) => addDays(today, days);
+      // Capital Dental: four chairs with their handpieces, compressor, suction and the OPG (Installation's own project)
+      for (let i = 1; i <= 4; i++) {
+        const chair = dvc(capital, { category: 'chair_unit', brand: 'Planmeca', model: 'Compact i5', room: `Operatory ${i}`, project: pCapital, install: ago(400), handover: ago(398), service: 6, last: ago(150), next: ago(-30 + i * 10) });
+        war(chair, { start: ago(400), months: 24, end: warrantyEnd(ago(400), 24), provider: 'Planmeca Egypt' });
+        dvc(capital, { category: 'handpiece', brand: 'W&H', model: 'Synea TK-98', room: `Operatory ${i}`, parent: chair, project: pCapital, install: ago(400) });
+      }
+      const comp = dvc(capital, { category: 'compressor', brand: 'Cattani', model: 'AC 200', room: 'Plant room', project: pCapital, install: ago(380), service: 6, last: ago(200), next: ago(20) });
+      war(comp, { start: ago(353), months: 12, end: ahead(12) }); // ends in 12 days
+      const suction = dvc(capital, { category: 'suction', brand: 'Cattani', model: 'Turbo-Smart', room: 'Plant room', project: pCapital, install: ago(380), service: 6, last: ago(170), next: ahead(10) });
+      war(suction, { start: ago(325), months: 12, end: ahead(40) }); // ends in 40 days
+      const opg = dvc(capital, { category: 'opg', brand: 'Planmeca', model: 'ProMax 2D', room: 'X-ray room', project: pCapital, install: ago(380), service: 12, last: ago(300), next: ahead(65) });
+      war(opg, { start: null, months: 24 }); // the warranty with no start date
+      // Nile Dental Center: devices planned for the fit-out with their expected dates (one already passed), two delivered
+      for (let i = 1; i <= 6; i++) dvc(nile, { category: 'chair_unit', brand: 'Sirona', model: 'Intego', room: `Operatory ${i}`, project: pNile, status: 'planned', serial: '', expDelivery: ahead(5 + i), expInstall: ahead(20 + i) });
+      dvc(nile, { category: 'autoclave', brand: 'W&H', model: 'Lisa 22', room: 'Sterilisation', project: pNile, status: 'planned', serial: '', expDelivery: ago(3), expInstall: ahead(14) });
+      dvc(nile, { category: 'compressor', brand: 'Durr', model: 'Tornado 2', room: 'Plant room', project: pNile, status: 'delivered', delivery: ago(6), expInstall: ahead(15) });
+      dvc(nile, { category: 'suction', brand: 'Durr', model: 'VS 600', room: 'Plant room', project: pNile, status: 'delivered', delivery: ago(6), expInstall: ahead(15) });
+      // the Arabic extension: two chairs planned
+      for (let i = 1; i <= 2; i++) dvc(nileAr, { category: 'chair_unit', brand: 'Anthos', model: 'A3', room: `Operatory ${i}`, project: proj('عيادة النيل — توسعة'), status: 'planned', serial: '', expDelivery: ahead(30), expInstall: ahead(45) });
+      // the old clinic (no project): an autoclave due for service and a sensor
+      const auto = dvc(oldc, { category: 'autoclave', brand: 'Melag', model: 'Vacuklav 23', room: 'Sterilisation', install: ago(900), service: 12, last: ago(380), next: ago(15) });
+      war(auto, { start: ago(900), months: 24, end: warrantyEnd(ago(900), 24) });
+      dvc(oldc, { category: 'sensor', brand: 'Carestream', model: 'RVG 6200', room: 'Operatory 1', install: ago(700) });
+      // papers: a quotation on the Nile fit-out (Site's own paper, which Installation reads) and a warranty card attached to the compressor
+      const pdf = (name) => { const stored = crypto.randomBytes(12).toString('hex') + '.pdf'; try { fs.writeFileSync(path.join(UPLOAD_DIR, stored), `%PDF-1.4\n% Roots demo: ${name}\n%%EOF\n`); } catch (e) { console.error('  Demo paper not written:', e.message); } return stored; };
+      if (pNile) q.run(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        'nile-quotation.pdf', pdf('Nile quotation'), 'application/pdf', 40, 'paper', 'Quotation — six chairs and plant room', dep.site, pNile, sLead, t);
+      const card = Number(q.run(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,NULL,?,?)`,
+        'compressor-warranty.pdf', pdf('Compressor warranty card'), 'application/pdf', 40, 'paper', 'Compressor warranty card', dep.installation, admin, t).lastInsertRowid);
+      q.run(`INSERT INTO inst_links (file_id,file_title,entity_type,entity_id,paper_type,linked_by,linked_at) VALUES (?,?,?,?,?,?,?)`, card, 'Compressor warranty card', 'device', comp, 'warranty_card', admin, t);
+    }
     putSet('inst_demo_v1', now());
   });
   console.log('  Installation demo loaded: tarek@ and hossam@ (all @dentflow.local) - password: demo1234');
 }
 if (DEMO && process.argv.includes('--inst-demo') && !getSet('inst_demo_v1')) seedInstDemo();
+// 4.7 step 5, every start (after the demo, which links its own projects first): live, non-lab projects of the visit departments get their link
+// row. No email from start-up (the notes are written; the mail code further down has not run yet).
+instLinkAll();
 
 // ---------------------------------------------------------------- files: papers, documents, attachments
 function fileAccess(user, f) {
   if (isOversight(user)) return true;
   if (f.kind === 'document') return deptMods(user.department_id).includes('documents') && (f.department_id == null || f.department_id === user.department_id); // A5
+  // Installation 1.6 (spec 11.3 change 4, R-6), before the department rule: (a) a paper attached to an Installation record opens for Installation's
+  // people (the coordinator and CEO above, the engineers), and for Reception only its own upload to its own call (the department rule); (b) a
+  // project paper opens, read-only, for the engineers who may read that project's summary (serveFile records the opening in Seen by).
+  if (liveLinkOf(f.id)) return paperPeople(user) || (f.kind === 'submission' && f.department_id != null && f.department_id === user.department_id);
+  if (f.kind === 'paper' && f.project_id) { const p = q.get(`SELECT * FROM projects WHERE id=?`, f.project_id); if (p && canSeeInstProject(user, p)) return true; }
   if (f.department_id === user.department_id) return true;
   // 17.11: the done file of a request is also open to both departments of that request (and to no one else)
   return f.kind === 'submission' && user.department_id != null && !!q.get(`SELECT id FROM requests WHERE done_file_id=? AND status='done' AND (from_department_id=? OR to_department_id=?)`, f.id, user.department_id, user.department_id);
@@ -3350,6 +3710,9 @@ route('DELETE', '/api/files/:id', (ctx) => {
   const f = q.get(`SELECT * FROM files WHERE id=?`, int(ctx.params.id)) || notFound('File not found.');
   if (!(isOversight(ctx.user) || f.uploaded_by === ctx.user.id)) forbid();
   if (ctx.user.role !== 'admin' && q.get(`SELECT id FROM submissions WHERE file_id=? AND status='verified'`, f.id)) throw new HttpError(409, 'This file is evidence for a verified submission and cannot be deleted. Ask the coordinator if it really must go.');
+  // Installation 1.6 (spec 11.3 change 5): a paper attached to an Installation record is the coordinator's to delete (its link row stays, with the name)
+  const inst = ctx.user.role !== 'admin' ? liveLinkOf(f.id) : null;
+  if (inst) throw new HttpError(409, `This paper is attached to ${instEntityLabel(inst.entity_type, inst.entity_id)}. Unlink it first, or ask the coordinator.`);
   q.run(`DELETE FROM files WHERE id=?`, f.id); fs.rm(path.join(UPLOAD_DIR, f.stored_name), () => {});
   log(ctx.user, 'file_deleted', { entity_type: 'file', entity_id: f.id, department_id: f.department_id, project_id: f.project_id, detail: f.title || f.original_name });
   // C7 (Task A4): the person who uploaded it (when someone else removed it) and the people who were told about the upload. A submission's or
@@ -3407,7 +3770,8 @@ route('PATCH', '/api/requests/:id', (ctx) => {
     if (status !== 'done') bad('A file can only be attached when marking a request done.');
     const fid = int(rawFid);
     doneFile = fid && q.get(`SELECT id, original_name FROM files WHERE id=? AND uploaded_by=? AND kind='submission' AND project_id IS NULL
-      AND id NOT IN (SELECT file_id FROM submissions WHERE file_id IS NOT NULL) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL AND id<>?)`, fid, u.id, r.id);
+      AND id NOT IN (SELECT file_id FROM submissions WHERE file_id IS NOT NULL) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL AND id<>?)
+      AND id NOT IN (SELECT file_id FROM inst_links WHERE unlinked_at IS NULL AND file_id IS NOT NULL)`, fid, u.id, r.id); // 1.6 (11.3 change 6): not a paper attached in Installation
     if (!doneFile) bad('Attached file not found.');
   }
   const finished = status === 'done' || status === 'declined', stamp = now();
@@ -3763,6 +4127,7 @@ route('PATCH', '/api/departments/:id', (ctx) => {
   const c = deptChanges(d, ctx.body);
   const refused = instToolRules([[d, c]]); if (refused) bad(refused[0] === d.id ? refused[2] : `${refused[1]}: ${refused[2]}`); // another department named when it is the one left wrong
   saveDept(ctx.user, d, c);
+  sendLater(instLinkAll()); // Installation 1.6 (4.7 step 5): tools switched on, or the projects made while they were off, are linked now
   return { ok: true };
 });
 // Setup → Departments & tools saves the whole page at once (spec 17.16): every entry is checked first, then all are written in one
@@ -3783,6 +4148,7 @@ route('PATCH', '/api/departments', (ctx) => {
   const refused = instToolRules(checked); // on the batch's final state (Installation tools, Task 4 review M-1 / I-2)
   if (refused) { const [rid, name, msg] = refused; throw new HttpError(400, `${name}: ${msg}`, { department_id: rid }); }
   tx(() => { for (const [d, c] of checked) saveDept(ctx.user, d, c); });
+  sendLater(instLinkAll()); // Installation 1.6 (4.7 step 5), as above
   return { ok: true, saved: checked.length };
 });
 route('DELETE', '/api/departments/:id', (ctx) => {

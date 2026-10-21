@@ -33,6 +33,13 @@
 .inst-needs .row { gap: var(--sp-8) var(--sp-16); }
 .inst-device-form .check { min-height: 44px; }
 .inst-pager .row { gap: var(--sp-8); }
+/* Task 7: the project summary, By project and the papers lists */
+.inst-details { white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; }
+.inst-passed { color: var(--st-problem-fg); }
+.inst-project .inst-h3 { margin-top: var(--sp-12); }
+.inst-paper .grow { min-width: 0; }
+.inst-paper-title { font-weight: 400; }
+.inst-paper > .row { gap: var(--sp-4); flex: 0 0 auto; }
 @media (max-width: 600px) {
   .inst-row { flex-wrap: wrap; align-items: flex-start; }
   .inst-counts { justify-content: flex-start; }

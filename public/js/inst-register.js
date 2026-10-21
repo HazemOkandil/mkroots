@@ -3,13 +3,17 @@
      #/dept/<id>/inst_register                                   the clinic list (5.10)    gold: Add clinic
      …?clinic=<id>[&tab=devices|projects|jobs|timeline|papers]   the clinic page (5.11)    gold: Add device
      …?device=<id>                                               the device page (5.12)    gold: Details checked on site (while not checked)
-     …?add=device&clinic=<id>                                    Add device (5.13)         gold: Save device, then Add another like this
+     …?add=device&clinic=<id>[&project=<id>]                     Add device (5.13)         gold: Save device, then Add another like this
+     …?project=<id>                                              the project summary (3.3) gold: Add device (when it has a clinic)
+     …?papers=all[&page=n]                                       Clinic & device papers (5.22)
    The server decides who may do what; this page only leaves out what the person cannot use. Names sit in a box of their own direction
-   (dir="auto"), so an Arabic clinic or doctor reads right to left without turning the page; long names wrap. Task 6 builds these;
-   Tasks 7 (By project, Papers), 8 (photos), 9 (Jobs, New job) and 15 (Import) fill the rest. */
-import { UI, ACT, FORM, S, api, empty, modal, closeModal, toast, go, after, $ } from './core.js';
-import { esc, fmtDate, fmtDayTime, icon } from './format.js';
+   (dir="auto"), so an Arabic clinic or doctor reads right to left without turning the page; long names wrap. Task 6 builds these; Task 7
+   adds By project, Papers and the project summary; Tasks 8 (photos), 9 (Jobs, New job) and 15 (Import) fill the rest. */
+import { UI, ACT, FORM, S, api, empty, modal, closeModal, toast, go, after, isOversight, $ } from './core.js';
+import { esc, fmtDate, fmtDayTime, fmtSize, ext, icon, phaseLabel } from './format.js';
 import { instPage } from './installation.js';
+import { seenOf } from './requests.js';
+import { xhrUpload, uploadFile, PIECE, checkSize, dropzone, upShow, upHide } from './upload.js';
 
 const TONE = { green: 'st-done', amber: 'st-waiting', red: 'st-problem', 'blue-grey': 'st-brief', grey: 'st-brief' };
 const STATUS_TONE = { planned: 'st-brief', delivered: 'st-brief', in_use: 'st-done', out_of_service: 'st-problem', at_agent: 'st-waiting', removed: 'st-brief', replaced: 'st-brief' };
@@ -35,8 +39,9 @@ const EVENT = { added: 'Added', edited: 'Edited', merged_in: 'Another clinic mer
   warranty_added: 'Warranty added', warranty_changed: 'Warranty changed', warranty_started: 'Warranty started', warranty_void: 'Warranty voided', serviced: 'Serviced',
   repaired: 'Repaired', checked: 'Checked', checked_no_visit: 'Checked (no visit)', site_checked: 'Site points checked', not_installed: 'Not installed',
   part_replaced: 'Part replaced', moved: 'Moved', status: 'Status changed', replaced: 'Replaced', verified: 'Details checked on site', service_changed: 'Service interval changed',
-  merged: 'Merged', alert: 'Alert', note: 'Note' };
-const FIELD = { room: 'Room', doctor: 'Doctor', phone: 'Phone', phone2: 'Second phone', name: 'Name', status: 'Status', clinic_id: 'Clinic', start_date: 'Start', end_date: 'End',
+  merged: 'Merged', alert: 'Alert', note: 'Note', paper_linked: 'Paper attached', paper_unlinked: 'Paper unlinked' };
+const PAPER_TYPES = { warranty_card: 'Warranty card', invoice: 'Invoice', delivery_note: 'Delivery note', manual: 'Manual', install_report: 'Installation report',
+  xray_licence: 'X-ray licence', qa_report: 'QA report', quote: 'Quotation', service_report: 'Service report', spreadsheet: 'Spreadsheet', whatsapp_media: 'WhatsApp media', other: 'Other' };const FIELD = { room: 'Room', doctor: 'Doctor', phone: 'Phone', phone2: 'Second phone', name: 'Name', status: 'Status', clinic_id: 'Clinic', start_date: 'Start', end_date: 'End',
   months: 'Months', service_months: 'Service interval (months)', next_service_date: 'Next service', install_date: 'Install date', handover_date: 'Handover date',
   check_details: 'Check details', serial: 'Serial', serial_unknown: 'Serial unknown', replaced_by_id: 'Replaced by' };
 
@@ -74,7 +79,7 @@ async function listView(dep, qs) {
   const searching = [...p.keys()].some((k) => k !== 'page');
   const page = (n, label) => { const x = new URLSearchParams(p); x.set('page', String(n)); return `<a class="btn sm quiet" href="${base(dep)}?${x}">${label}</a>`; };
   const pager = d.pages > 1 ? `<div class="row between wrap mt-12 inst-pager"><span class="muted small">Page ${d.page} of ${d.pages} · ${plural(d.total, 'clinic')}</span><span class="row">${d.page > 1 ? page(d.page - 1, 'Previous') : ''}${d.page < d.pages ? page(d.page + 1, 'Next') : ''}</span></div>` : '';
-  const body = find + `<div class="panel list">${rows || empty(searching ? 'No clinics match' : 'No clinics yet', searching ? 'Try another name, phone or filter.' : 'Add the first clinic, then its devices and their warranties.')}</div>${pager}`;
+  const body = find + `<div class="row mb-12"><a class="btn sm quiet" href="${base(dep)}?papers=all">${icon('file')} Clinic & device papers</a></div><div class="panel list">${rows || empty(searching ? 'No clinics match' : 'No clinics yet', searching ? 'Try another name, phone or filter.' : 'Add the first clinic, then its devices and their warranties.')}</div>${pager}`;
   return instPage(dep, 'inst_register', body, `<button class="btn primary" data-act="inst-add-clinic" data-base="${base(dep)}">${icon('plus')} Add clinic</button>`);
 }
 FORM['inst-clinic-find'] = (f, data) => {
@@ -170,19 +175,30 @@ async function clinicView(dep, id, tab, qs) {
     [c.phone, c.phone2].filter(Boolean).map((ph) => `<a href="tel:${esc(ph.replace(/[^\d+]/g, ''))}" dir="ltr">${esc(ph)}</a>`).join(' · '),
     [c.address, c.area, c.city].filter(Boolean).map(txt).join(' · '), c.hours ? `Hours: ${txt(c.hours)}` : '',
     c.map_link ? `<a href="${esc(c.map_link)}" target="_blank" rel="noopener noreferrer">Open the map ${icon('external')}</a>` : ''].filter(Boolean).map((x) => `<div class="small">${x}</div>`).join('');
-  const over = d.can_oversee && !c.voided_at ? `<span class="inst-apart row wrap"><button class="btn sm quiet" data-act="inst-merge-clinic" data-id="${c.id}">Merge with…</button><button class="btn sm quiet danger" data-act="inst-void-clinic" data-id="${c.id}">Void (wrong entry)</button></span>` : '';
+  S.instLinkable = d.linkable_projects || [];
+  const over = d.can_oversee && !c.voided_at ? `<span class="inst-apart row wrap"><button class="btn sm quiet" data-act="inst-link-project" data-id="${c.id}">Link a project</button><button class="btn sm quiet" data-act="inst-merge-clinic" data-id="${c.id}">Merge with…</button><button class="btn sm quiet danger" data-act="inst-void-clinic" data-id="${c.id}">Void (wrong entry)</button></span>` : '';
   const head = `<div class="panel panel-body inst-head">
     <div class="row between wrap"><h2 class="inst-title" dir="auto">${esc(c.name)}</h2><span class="muted small">${esc(c.no)} · ${esc(KINDS[c.kind] || c.kind)}</span></div>
     ${contact}${c.notes ? `<div class="small muted mt-8" dir="auto">${esc(c.notes)}</div>` : ''}
     <div class="row wrap mt-8">${c.check_details ? badge('Check details', 'st-waiting') : ''}${c.voided_at ? badge(`Voided: ${c.void_reason}`, 'st-problem') : ''}</div>
     <div class="row wrap mt-12">${c.voided_at ? '' : '<button class="btn sm quiet" data-act="inst-edit-clinic">Edit</button>'}${over}</div></div>`;
-  const tabs = [['devices', 'Devices', d.devices.length], ['projects', 'By project', d.projects.length], ['jobs', 'Jobs', d.jobs.length], ['timeline', 'Timeline'], ['papers', 'Papers']];
+  const tabs = [['devices', 'Devices', d.devices.length], ['projects', 'By project', d.projects.length], ['jobs', 'Jobs', d.jobs.length], ['timeline', 'Timeline'], ['papers', 'Papers', d.papers_total]];
   const strip = `<div class="tabs sub">${tabs.map(([k, l, n]) => `<a class="tab ${k === tab ? 'active' : ''}" href="${base(dep)}?clinic=${c.id}&tab=${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>`;
   let body;
-  if (tab === 'projects') body = `<div class="panel list">${d.projects.length ? d.projects.map((p) => `<div class="item">${nameBox(p.name)}<div class="small muted">${txt(p.doctor)}${p.archived ? ' · archived' : ''}</div></div>`).join('') : empty('No linked projects', 'Projects linked to this clinic appear here with their devices and site visits.')}</div>`;
-  else if (tab === 'jobs') body = `<div class="panel list">${d.jobs.length ? d.jobs.map((j) => `<div class="item row between wrap"><span>${esc(j.no)} · <span dir="auto">${esc(j.title)}</span></span><span class="small muted">${day(j.created_at)}</span></div>`).join('') : empty('No jobs yet', 'Repairs, services and site visits at this clinic appear here.')}</div>`;
+  if (tab === 'projects') {
+    // By project (5.11): each linked project's summary (3.3): its devices with expected and actual dates and warranties, the two site visits, its
+    // jobs and its installation timeline. A project Installation may not read (an archived one with no record of its own) shows its name only.
+    const sums = await Promise.all(d.projects.map((p) => api.get(`/api/inst/projects/${p.id}`).catch(() => null)));
+    body = d.projects.length ? d.projects.map((p, i) => (sums[i] ? projectBlock(dep, sums[i]) : `<div class="panel panel-body mb-12">${nameBox(p.name)}<div class="small muted">${txt(p.doctor)}${p.archived ? ' · archived' : ''}</div></div>`)).join('')
+      : `<div class="panel">${empty('No linked projects', 'Projects linked to this clinic appear here with their devices and site visits.')}</div>`;
+  } else if (tab === 'papers') {
+    const pg = Number(qs.get('page')) || 1;
+    const pp = pg > 1 ? await api.get(`/api/inst/papers?entity=clinic&id=${c.id}&page=${pg}`) : { papers: d.papers, total: d.papers_total, page: 1, pages: Math.max(1, Math.ceil((d.papers_total || 0) / 50)) };
+    S.instPaperTargets = [[`clinic:${c.id}`, `${c.no} ${c.name} (the clinic)`], ...d.devices.filter((x) => !x.voided).map((x) => [`device:${x.id}`, `${x.no} ${x.brand} ${x.model} (${x.room})`.replace(/\s+/g, ' ')])];
+    body = (c.voided_at ? '' : `<div class="row mb-12"><button class="btn sm quiet" data-act="inst-add-paper">${icon('plus')} Add paper</button></div>`)
+      + papersList(pp, `${base(dep)}?clinic=${c.id}&tab=papers`, 'No papers yet', 'Warranty cards, invoices and reports for this clinic and its devices appear here.');
+  } else if (tab === 'jobs') body = `<div class="panel list">${d.jobs.length ? d.jobs.map((j) => `<div class="item row between wrap"><span>${esc(j.no)} · <span dir="auto">${esc(j.title)}</span></span><span class="small muted">${day(j.created_at)}</span></div>`).join('') : empty('No jobs yet', 'Repairs, services and site visits at this clinic appear here.')}</div>`;
   else if (tab === 'timeline') body = `<div class="panel panel-body">${timelineHtml(d.timeline, d.timeline_more, `${base(dep)}?clinic=${c.id}&tab=timeline&tpage=${tp + 1}`)}</div>`;
-  else if (tab === 'papers') body = `<div class="panel">${empty('No papers yet', 'Warranty cards, invoices and reports for this clinic appear here.')}</div>`;
   else body = devicesByRoom(dep, d.devices);
   const gold = c.voided_at ? '' : `<a class="btn primary" href="${base(dep)}?add=device&clinic=${c.id}">${icon('plus')} Add device</a>`;
   return instPage(dep, 'inst_register', back + head + strip + body, gold);
@@ -203,7 +219,8 @@ async function deviceView(dep, id, qs) {
     <div class="row wrap mt-8">${statusBadge(dv)}${word(dv.word)}${dv.not_checked ? badge('Not checked on site yet', 'st-waiting') : ''}${d.duplicate_of ? badge(`Possible duplicate of ${d.duplicate_of.no}`, 'st-waiting') : ''}${dv.voided_at ? badge(`Voided: ${dv.void_reason}`, 'st-problem') : ''}</div>
     ${live ? `<div class="row wrap mt-12"><button class="btn sm quiet" data-act="inst-edit-device">Edit</button><button class="btn sm quiet" data-act="inst-add-warranty" data-id="${dv.id}">Add warranty</button>
       <button class="btn sm quiet" data-act="inst-add-note" data-id="${dv.id}">Add note</button><button class="btn sm quiet" data-act="inst-device-status">Change status</button>
-      ${cl ? `<a class="btn sm quiet" href="${base(dep)}?add=device&clinic=${cl.id}&replaces=${dv.id}">Replaced by…</a>` : ''}${over}</div>` : ''}</div>`;
+      ${cl && dv.status !== 'replaced' ? `<a class="btn sm quiet" href="${base(dep)}?add=device&clinic=${cl.id}&replaces=${dv.id}">Replaced by…</a>` : ''}${over}</div>` : ''}</div>`;
+  S.instPaperTargets = [[`device:${dv.id}`, `${dv.no} ${dv.brand} ${dv.model}`.replace(/\s+/g, ' ')]];
   const vs = (exp, act) => (exp || act ? `${act ? day(act) : 'not yet'}${exp ? ` <span class="muted">(expected ${day(exp)}${!act && exp < today() ? ' — passed' : ''})</span>` : ''}` : '');
   const sec = (title, inner) => `<div class="section-title spaced"><h2>${title}</h2></div><div class="panel panel-body">${inner}</div>`;
   const wRow = (w) => `<div class="item inst-w${w.status !== 'active' ? ' inst-void' : ''}"><div class="row between wrap"><b>${esc(W_KIND[w.kind] || w.kind)}${w.provider ? ` · <span dir="auto">${esc(w.provider)}</span>` : ''}</b>${w.status === 'active' ? word(w.word) : badge(`Voided: ${w.void_reason}`, 'st-brief')}</div>
@@ -228,6 +245,8 @@ async function deviceView(dep, id, qs) {
     + (dv.xray ? sec('X-ray licence', dl([['Licence', txt(dv.xray_licence_no)], ['Expires', day(dv.xray_licence_expiry)], ['Last X-ray check', day(dv.xray_last_qa)]])) : '')
     + (d.subs.length ? `<div class="section-title spaced"><h2>Sub-devices</h2></div><div class="panel list">${d.subs.map((s) => deviceRow(dep, s)).join('')}</div>` : '')
     + (dv.notes ? sec('Notes', `<div dir="auto">${esc(dv.notes)}</div>`) : '')
+    + `<div class="section-title spaced"><h2>Papers</h2>${live ? `<button class="btn sm quiet" data-act="inst-add-paper">${icon('plus')} Add paper</button>` : ''}</div>`
+    + papersList({ papers: d.papers, page: 1, pages: 1 }, '', 'No papers yet', 'The warranty card, the invoice and the delivery note belong here.')
     + sec('History', timelineHtml(d.timeline, d.timeline_more, `${base(dep)}?device=${dv.id}&tpage=${tp + 1}`));
   // the gold button: Details checked on site while an imported device is "Not checked on site yet" (review M2; New job for this device
   // arrives with the Jobs, Task 9)
@@ -400,7 +419,10 @@ async function addView(dep, qs) {
   S.instCats = nd.categories; S.instRooms = nd.rooms;
   // review M3 (6.12): Replaced by… opens Add device pre-filled from the old device; saving links the two
   const old = nd.replaces;
-  const v = like ? { ...like } : old ? { category: old.category, brand: old.brand, model: old.model, room: old.room, status: 'in_use' } : { status: 'in_use' };
+  // from a project's summary ("List the devices for …"): planned devices of that project
+  const forProject = Number(qs.get('project')) || 0;
+  const v = like ? { ...like } : old ? { category: old.category, brand: old.brand, model: old.model, room: old.room, status: 'in_use' }
+    : forProject && nd.projects.some((p) => p.id === forProject) ? { status: 'planned', project_id: forProject } : { status: 'in_use' };
   const replaceBox = old ? `<input type="hidden" name="replaces_id" value="${old.id}"><label class="field"><span>Why was ${esc(old.no)} replaced?</span><textarea class="textarea" name="replace_reason" required dir="auto"></textarea></label>` : '';
   const body = `${back}<form class="panel panel-body inst-device-form" data-form="inst-device-add" data-clinic="${clinicId}" data-base="${base(dep)}">
     <h2 class="mb-12">${old ? `The device that replaces ${esc(old.no)} at` : 'Add device to'} <bdi>${esc(nd.clinic ? nd.clinic.name : '')}</bdi></h2>${replaceBox}${deviceFormFields(v, nd)}<div class="form-error" role="alert"></div>
@@ -446,9 +468,150 @@ FORM['inst-device-edit'] = async (f, data) => {
   after('Device saved');
 };
 
+// ---------------------------------------------------------------- papers (5.22): Installation's own papers, attached to a clinic, a device, a job
+// or an import. View and Download open through the server's file rules (each opening is in Seen by); Unlink keeps the record of the link.
+function paperRow(p) {
+  const unlink = p.entity_type !== 'import' || isOversight();
+  return `<div class="item file-row inst-paper"><div class="icon">${esc(ext(p.original_name))}</div><div class="grow">
+    ${nameBox(p.title + (p.removed ? ' (removed)' : ''), 'inst-name inst-paper-title')}
+    <div class="muted small inst-meta">${esc(p.paper_type_label || PAPER_TYPES[p.paper_type] || p.paper_type)} · ${esc(p.entity_label)}${p.size != null ? ' · ' + esc(fmtSize(p.size)) : ''}${p.linked_by_name ? ` · <bdi>${esc(p.linked_by_name)}</bdi>` : ''} · ${day(p.linked_at)}</div>${p.id ? seenOf('file', p) : ''}</div>
+    <div class="row wrap">${p.id ? `<a class="btn sm" href="/api/files/${p.id}/view" target="_blank" rel="noopener">View</a><a class="btn sm" href="/api/files/${p.id}/download">Download</a>` : ''}${unlink ? `<button class="btn sm quiet" data-act="inst-unlink" data-id="${p.link_id}">Unlink</button>` : ''}</div></div>`;
+}
+function papersList(pp, pageHref, title, sub) {
+  const rows = pp.papers || [];
+  const page = (n, label) => `<a class="btn sm quiet" href="${pageHref}&page=${n}">${label}</a>`;
+  const pager = pageHref && pp.pages > 1 ? `<div class="row between wrap mt-12 inst-pager"><span class="muted small">Page ${pp.page} of ${pp.pages} · ${plural(pp.total, 'paper')}</span><span class="row">${pp.page > 1 ? page(pp.page - 1, 'Previous') : ''}${pp.page < pp.pages ? page(pp.page + 1, 'Next') : ''}</span></div>` : '';
+  return `<div class="panel list">${rows.length ? rows.map(paperRow).join('') : empty(title, sub)}</div>${pager}`;
+}
+ACT['inst-add-paper'] = () => {
+  const targets = S.instPaperTargets || []; if (!targets.length) return;
+  modal(`<h2>Add paper</h2><form data-form="inst-paper">
+    ${targets.length > 1 ? `<label class="field"><span>Belongs to</span><select class="select" name="target">${targets.map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select></label>` : `<input type="hidden" name="target" value="${esc(targets[0][0])}"><p class="lead"><bdi>${esc(targets[0][1])}</bdi></p>`}
+    <div class="two"><label class="field"><span>Kind of paper</span><select class="select" name="paper_type">${opts(PAPER_TYPES, 'warranty_card')}</select></label>
+      <label class="field"><span>Title (optional)</span><input class="input" name="title" maxlength="200" dir="auto"></label></div>
+    ${dropzone('Drop the paper here or click to choose', true)}${formActions('Add paper')}</form>`);
+};
+FORM['inst-paper'] = async (f, data) => {
+  const file = f.querySelector('input[type=file]').files[0]; if (!file) throw new Error('Choose a file.');
+  checkSize(file);
+  const [entity, id] = String(data.target).split(':');
+  const show = (pct, note) => upShow(`${file.name} · ${note || pct + '%'}`, pct);
+  try {
+    // up to one piece: one request that saves the file and attaches it together; a bigger file goes in pieces as the person's own file, then is attached
+    if (file.size <= PIECE) await xhrUpload(`/api/inst/files?${new URLSearchParams({ entity, id, paper_type: data.paper_type, title: data.title || '' })}`, file, show);
+    else {
+      const up = await uploadFile(file, 'file', { kind: 'submission', title: data.title || '' }, show);
+      await api.post('/api/inst/links', { file_id: up.id, entity_type: entity, entity_id: Number(id), paper_type: data.paper_type });
+    }
+  } finally { upHide(); }
+  after('Paper added');
+};
+ACT['inst-unlink'] = (el) => modal(`<h2>Unlink this paper?</h2><form data-form="inst-unlink" data-id="${el.dataset.id}"><p class="lead">The paper leaves this record. Roots keeps a note of the link, with who unlinked it and when.</p>${formActions('Unlink')}</form>`);
+FORM['inst-unlink'] = async (f) => { await api.post(`/api/inst/links/${f.dataset.id}/unlink`); after('Paper unlinked'); };
+
+// ---------------------------------------------------------------- the project summary (3.3, R-6) and By project (5.11)
+// Installation never opens another department's project itself: it reads this summary (name, doctor, phase, stages, the details text and the
+// papers, read-only), and its own clinic, devices and jobs for it.
+const VISIT_TONE = { 'Not started yet': 'st-brief', 'Not needed': 'st-brief', 'Site visits switched off': 'st-waiting', 'No site visits': 'st-brief' };
+const visitsLine = (s) => `<div class="row wrap">${['1', '2'].map((n) => `<span class="small">Visit ${n}: ${badge(s.visits[n].word, VISIT_TONE[s.visits[n].word] || 'st-brief')}</span>`).join('')}
+  ${s.visits['1'].reason ? `<span class="small muted" dir="auto">${esc(s.visits['1'].reason)}</span>` : ''}</div>`;
+// expected against actual (5.11): "12/10/2026 (expected 10/10/2026)", or "not yet (expected 12/10/2026 — passed)" in red
+const expVsAct = (exp, act) => (exp || act ? `${act ? day(act) : 'not yet'}${exp ? ` <span class="${!act && exp < today() ? 'inst-passed' : 'muted'}">(expected ${day(exp)}${!act && exp < today() ? ' — passed' : ''})</span>` : ''}` : '—');
+function projectDevices(dep, s) {
+  if (!s.devices.length) return `<p class="muted small">No devices listed for this project yet.</p>`;
+  return `<div class="list">${s.devices.map((dv) => `<a class="item clickable inst-row inst-dev${dv.parent_id ? ' inst-sub' : ''}" href="${base(dep)}?device=${dv.id}">
+    <div class="inst-row-main">${nameBox(`${dv.brand} ${dv.model}`.trim() || dv.category_label)}<div class="small muted inst-meta">${esc(dv.category_label)} · ${esc(dv.no)} · <span dir="auto">${esc(dv.room)}</span></div>
+      <div class="small inst-meta">Delivery: ${expVsAct(dv.expected_delivery_date, dv.delivery_date)} · Install: ${expVsAct(dv.expected_install_date, dv.install_date)}</div></div>
+    <div class="inst-counts">${statusBadge(dv)}${word(dv.word)}</div></a>`).join('')}</div>`;
+}
+// The installation timeline (5.11): what is planned beside what happened, in date order.
+function projectTimeline(s) {
+  const items = [];
+  for (const dv of s.devices) {
+    const what = `${dv.no} ${`${dv.brand} ${dv.model}`.trim() || dv.category_label}`;
+    for (const [exp, act, verb] of [[dv.expected_delivery_date, dv.delivery_date, 'delivered'], [dv.expected_install_date, dv.install_date, 'installed']]) {
+      if (act) items.push({ at: act, text: `${what} ${verb}`, tone: 'st-done', label: 'Done', exp });
+      else if (exp) items.push({ at: exp, text: `${what} to be ${verb}`, tone: exp < today() ? 'st-problem' : 'st-brief', label: exp < today() ? 'Passed' : 'Planned' });
+    }
+  }
+  if (!items.length) return '';
+  items.sort((a, b) => a.at.localeCompare(b.at));
+  return `<ul class="inst-tl">${items.map((x) => `<li class="inst-tl-item"><div class="row between wrap"><span><b>${day(x.at)}</b> · <span dir="auto">${esc(x.text)}</span></span>${badge(x.label, x.tone)}</div>${x.exp && x.exp !== x.at ? `<div class="small muted">Expected ${day(x.exp)}</div>` : ''}</li>`).join('')}</ul>`;
+}
+const jobsList = (s) => (s.jobs.length ? `<div class="list">${s.jobs.map((j) => `<div class="item row between wrap"><span>${esc(j.no)} · <span dir="auto">${esc(j.title)}</span></span><span class="small muted">${day(j.created_at)}</span></div>`).join('')}</div>` : '<p class="muted small">No jobs for this project yet.</p>');
+// one project on the clinic's By project tab
+const projectBlock = (dep, s) => `<div class="panel panel-body mb-12 inst-project">
+  <div class="row between wrap"><a class="inst-name" dir="auto" href="${base(dep)}?project=${s.id}">${esc(s.name)}</a><span class="small muted">${esc(s.department_name)} · ${esc(phaseLabel(s.phase))}</span></div>
+  ${s.doctor ? `<div class="small muted">${txt(s.doctor)}</div>` : ''}<div class="mt-8">${visitsLine(s)}</div>
+  <h3 class="inst-h3">Devices</h3>${projectDevices(dep, s)}
+  ${projectTimeline(s) ? `<h3 class="inst-h3">Installation timeline</h3>${projectTimeline(s)}` : ''}
+  <h3 class="inst-h3">Jobs</h3>${jobsList(s)}</div>`;
+async function projectView(dep, id) {
+  const s = await api.get(`/api/inst/projects/${id}`); S.instProject = s;
+  const back = s.clinic ? `<a class="btn quiet sm mb-12" href="${base(dep)}?clinic=${s.clinic.id}&tab=projects">${icon('arrow-left', { dir: true })} <bdi>${esc(s.clinic.name)}</bdi></a>`
+    : `<a class="btn quiet sm mb-12" href="${base(dep)}">${icon('arrow-left', { dir: true })} Clinics & devices</a>`;
+  const sec = (title, inner) => `<div class="section-title spaced"><h2>${title}</h2></div><div class="panel panel-body">${inner}</div>`;
+  const head = `<div class="panel panel-body inst-head">
+    <div class="row between wrap"><h2 class="inst-title" dir="auto">${esc(s.name)}</h2><span class="muted small">${esc(s.department_name)} · ${esc(phaseLabel(s.phase))}${s.job_type === 'lab' ? ' · Lab / case job' : ''}</span></div>
+    ${s.doctor ? `<div class="small">${txt(s.doctor)}</div>` : ''}
+    <div class="small mt-8">${s.clinic ? `Clinic: <a href="${base(dep)}?clinic=${s.clinic.id}"><bdi>${esc(s.clinic.name)}</bdi></a> (C-${s.clinic.id})` : badge('Not linked to a clinic yet', 'st-waiting')}</div>
+    <div class="mt-8">${visitsLine(s)}</div>
+    <p class="small muted mt-8">Read-only: this is Installation's summary of the project. Opening a paper is recorded in its Seen by.</p>
+    ${isOversight() ? `<div class="row wrap mt-12"><button class="btn sm quiet" data-act="inst-project-link">Clinic and site visits</button></div>` : ''}</div>`;
+  const stages = s.stages.length ? `<div class="list">${s.stages.map((st) => `<div class="item row between wrap"><span dir="auto">${esc(st.name)}</span>
+    <span class="small muted">${esc(String(st.progress))}%${st.start_date || st.end_date ? ` · ${st.start_date ? day(st.start_date) : '—'} to ${st.end_date ? day(st.end_date) : '—'}` : ''}</span></div>`).join('')}</div>` : '<p class="muted small">No stages yet.</p>';
+  const papers = s.papers.length ? `<div class="list">${s.papers.map((p) => `<div class="item file-row"><div class="icon">${esc(ext(p.original_name))}</div><div class="grow">${nameBox(p.title || p.original_name, 'inst-name inst-paper-title')}<div class="small muted">${day(p.created_at)}</div></div>
+    <div class="row wrap"><a class="btn sm" href="/api/files/${p.id}/view" target="_blank" rel="noopener">View</a><a class="btn sm" href="/api/files/${p.id}/download">Download</a></div></div>`).join('')}</div>` : '<p class="muted small">No papers on this project.</p>';
+  const body = back + head
+    + (s.details ? sec('Details', `<div class="inst-details" dir="auto">${esc(s.details)}</div>`) : '')
+    + sec('Stages', stages)
+    + sec('Devices', projectDevices(dep, s))
+    + (projectTimeline(s) ? sec('Installation timeline', projectTimeline(s)) : '')
+    + sec('Jobs', jobsList(s))
+    + sec('Project papers', papers);
+  const gold = s.clinic ? `<a class="btn primary" href="${base(dep)}?add=device&clinic=${s.clinic.id}&project=${s.id}">${icon('plus')} Add device</a>` : '';
+  return instPage(dep, 'inst_register', body, gold);
+}
+// Oversight: the clinic, the site visits on or off (off needs a reason) and visit 2's stage (PUT /api/inst/projects/:id/link)
+ACT['inst-project-link'] = () => {
+  const s = S.instProject; if (!s) return;
+  const off = !s.visits['1'].on && s.visits['1'].word !== 'No site visits';
+  modal(`<h2>Clinic and site visits</h2><form data-form="inst-project-link" data-id="${s.id}"><p class="lead"><bdi>${esc(s.name)}</bdi></p>
+    <label class="field"><span>Clinic (C-number)</span><input class="input" name="clinic" dir="ltr" placeholder="C-12" value="${s.clinic ? 'C-' + s.clinic.id : ''}"></label>
+    <div class="two"><label class="field"><span>Site visits</span><select class="select" name="visits">${opts({ on: 'On', off: 'Switched off' }, off ? 'off' : 'on')}</select></label>
+      <label class="field"><span>Visit 2 follows</span><select class="select" name="visit2"><option value="">The stage Setup chose</option>${s.stages.map((st) => `<option value="${st.id}"${s.visits['2'].level_id === st.id ? ' selected' : ''}>${esc(st.name)}</option>`).join('')}</select></label></div>
+    <label class="field"><span>Why are the site visits switched off? (needed when off)</span><textarea class="textarea" name="reason" dir="auto">${esc(off ? s.visits['1'].reason : '')}</textarea></label>${formActions('Save')}</form>`);
+};
+FORM['inst-project-link'] = async (f, data) => {
+  const body = { visits: data.visits, visit2_level_id: data.visit2 ? Number(data.visit2) : null };
+  if (data.visits === 'off') body.visits_off_reason = data.reason;
+  if (numOf(data.clinic)) body.clinic_id = numOf(data.clinic);
+  await api.req('PUT', `/api/inst/projects/${f.dataset.id}/link`, body);
+  after('Saved');
+};
+// Oversight on the clinic page: Link a project (a live project not linked to a clinic yet)
+ACT['inst-link-project'] = (el) => {
+  const list = S.instLinkable || [];
+  modal(`<h2>Link a project</h2><form data-form="inst-link-project" data-clinic="${el.dataset.id}">
+    ${list.length ? `<label class="field"><span>Project</span><select class="select" name="project" required><option value="">Choose…</option>${list.map((p) => `<option value="${p.id}">${esc(p.name)} · ${esc(p.department_name)}</option>`).join('')}</select></label>
+    <p class="small muted">Its devices, jobs and site visits then belong to this clinic.</p>${formActions('Link')}` : `<p class="lead">Every live project is linked to a clinic already.</p><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Close</button></div>`}</form>`);
+};
+FORM['inst-link-project'] = async (f, data) => { await api.req('PUT', `/api/inst/projects/${data.project}/link`, { clinic_id: Number(f.dataset.clinic) }); after('Project linked'); };
+
+// ---------------------------------------------------------------- Clinic & device papers (5.22): every Installation paper, page by page
+async function papersAllView(dep, qs) {
+  const pg = Number(qs.get('page')) || 1;
+  const pp = await api.get(`/api/inst/papers?page=${pg}`);
+  const back = `<a class="btn quiet sm mb-12" href="${base(dep)}">${icon('arrow-left', { dir: true })} Clinics & devices</a>`;
+  return instPage(dep, 'inst_register', `${back}<div class="section-title"><h2>Clinic & device papers</h2><span class="muted small">${plural(pp.total, 'paper')}</span></div>`
+    + papersList(pp, `${base(dep)}?papers=all`, 'No papers yet', 'Warranty cards, invoices and reports attached to clinics and devices appear here.'));
+}
+
 UI.instRegister = async (dep) => {
   const qs = new URLSearchParams(S.baseQ || '');
   if (qs.get('add') === 'device' && qs.get('clinic')) return addView(dep, qs);
+  if (qs.get('project')) return projectView(dep, Number(qs.get('project')));
+  if (qs.get('papers') === 'all') return papersAllView(dep, qs);
   if (qs.get('device')) return deviceView(dep, Number(qs.get('device')), qs);
   if (qs.get('clinic')) return clinicView(dep, Number(qs.get('clinic')), ['devices', 'projects', 'jobs', 'timeline', 'papers'].includes(qs.get('tab')) ? qs.get('tab') : 'devices', qs);
   return listView(dep, qs);

@@ -165,8 +165,10 @@ function papersPage(base, d, offered, dep) {
   const list = show === 'projects'
     ? (rows.length ? rows.map((f) => fileRow(f, { project: true, scope: !dep })).join('') : empty('No papers uploaded', dep ? 'Upload PDFs, photos and site papers from inside a project, or with the button above.' : 'Papers uploaded in the departments and their projects appear here.'))
     : (rows.length ? rows.map((f) => fileRow(f, { scope: true })).join('') : empty(show === 'company' ? 'No company documents yet' : dep ? `No documents for ${esc(dep.name)} yet` : 'No department documents yet', 'The coordinator and CEO share vendor lists and resources here.'));
-  const hint = show !== 'projects' ? '<p class="hint mt-12">Shared by the coordinator or CEO. Every view and download is recorded.</p>'
-    : papersFull(d) ? `<p class="hint mt-12 papers-cap">Showing the newest ${Number(d.papers_limit)} papers. Older papers that belong to a project are on that project's Papers tab.</p>` : '';
+  const hint = (show !== 'projects' ? '<p class="hint mt-12">Shared by the coordinator or CEO. Every view and download is recorded.</p>'
+    : papersFull(d) ? `<p class="hint mt-12 papers-cap">Showing the newest ${Number(d.papers_limit)} papers. Older papers that belong to a project are on that project's Papers tab.</p>` : '')
+    // Installation 1.6 (5.22): papers attached to clinics and devices are listed apart, page by page, so they never crowd these out
+    + (dep && show === 'projects' && (dep.modules || []).includes('inst_register') ? `<p class="hint mt-12"><a href="#/dept/${dep.id}/inst_register?papers=all">Clinic &amp; device papers</a> are listed on their own.</p>` : '');
   // Share a document starts with the scope of the filter it is opened from: this department, all departments, or (company-wide page,
   // Department documents) a department still to choose
   const scope = show === 'company' ? 'all' : show === 'department' ? (dep ? dep.id : 'choose') : 'all';

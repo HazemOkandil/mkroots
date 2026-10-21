@@ -94,6 +94,62 @@ test('clinic page tabs at 360 px: no sideways scroll, gold button "Add device" o
   } finally { await page.close(); }
 });
 
+test('Task 7: By project, the project summary and the Papers tab on phones; "Replaced by…" is hidden on a replaced device', { timeout: 120000 }, async () => {
+  const NILE = sql(demo, (x) => x.prepare(`SELECT id FROM projects WHERE name='Nile Dental Center — Fit-out'`).get().id);
+  const nileClinic = sql(demo, (x) => x.prepare('SELECT clinic_id FROM inst_project_links WHERE project_id=?').get(NILE).clinic_id);
+  const capital = sql(demo, (x) => x.prepare(`SELECT id FROM inst_clinics WHERE name='Capital Dental'`).get().id);
+  const quote = sql(demo, (x) => x.prepare(`SELECT id FROM files WHERE project_id=? AND kind='paper' ORDER BY id LIMIT 1`).get(NILE).id);
+  const page = await open({ width: 390, height: 844, mobile: true });
+  try {
+    // the clinic's By project tab: the project's devices with expected against actual dates, a passed date in red, the visits
+    await go(page, reg(`clinic=${nileClinic}&tab=projects`), `!!document.querySelector('#app .inst-project')`);
+    assert.ok(await noHorizontalScroll(page));
+    assert.deepEqual(await gold(page), ['Add device']);
+    const block = await page.eval(`document.querySelector('#app .inst-project').textContent`);
+    assert.match(block, /Nile Dental Center — Fit-out/); assert.match(block, /Visit 1/); assert.match(block, /— passed/);
+    assert.ok(await page.eval(`!!document.querySelector('#app .inst-project .inst-passed')`), 'a passed expected date is marked');
+    // the summary: details text, stages, papers read-only; no oversight control for an engineer; gold Add device for this project
+    await go(page, reg(`project=${NILE}`), `!!document.querySelector('#app .inst-details')`);
+    assert.ok(await noHorizontalScroll(page));
+    assert.deepEqual(await gold(page), ['Add device']);
+    assert.equal(await page.eval(`document.querySelector('#app .inst-details').textContent`), 'Two-floor clinic fit-out, six chairs.');
+    assert.ok(await page.eval(`!!document.querySelector('#app a[href="/api/files/${quote}/view"]')`), 'the quotation can be opened');
+    assert.ok(!(await page.eval(`!!document.querySelector('#app [data-act=inst-project-link]')`)), 'only oversight changes the link');
+    assert.ok(!(await page.eval(`!!document.querySelector('#app [data-act=inst-unlink]')`)), 'project papers are read-only here');
+    assert.equal(await page.eval(`fetch('/api/files/${quote}/view').then((r) => r.status)`), 200);
+    const monaId = (await mona.req('GET', '/api/me')).json.user.id;
+    assert.ok(sql(demo, (x) => x.prepare(`SELECT 1 FROM item_views WHERE entity_type='file' AND entity_id=? AND user_id=?`).get(quote, monaId)), 'the opening is in Seen by');
+    await page.click('#app .btn.primary');
+    await page.waitFor(`!!document.querySelector('.inst-device-form [name=project_id]')`, 8000);
+    assert.deepEqual([await val(page, 'project_id'), await val(page, 'status')], [String(NILE), 'planned'], 'Add device from the summary: a planned device of this project');
+    assert.deepEqual(errors(page), []);
+  } finally { await page.close(); }
+  const small = await open({ width: 360, height: 740, mobile: true });
+  try {
+    // the Papers tab: the demo's warranty card; Add paper and Unlink are quiet; the only gold stays Add device
+    await go(small, reg(`clinic=${capital}&tab=papers`), `!!document.querySelector('#app .inst-paper')`);
+    assert.ok(await noHorizontalScroll(small));
+    assert.deepEqual(await gold(small), ['Add device']);
+    assert.match(await small.eval(`document.querySelector('#app .inst-paper').textContent`), /Compressor warranty card[\s\S]*Warranty card · D-\d+/);
+    await small.click('#app [data-act=inst-add-paper]');
+    await small.waitFor(`!!document.querySelector('#modal-root [name=paper_type]')`, 8000);
+    assert.ok(await small.eval(`document.querySelectorAll('#modal-root [name=target] option').length > 1`), 'the clinic or one of its devices');
+    await small.click('#modal-root [data-act=modal-close]');
+    // Clinic & device papers, page by page
+    await go(small, reg('papers=all'), `!!document.querySelector('#app .inst-paper')`);
+    assert.ok(await noHorizontalScroll(small));
+    // a replaced device offers no second "Replaced by…" (Task 6 carry N2)
+    const a = await mkDevice(mona, { clinic_id: capital, serial: unique('RA').replace(' ', '-') }), b = await mkDevice(mona, { clinic_id: capital, serial: unique('RB').replace(' ', '-') });
+    await go(small, reg(`device=${a}`), `!!document.querySelector('#app .inst-kv')`);
+    assert.ok(await small.eval(`!!document.querySelector('#app a[href$="replaces=${a}"]')`));
+    assert.equal((await mona.req('POST', `/api/inst/devices/${a}/status`, { status: 'replaced', reason: 'Worn out', replaced_by_id: b })).status, 200);
+    await go(small, reg(`device=${b}`), `!!document.querySelector('#app .inst-kv')`);
+    await go(small, reg(`device=${a}`), `document.querySelector('#app .inst-head')?.textContent.includes('Replaced by')`);
+    assert.ok(!(await small.eval(`!!document.querySelector('#app a[href$="replaces=${a}"]')`)), 'hidden on a replaced device');
+    assert.deepEqual(errors(small), []);
+  } finally { await small.close(); }
+});
+
 test('Arabic clinic and doctor names read right to left in their box; a 300-character name wraps', { timeout: 120000 }, async () => {
   const word = 'نور' + Date.now().toString(36).slice(-3);
   const ar = await mkClinic(mona, { name: `عيادة ${word} لطب الأسنان`, doctor: 'د. سارة محمود', area: 'مدينة نصر' });

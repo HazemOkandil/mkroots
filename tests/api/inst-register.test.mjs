@@ -592,6 +592,40 @@ test('review M3: Replaced by… adds the new device and marks the old one replac
   assert.equal((await t1.req('POST', '/api/inst/devices', { ...body, serial: unique('NEW'), replace_reason: 'x' })).json.error, 'Choose the device it replaces.');
 });
 
+test('Task 6 carry N1: removed or replaced sub-devices never block voiding the main device; they are let go with a history line', async () => {
+  const main = await mkDevice(t1, { clinic_id: c1 });
+  const gone = await mkDevice(t1, { clinic_id: c1, category: 'handpiece', parent_id: main });
+  const swapped = await mkDevice(t1, { clinic_id: c1, category: 'handpiece', parent_id: main });
+  assert.equal((await t1.req('POST', `/api/inst/devices/${gone}/status`, { status: 'removed', reason: 'Broken beyond repair' })).status, 200);
+  const newer = await mkDevice(t1, { clinic_id: c1, category: 'handpiece' });
+  assert.equal((await t1.req('POST', `/api/inst/devices/${swapped}/status`, { status: 'replaced', reason: 'Worn out', replaced_by_id: newer })).status, 200);
+  const r = await admin.req('POST', `/api/inst/devices/${main}/void`, { reason: 'Wrong entry' });
+  assert.equal(r.status, 200, r.text);
+  assert.ok(dev(main).voided_at);
+  for (const s of [gone, swapped]) {
+    assert.equal(dev(s).parent_id, null);
+    assert.ok(!dev(s).voided_at, 'the sub-device itself is not voided');
+    const e = lastEvent(s, 'edited');
+    assert.deepEqual(JSON.parse(e.detail).parent_id, { old: main, new: null });
+    assert.equal(e.note, `No longer under D-${main}: D-${main} was voided`);
+  }
+  // a live sub-device still blocks (review M7)
+  const main2 = await mkDevice(t1, { clinic_id: c1 }), live = await mkDevice(t1, { clinic_id: c1, category: 'handpiece', parent_id: main2 });
+  assert.equal((await admin.req('POST', `/api/inst/devices/${main2}/void`, { reason: 'Wrong entry' })).status, 409);
+  assert.equal(dev(live).parent_id, main2);
+});
+
+test('Task 6 carry N2: a replacement is at the same clinic as the device it replaces', async () => {
+  const old = await mkDevice(t1, { clinic_id: c2, category: 'autoclave', brand: 'W&H', model: 'Lisa', room: 'Sterilisation' });
+  const body = { ...DEVICE, category: 'autoclave', brand: 'W&H', model: 'Lisa 2', room: 'Sterilisation', clinic_id: c1, serial: unique('NEW'), replaces_id: old, replace_reason: 'Boiler failed' };
+  assert.equal((await t1.req('POST', '/api/inst/devices', body)).json.error, 'Choose the device it replaces.');
+  assert.equal(dev(old).status, 'in_use', 'nothing written');
+  // the status route's "Replaced: pick a device already in Roots" follows the same rule
+  const elsewhere = await mkDevice(t1, { clinic_id: c1 });
+  assert.equal((await t1.req('POST', `/api/inst/devices/${old}/status`, { status: 'replaced', reason: 'x', replaced_by_id: elsewhere })).json.error, 'Choose the device that replaced it.');
+  assert.equal((await t1.req('POST', '/api/inst/devices', { ...body, clinic_id: c2 })).status, 200);
+});
+
 test('access: Sales, Accounting and Site get 403 on every register route; with only Jobs on, Clinics & devices is off (F4)', async () => {
   const dv = await mkDevice(t1, { clinic_id: c1 });
   for (const who of [c.sales, c.acc, c.slead, c.smem, c.mkt]) {
