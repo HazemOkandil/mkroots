@@ -386,6 +386,29 @@ test('fix round 1 M4: Reception cancelling its own call tells the coordinator, a
   assert.equal(n.length, 1); assert.equal(n[0].major, null); assert.equal(n[0].body, 'The doctor fixed it');
 });
 
+test('fix round 2 N1: "Same problem again" of an installation job never puts its device on a second open installation job', async () => {
+  const dv = await mkDevice(t1, { clinic_id: c1, serial: unique('AGN').replace(' ', '-') });
+  const install = () => admin.req('POST', '/api/inst/jobs', { kind: 'install', clinic_id: c1, urgency: 1, asks: ['Install it'], device_ids: [dv] });
+  const first = (await install()).json.id;
+  assert.equal((await admin.req('POST', `/api/inst/jobs/${first}/cancel`, { reason: 'Wrong date' })).status, 200);
+  const open = await install();
+  assert.equal(open.status, 200, 'a cancelled installation job frees the device');
+  const r = await t1.req('POST', `/api/inst/jobs/${first}/again`);
+  assert.deepEqual([r.status, r.json.error], [409, `D-${dv} is already on J-${open.json.id}.`]);
+  assert.equal(sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM inst_jobs WHERE follow_up_of=?`).get(first).n), 0, 'nothing was written');
+});
+
+test('fix round 2 N2: an internal answer is not sent to the person who asked once they have left Installation (now in Reception)', async () => {
+  const j = await mkCall(rec, { clinic_id: c1 }); await take(t1, j);
+  assert.equal((await t2.req('POST', `/api/inst/jobs/${j}/messages`, { kind: 'question', body: 'Is the chair under contract?' })).status, 200);
+  sql(d, (x) => x.prepare('UPDATE users SET department_id=? WHERE id=?').run(REC, ids.t2));
+  try {
+    assert.equal((await t1.req('POST', `/api/inst/jobs/${j}/messages`, { kind: 'answer', body: 'INTERNAL2: yes, contract C-9' })).status, 200);
+    assert.equal(notes(d, ids.t2, `Answer on J-${j}`).length, 0);
+    assert.equal(sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM notifications WHERE body LIKE '%INTERNAL2%'`).get().n), 0, 'nobody outside the job is told');
+  } finally { sql(d, (x) => x.prepare('UPDATE users SET department_id=? WHERE id=?').run(INST, ids.t2)); }
+});
+
 // Last in the file: it uses up Reception's lookups for this minute (pre-flight F7).
 test('Reception\'s "Possible same clinic" answer counts as a lookup: its clinics may be used for the call, and it counts toward 60 a minute (Task 6 M9)', async () => {
   const r = await rec.req('POST', '/api/inst/clinics', { name: 'Old Clinic — Dr Adel', doctor: 'Dr. Adel', phone: '', area: '' });

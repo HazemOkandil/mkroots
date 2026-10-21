@@ -4065,13 +4065,15 @@ function tellSender(j, title, body, actor, mails) {
   const s = senderOf(j); if (!s || (actor && s.id === actor.id)) return;
   keepMail(mails, instNotify([s.id], 'inst_job', title, body, linkFor(s, j), actor ? actor.id : undefined, { deferEmail: true, entity: ['inst_job', j.id] }));
 }
+// The coordinator's note about a call another department sent; the cancel finds it again by this exact title (review N3)
+const intakeNoteTitle = (deptId, jobId, clinicName) => `Service call from ${deptName(deptId)}: ${jobNo(jobId)} ${clinicName}`;
 // The alert of a new job (9.2): every engineer, urgent; for a call Reception sent, the coordinator too (normal). An engineer's own call (R-8): he
 // is checking it, and the coordinator gets the urgent alert, with Cancel on the job page.
 function tellNewJob(u, j, clinic, firstAsk, mails, { engineer, rec }) {
   const link = instLink.job(j.id), entity = ['inst_job', j.id];
   if (engineer) { keepMail(mails, instNotify(coordinatorIds(), 'inst_job', `${u.name} opened ${jobNo(j.id)} himself: ${clinic.name}`, firstAsk, link, u.id, { major: true, deferEmail: true, entity })); return; }
   keepMail(mails, instNotify(instPeople(), 'inst_job', `New job ${jobNo(j.id)}: ${clinic.name} · ${URGENCY_WORD[j.urgency]}`, firstAsk, link, u.id, { major: true, deferEmail: true, entity }));
-  if (rec) keepMail(mails, instNotify(coordinatorIds(), 'inst_job', `Service call from ${deptName(u.department_id)}: ${jobNo(j.id)} ${clinic.name}`, firstAsk, link, u.id, { deferEmail: true, entity }));
+  if (rec) keepMail(mails, instNotify(coordinatorIds(), 'inst_job', intakeNoteTitle(u.department_id, j.id, clinic.name), firstAsk, link, u.id, { deferEmail: true, entity }));
 }
 // The doctor's requests of a form: 0-10 lines of 1-500 characters; `need`: at least one (repair, service, install)
 function readAsks(v, need) {
@@ -4096,8 +4098,10 @@ function readJobDevices(v, clinicId) {
   for (const id of ids) if (!id || !q.get(`SELECT 1 FROM inst_devices WHERE id=? AND clinic_id=? AND ${LIVE_DEVICE}`, id, clinicId)) bad('Choose devices of this clinic.');
   return ids;
 }
-// The job, its devices and its requests, in the caller's transaction
+// The job, its devices and its requests, in the caller's transaction. Every job is made here, so the 4.4 rule (one open installation job per
+// device) is checked here once for every path (a call, Plan installation, Same problem again; Task 13's install site visit too): review I1, N1.
 function insertJob(u, row, deviceIds, asks) {
+  if (row.kind === 'install' || (row.kind === 'site_visit' && row.site_mode === 'install')) assertNoInstallJob(deviceIds);
   const t = now();
   const id = insertRow('inst_jobs', { ...row, status_at: t, created_at: t, updated_at: t });
   for (const d of deviceIds) q.run(`INSERT INTO inst_job_devices (job_id,device_id,added_by,added_at) VALUES (?,?,?,?)`, id, d, u.id, t);
@@ -4316,7 +4320,6 @@ route('POST', '/api/inst/jobs', (ctx) => {
     const urgency = readUrgency(b.urgency);
     const asks = readAsks(b.asks, JOB_ASKS_NEEDED.includes(b.kind));
     const deviceIds = readJobDevices(b.device_ids, cl.id);
-    if (b.kind === 'install') assertNoInstallJob(deviceIds); // review I1 (4.4): never a second open installation job, checked inside this tx
     let projectId = null;
     if (b.project_id !== undefined && b.project_id !== null && b.project_id !== '') {
       if (rec) bad('Choose a project linked to this clinic.');
@@ -4559,7 +4562,7 @@ route('POST', '/api/inst/jobs/:id/cancel', (ctx) => {
     // Review M4 (ruling): Reception cancelled its own call. Its "Service call from …" note to the coordinator is no longer news (marked read;
     // clearMajor above covers it were it urgent), and the coordinator gets a normal note instead.
     if (!over && j.from_department_id != null) {
-      q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE read=0 AND entity_type='inst_job' AND entity_id=? AND title LIKE 'Service call from %'`, t, j.id);
+      q.run(`UPDATE notifications SET read=1, read_at=COALESCE(read_at, ?) WHERE read=0 AND entity_type='inst_job' AND entity_id=? AND title=?`, t, j.id, intakeNoteTitle(j.from_department_id, j.id, cl.name));
       keepMail(mails, instNotify(coordinatorIds(), 'inst_job', `Call cancelled by ${deptName(j.from_department_id)}: ${jobNo(j.id)} ${cl.name}`, reason, instLink.job(j.id), u.id, { deferEmail: true, entity: ['inst_job', j.id] }));
     }
   });
