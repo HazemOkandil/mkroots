@@ -76,11 +76,20 @@ test('clinic page tabs at 360 px: no sideways scroll, gold button "Add device" o
     // the devices tab: grouped by room, the hand-piece under its chair
     await go(page, reg(`clinic=${clinic}`), `!!document.querySelector('#app .inst-dev')`);
     assert.equal(await page.eval(`document.querySelectorAll('#app .inst-dev.inst-sub').length`), 1);
-    // the device page on the same phone: Details checked on site is the gold button
+    // the device page on the same phone. Added by hand: no "Details checked on site" (review M2: that is for imported devices)
     await go(page, reg(`device=${main}`), `!!document.querySelector('#app .inst-kv')`);
     assert.ok(await noHorizontalScroll(page));
-    assert.deepEqual(await gold(page), ['Details checked on site']);
+    assert.deepEqual(await gold(page), []);
     assert.match(await page.eval(`document.querySelector('#app .inst-head').textContent`), /In warranty — \d+ months? left/);
+    sql(demo, (x) => x.prepare(`UPDATE inst_devices SET source='import' WHERE id=?`).run(main));
+    await go(page, reg(`clinic=${clinic}`), `!!document.querySelector('#app .inst-dev')`);
+    await go(page, reg(`device=${main}`), `!!document.querySelector('#app .inst-kv')`);
+    assert.deepEqual(await gold(page), ['Details checked on site'], 'an imported device not checked on site yet');
+    // Replaced by… opens Add device pre-filled from the old device (review M3)
+    await page.click(`#app a[href$="replaces=${main}"]`);
+    await page.waitFor(`!!document.querySelector('.inst-device-form [name=replace_reason]')`, 8000);
+    assert.deepEqual([await val(page, 'brand'), await val(page, 'model'), await val(page, 'serial'), await val(page, 'replaces_id')], ['Planmeca', 'Compact i5 with a rather long model name', '', String(main)]);
+    assert.ok(await noHorizontalScroll(page));
     assert.deepEqual(errors(page), []);
   } finally { await page.close(); }
 });

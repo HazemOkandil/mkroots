@@ -25,8 +25,8 @@ const ENUM = {
   installed_by: { unknown: 'Unknown', mkroots: 'MK Roots', agent: 'The agent', other: 'Someone else' },
   power_protection: { unknown: 'Unknown', stabiliser: 'Stabiliser', ups: 'UPS', both: 'Stabiliser and UPS', none: 'None' },
   earthing_checked: { unknown: 'Unknown', yes: 'Yes', no: 'No' },
-  water_source: { unknown: 'Unknown', mains: 'Mains', distilled: 'Distilled', ro: 'RO', bottle: 'Bottle', none: 'None' },
-  service_by: { either: 'MK Roots or the agent', mkroots: 'MK Roots', agent: 'The agent' },
+  water_source: { unknown: 'Unknown', mains: 'Mains', distilled: 'Distilled', ro: 'RO (water filter)', bottle: 'Bottle', none: 'None' },
+  service_by: { either: 'MK Roots or the agent', mkroots: 'MK Roots', agent: 'The agent', other_company: 'Another company', unknown: 'Unknown' },
 };
 const NEEDS = { power: 'Power', circuit: 'Own circuit', earthing: 'Earthing', water: 'Water', drain: 'Drain', air: 'Air', suction: 'Suction', data: 'Data', floor_box: 'Floor box', wall_fixing: 'Wall fixing', shielding: 'Shielding', ventilation: 'Ventilation' };
 const KINDS = { clinic: 'Clinic', lab: 'Lab', hospital: 'Hospital', other: 'Other' };
@@ -202,7 +202,8 @@ async function deviceView(dep, id, qs) {
     <div class="small muted">${esc(dv.category_label)}${cl ? ` · <a href="${base(dep)}?clinic=${cl.id}"><bdi>${esc(cl.name)}</bdi></a> (${esc(cl.no)})` : ''} · <span dir="auto">${esc(dv.room)}</span></div>
     <div class="row wrap mt-8">${statusBadge(dv)}${word(dv.word)}${dv.not_checked ? badge('Not checked on site yet', 'st-waiting') : ''}${d.duplicate_of ? badge(`Possible duplicate of ${d.duplicate_of.no}`, 'st-waiting') : ''}${dv.voided_at ? badge(`Voided: ${dv.void_reason}`, 'st-problem') : ''}</div>
     ${live ? `<div class="row wrap mt-12"><button class="btn sm quiet" data-act="inst-edit-device">Edit</button><button class="btn sm quiet" data-act="inst-add-warranty" data-id="${dv.id}">Add warranty</button>
-      <button class="btn sm quiet" data-act="inst-add-note" data-id="${dv.id}">Add note</button><button class="btn sm quiet" data-act="inst-device-status">Change status</button>${over}</div>` : ''}</div>`;
+      <button class="btn sm quiet" data-act="inst-add-note" data-id="${dv.id}">Add note</button><button class="btn sm quiet" data-act="inst-device-status">Change status</button>
+      ${cl ? `<a class="btn sm quiet" href="${base(dep)}?add=device&clinic=${cl.id}&replaces=${dv.id}">Replaced by…</a>` : ''}${over}</div>` : ''}</div>`;
   const vs = (exp, act) => (exp || act ? `${act ? day(act) : 'not yet'}${exp ? ` <span class="muted">(expected ${day(exp)}${!act && exp < today() ? ' — passed' : ''})</span>` : ''}` : '');
   const sec = (title, inner) => `<div class="section-title spaced"><h2>${title}</h2></div><div class="panel panel-body">${inner}</div>`;
   const wRow = (w) => `<div class="item inst-w${w.status !== 'active' ? ' inst-void' : ''}"><div class="row between wrap"><b>${esc(W_KIND[w.kind] || w.kind)}${w.provider ? ` · <span dir="auto">${esc(w.provider)}</span>` : ''}</b>${w.status === 'active' ? word(w.word) : badge(`Voided: ${w.void_reason}`, 'st-brief')}</div>
@@ -210,7 +211,7 @@ async function deviceView(dep, id, qs) {
     ${w.status === 'active' && live ? `<div class="row wrap mt-4"><button class="btn sm quiet" data-act="inst-edit-warranty" data-id="${w.id}">Edit</button>${d.can_oversee ? `<button class="btn sm quiet danger" data-act="inst-void-warranty" data-id="${w.id}">Void</button>` : ''}</div>` : ''}</div>`;
   const body = back + head
     + sec('Identity', dl([['Category', esc(dv.category_label)], ['Brand', txt(dv.brand)], ['Model', txt(dv.model)], ['Serial', dv.serial ? `<bdi dir="ltr">${esc(dv.serial)}</bdi>` : 'Serial unknown'],
-      ['UDI', txt(dv.udi)], ['Year made', dv.year_made ? esc(dv.year_made) : ''], ['Room', txt(dv.room)], ['Main device', d.parent ? `<a href="${base(dep)}?device=${d.parent.id}">${esc(d.parent.no)} <bdi>${esc(`${d.parent.brand} ${d.parent.model}`)}</bdi></a>` : ''],
+      ['Device ID (UDI)', txt(dv.udi)], ['Year made', dv.year_made ? esc(dv.year_made) : ''], ['Room', txt(dv.room)], ['Main device', d.parent ? `<a href="${base(dep)}?device=${d.parent.id}">${esc(d.parent.no)} <bdi>${esc(`${d.parent.brand} ${d.parent.model}`)}</bdi></a>` : ''],
       ['Project', d.project ? txt(d.project.name) : ''], ['Replaced by', d.replaced_by ? `<a href="${base(dep)}?device=${d.replaced_by.id}">${esc(d.replaced_by.no)}</a>` : ''],
       ['Replaces', d.replaces.map((r) => `<a href="${base(dep)}?device=${r.id}">${esc(r.no)}</a>`).join(', ')], ['Status note', txt(dv.status_note)],
       ['Checked on site', dv.verified_by ? `${day(dv.verified_at)} · <bdi>${esc(dv.verified_by_name)}</bdi>` : '']]))
@@ -228,8 +229,9 @@ async function deviceView(dep, id, qs) {
     + (d.subs.length ? `<div class="section-title spaced"><h2>Sub-devices</h2></div><div class="panel list">${d.subs.map((s) => deviceRow(dep, s)).join('')}</div>` : '')
     + (dv.notes ? sec('Notes', `<div dir="auto">${esc(dv.notes)}</div>`) : '')
     + sec('History', timelineHtml(d.timeline, d.timeline_more, `${base(dep)}?device=${dv.id}&tpage=${tp + 1}`));
-  // the gold button: Details checked on site while the device is not checked (New job for this device arrives with the Jobs, Task 9)
-  const gold = live && !dv.verified_by ? `<button class="btn primary" data-act="inst-verify" data-id="${dv.id}">${icon('check')} Details checked on site</button>` : '';
+  // the gold button: Details checked on site while an imported device is "Not checked on site yet" (review M2; New job for this device
+  // arrives with the Jobs, Task 9)
+  const gold = live && dv.not_checked ? `<button class="btn primary" data-act="inst-verify" data-id="${dv.id}">${icon('check')} Details checked on site</button>` : '';
   return instPage(dep, 'inst_register', body, gold);
 }
 ACT['inst-verify'] = (el) => modal(`<h2>Details checked on site</h2><form data-form="inst-verify" data-id="${el.dataset.id}">
@@ -253,7 +255,7 @@ const statusFields = (f) => { if (!f) return; const v = f.querySelector('[name=s
 ACT['inst-device-status'] = () => {
   const dv = S.instDevice && S.instDevice.device; if (!dv) return;
   const next = [...(MOVES[dv.status] || []), 'moved', 'replaced', 'removed'];
-  const label = { ...STATUS_WORD, moved: 'Moved to another room or clinic', replaced: 'Replaced by…' };
+  const label = { ...STATUS_WORD, moved: 'Moved to another room or clinic', replaced: 'Replaced: pick a device already in Roots' }; // a new device: Replaced by… on the page
   modal(`<h2>Change status</h2><form data-form="inst-status" data-id="${dv.id}"><p class="lead">Now: ${esc(dv.status_word)}</p>
     <label class="field"><span>New status</span><select class="select" name="status" data-inst-status>${next.map((k) => `<option value="${k}">${esc(label[k])}</option>`).join('')}</select></label>
     <div data-for="delivered in_use"><label class="field"><span>Date (optional)</span><input class="input" type="date" name="date" max="${today()}"></label></div>
@@ -276,8 +278,8 @@ FORM['inst-status'] = async (f, data) => {
 // Warranties: add and edit (7.1). The end is worked out from the start and the months, or typed to match the certificate.
 const warrantyFields = (w = {}) => `<div class="two"><label class="field"><span>Kind</span><select class="select" name="kind">${opts(W_KIND, w.kind || 'manufacturer')}</select></label>
     <label class="field"><span>Provider</span><input class="input" name="provider" dir="auto" value="${esc(w.provider || '')}"></label></div>
-  <div class="two"><label class="field"><span>Counts from</span><select class="select" name="basis">${opts(W_BASIS, w.basis || 'install')}</select></label>
-    <label class="field"><span>Start (when it counts from a date you type)</span><input class="input" type="date" name="start_date" value="${esc(w.basis === 'manual' ? w.start_date || '' : '')}"></label></div>
+  <div class="two"><label class="field"><span>Counts from</span><select class="select" name="basis" data-inst-basis>${opts(W_BASIS, w.basis || 'install')}</select></label>
+    <label class="field inst-start${w.basis === 'manual' ? '' : ' hide'}"><span>Start</span><input class="input" type="date" name="start_date" value="${esc(w.basis === 'manual' ? w.start_date || '' : '')}"></label></div>
   <div class="two"><label class="field"><span>Months</span><input class="input" name="months" inputmode="numeric" value="${esc(w.months ?? '')}"></label>
     <label class="field"><span>End (only to match the certificate)</span><input class="input" type="date" name="end_date" value="${esc(w.months ? '' : w.end_date || '')}"></label></div>
   <div class="two"><label class="field"><span>Covers</span><select class="select" name="scope">${opts(W_SCOPE, w.scope || 'parts_labour')}</select></label>
@@ -286,7 +288,8 @@ const warrantyFields = (w = {}) => `<div class="two"><label class="field"><span>
     <label class="check"><input type="checkbox" name="needs_activation"${w.needs_activation ? ' checked' : ''}> Needs activation</label></div>
   <label class="field"><span>Activated on</span><input class="input" type="date" name="activated_on" max="${today()}" value="${esc(w.activated_on || '')}"></label>
   <label class="field"><span>Terms</span><textarea class="textarea" name="terms" dir="auto">${esc(w.terms || '')}</textarea></label>`;
-const warrantyBody = (data) => ({ kind: data.kind, provider: data.provider, basis: data.basis, start_date: data.start_date || null, months: data.months === '' ? null : data.months,
+// a start is sent only with "A date I type" (review M5: the server refuses one for any other basis)
+const warrantyBody = (data) => ({ kind: data.kind, provider: data.provider, basis: data.basis, start_date: data.basis === 'manual' ? data.start_date || null : null, months: data.months === '' ? null : data.months,
   end_date: data.end_date || null, scope: data.scope, reference: data.reference, agent_only: data.agent_only === 'on', needs_activation: data.needs_activation === 'on', activated_on: data.activated_on || null, terms: data.terms });
 ACT['inst-add-warranty'] = (el) => modal(`<h2>Add warranty</h2><form data-form="inst-warranty" data-device="${el.dataset.id}">${warrantyFields()}${formActions('Add warranty')}</form>`, true);
 ACT['inst-edit-warranty'] = (el) => {
@@ -322,16 +325,21 @@ function deviceFormFields(v, nd, { edit = false } = {}) {
       <div class="two">${dateIn('expected_delivery_date', v.expected_delivery_date, 'Expected delivery', { future: true })}${dateIn('expected_install_date', v.expected_install_date, 'Expected install', { future: true })}</div></div>`;
   const mk = !edit && nd.warranties.length ? nd.warranties[0] : null;
   const warranties = edit ? '' : `<h3 class="inst-h3">Warranties</h3>
-      <div class="two"><label class="field"><span>Manufacturer warranty counts from</span>${sel('w1_basis', W_BASIS, 'install')}</label>${textIn('w1_months', '', 'Months', 'inputmode="numeric"')}</div>
-      <div class="two">${dateIn('w1_start_date', '', 'Start (when you type it)', { future: true })}${textIn('w1_provider', '', 'Provider (the agent)', 'dir="auto"')}</div>
+      <div class="two"><label class="field"><span>Manufacturer warranty counts from</span><select class="select" name="w1_basis" data-inst-basis>${opts(W_BASIS, 'install')}</select></label>${textIn('w1_months', '', 'Months', 'inputmode="numeric"')}</div>
+      <div class="two"><label class="field inst-start hide"><span>Start</span><input class="input" type="date" name="w1_start_date"></label>${textIn('w1_provider', '', 'Provider (the agent)', 'dir="auto"')}</div>
       ${mk ? `<label class="check mb-12"><input type="checkbox" name="w2_on" checked> MK Roots warranty: ${esc(String(mk.months))} months from the handover</label>
         <input type="hidden" name="w2_months" value="${esc(String(mk.months))}">` : ''}`;
-  const more = `<details class="inst-more"${edit ? ' open' : ''}><summary>More details</summary>
+  // review M4: a sub-device (a handpiece, a sensor) hangs under a main device of the same clinic
+  const mains = (nd.main_devices || []).filter((m) => m.id !== v.id);
+  if (v.parent_id && !mains.some((m) => m.id === v.parent_id)) mains.push({ id: v.parent_id, label: `D-${v.parent_id}` }); // kept as it is
+  const parent = mains.length || v.parent_id ? `<label class="field"><span>Main device (for a part such as a handpiece)</span><select class="select" name="parent_id"><option value="">None: this is a main device</option>${mains.map((m) => `<option value="${m.id}"${Number(v.parent_id) === m.id ? ' selected' : ''}>${esc(m.label)}</option>`).join('')}</select></label>` : '';
+  const more = `<details class="inst-more"${edit || v.parent_id ? ' open' : ''}><summary>More details</summary>
+    ${parent}
     <h3 class="inst-h3">Supply</h3>
     <div class="two"><label class="field"><span>Supplied by</span>${sel('supplied_by', ENUM.supplied_by, v.supplied_by || 'unknown')}</label><label class="field"><span>Channel</span>${sel('channel', ENUM.channel, v.channel || 'unknown')}</label></div>
     <div class="two">${textIn('agent_name', v.agent_name, 'Agent', 'dir="auto"')}${textIn('agent_phone', v.agent_phone, 'Agent phone', 'type="tel" dir="ltr"')}</div>
     <div class="two">${textIn('invoice_no', v.invoice_no, 'Invoice number', 'dir="auto"')}${dateIn('invoice_date', v.invoice_date, 'Invoice date')}</div>
-    <div class="two">${dateIn('delivery_date', v.delivery_date, 'Delivery date')}${textIn('udi', v.udi, 'UDI', 'dir="ltr"')}</div>
+    <div class="two">${dateIn('delivery_date', v.delivery_date, 'Delivery date')}${textIn('udi', v.udi, 'Device ID (UDI)', 'dir="ltr"')}</div>
     <h3 class="inst-h3">Installation</h3>
     <div class="two">${dateIn('install_date', v.install_date, 'Install date')}${dateIn('handover_date', v.handover_date, 'Handover date')}</div>
     <div class="two"><label class="field"><span>Installed by</span>${sel('installed_by', ENUM.installed_by, v.installed_by || 'unknown')}</label>${textIn('installer_names', v.installer_names, 'Installers', 'dir="auto"')}</div>
@@ -359,12 +367,14 @@ function deviceBody(f, data) {
   b.serial_unknown = data.serial_unknown === 'on' && !String(data.serial || '').trim();
   b.site_needs = new FormData(f).getAll('site_needs');
   if (data.possible_duplicate === 'on') { b.possible_duplicate = true; b.possible_duplicate_reason = data.possible_duplicate_reason; }
+  if (data.parent_id !== undefined) b.parent_id = data.parent_id ? Number(data.parent_id) : null;
   return b;
 }
 // a category chosen in the form brings its interval, site needs and the X-ray part; a planned device shows the project and expected dates
 document.addEventListener('change', (ev) => {
   const t = ev.target; if (!t || !t.matches) return;
   if (t.matches('[data-inst-status]')) statusFields(t.closest('form'));
+  if (t.matches('[data-inst-basis]')) t.closest('form').querySelector('.inst-start')?.classList.toggle('hide', t.value !== 'manual'); // review M5
   if (t.matches('[data-inst-planned]')) t.closest('form').querySelector('.inst-planned')?.classList.toggle('hide', !['planned', 'delivered'].includes(t.value));
   if (t.matches('[data-inst-cat]')) {
     const f = t.closest('form'), cat = (S.instCats || []).find((c) => c.key === t.value); if (!cat) return;
@@ -385,11 +395,15 @@ async function addView(dep, qs) {
     `<button class="btn primary" data-act="inst-add-like" data-base="${base(dep)}">${icon('plus')} Add another like this</button>`);
   }
   const like = S.instLike && S.instLike.clinic === clinicId ? S.instLike.values : null; S.instLike = null;
-  const nd = await api.get(`/api/inst/devices/new-defaults?clinic=${clinicId}${like && like.category ? '&category=' + encodeURIComponent(like.category) : ''}`);
+  const replacesId = Number(qs.get('replaces')) || 0;
+  const nd = await api.get(`/api/inst/devices/new-defaults?clinic=${clinicId}${like && like.category ? '&category=' + encodeURIComponent(like.category) : ''}${replacesId ? '&replaces=' + replacesId : ''}`);
   S.instCats = nd.categories; S.instRooms = nd.rooms;
-  const v = like ? { ...like } : { status: 'in_use' };
+  // review M3 (6.12): Replaced by… opens Add device pre-filled from the old device; saving links the two
+  const old = nd.replaces;
+  const v = like ? { ...like } : old ? { category: old.category, brand: old.brand, model: old.model, room: old.room, status: 'in_use' } : { status: 'in_use' };
+  const replaceBox = old ? `<input type="hidden" name="replaces_id" value="${old.id}"><label class="field"><span>Why was ${esc(old.no)} replaced?</span><textarea class="textarea" name="replace_reason" required dir="auto"></textarea></label>` : '';
   const body = `${back}<form class="panel panel-body inst-device-form" data-form="inst-device-add" data-clinic="${clinicId}" data-base="${base(dep)}">
-    <h2 class="mb-12">Add device to <bdi>${esc(nd.clinic ? nd.clinic.name : '')}</bdi></h2>${deviceFormFields(v, nd)}<div class="form-error" role="alert"></div>
+    <h2 class="mb-12">${old ? `The device that replaces ${esc(old.no)} at` : 'Add device to'} <bdi>${esc(nd.clinic ? nd.clinic.name : '')}</bdi></h2>${replaceBox}${deviceFormFields(v, nd)}<div class="form-error" role="alert"></div>
     <div class="form-actions"><a class="btn" href="${base(dep)}?clinic=${clinicId}">Cancel</a><button class="btn primary" type="submit">Save device</button></div></form>`;
   return { ...instPage(dep, 'inst_register', body), after: like ? () => $('.inst-device-form [name=serial]')?.focus() : undefined };
 }
@@ -398,7 +412,9 @@ FORM['inst-device-add'] = async (f, data) => {
   if (data.project_id) body.project_id = Number(data.project_id);
   for (const k of ['expected_delivery_date', 'expected_install_date']) if (data[k]) body[k] = data[k];
   const ws = [];
-  if (data.w1_months || data.w1_start_date) ws.push({ kind: 'manufacturer', basis: data.w1_basis, months: data.w1_months || null, start_date: data.w1_start_date || null, provider: data.w1_provider });
+  const w1Start = data.w1_basis === 'manual' ? data.w1_start_date || null : null; // a typed start only with "A date I type" (review M5)
+  if (data.w1_months || w1Start) ws.push({ kind: 'manufacturer', basis: data.w1_basis, months: data.w1_months || null, start_date: w1Start, provider: data.w1_provider });
+  if (data.replaces_id) { body.replaces_id = Number(data.replaces_id); body.replace_reason = data.replace_reason; }
   if (data.w2_on === 'on') ws.push({ kind: 'mkroots', basis: 'handover', months: data.w2_months });
   body.warranties = ws;
   let r;
@@ -408,7 +424,7 @@ FORM['inst-device-add'] = async (f, data) => {
   }
   const cat = (S.instCats || []).find((c) => c.key === data.category);
   S.instSaved = { id: r.id, no: r.no, clinic, clinicName: f.querySelector('h2 bdi')?.textContent || '', label: `${cat ? cat.label : ''} · ${data.brand} ${data.model}`.trim(),
-    values: { category: data.category, brand: data.brand, model: data.model, room: data.room, status: data.status, project_id: data.project_id, expected_delivery_date: data.expected_delivery_date, expected_install_date: data.expected_install_date } };
+    values: { category: data.category, brand: data.brand, model: data.model, room: data.room, status: data.status, project_id: data.project_id, parent_id: data.parent_id ? Number(data.parent_id) : null, expected_delivery_date: data.expected_delivery_date, expected_install_date: data.expected_install_date } };
   toast(`Saved ${r.no}`);
   go(`${f.dataset.base}?add=device&clinic=${clinic}&saved=${r.id}`);
 };

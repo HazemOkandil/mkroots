@@ -207,9 +207,12 @@ test('basis recompute: a new install date moves an install-based warranty and wr
 
 test('a basis date that is empty leaves "Start date missing", never guessed', async () => {
   const dv = await mkDevice(t1, { clinic_id: c1 });
-  const r = await t1.req('POST', `/api/inst/devices/${dv}/warranties`, { kind: 'mkroots', basis: 'handover', months: 12, start_date: '2026-01-01' });
+  // review M5: a typed start with a device-date basis is refused, never silently dropped
+  const typed = await t1.req('POST', `/api/inst/devices/${dv}/warranties`, { kind: 'mkroots', basis: 'handover', months: 12, start_date: '2026-01-01' });
+  assert.deepEqual([typed.status, typed.json.error], [400, "Choose 'A date I type' to type the start."]);
+  const r = await t1.req('POST', `/api/inst/devices/${dv}/warranties`, { kind: 'mkroots', basis: 'handover', months: 12 });
   assert.equal(r.status, 200);
-  assert.deepEqual([war(r.json.id).start_date, war(r.json.id).end_date, war(r.json.id).months], [null, null, 12], 'the typed start is ignored: the handover date is the start');
+  assert.deepEqual([war(r.json.id).start_date, war(r.json.id).end_date, war(r.json.id).months], [null, null, 12], 'the handover date is the start');
   const page = (await t1.req('GET', `/api/inst/devices/${dv}`)).json;
   assert.deepEqual(page.warranties[0].word, { word: 'Start date missing', tone: 'red' });
   // filling the handover date starts it
@@ -513,6 +516,82 @@ test('Reception may add a new clinic while sending a call: four fields, flagged 
   assert.equal(clinic(r.json.id).check_details, 0);
 });
 
+test('review I1: a merge never makes a device its own parent; sub-devices move only under a main device at the same clinic', async () => {
+  const main = await mkDevice(t1, { clinic_id: c1 }), sub = await mkDevice(t1, { clinic_id: c1, category: 'handpiece', parent_id: main });
+  // a main device into its own sub-device: refused
+  const r = await admin.req('POST', `/api/inst/devices/${main}/merge`, { into_id: sub, reason: 'Duplicate' });
+  assert.deepEqual([r.status, r.json.error], [400, 'A device cannot be merged into one of its own sub-devices. Merge the sub-device into it instead.']);
+  assert.deepEqual([dev(main).merged_into, dev(sub).parent_id], [null, main], 'nothing changed');
+  // a main device into another main device at the same clinic: its sub-devices follow
+  const keep = await mkDevice(t1, { clinic_id: c1 });
+  assert.equal((await admin.req('POST', `/api/inst/devices/${main}/merge`, { into_id: keep, reason: 'Entered twice' })).status, 200);
+  assert.deepEqual([dev(sub).parent_id, dev(keep).parent_id], [keep, null]);
+  assert.deepEqual(JSON.parse(lastEvent(sub).detail), { parent_id: { old: main, new: keep } });
+  // a main device into a device that is itself a sub-device: the sub-devices stand alone (one level only)
+  const main2 = await mkDevice(t1, { clinic_id: c1 }), sub2 = await mkDevice(t1, { clinic_id: c1, category: 'handpiece', parent_id: main2 });
+  assert.equal((await admin.req('POST', `/api/inst/devices/${main2}/merge`, { into_id: sub, reason: 'Entered twice' })).status, 200);
+  assert.deepEqual([dev(sub2).parent_id, dev(sub).parent_id], [null, keep]);
+  // a main device into one at another clinic: the same
+  const main3 = await mkDevice(t1, { clinic_id: c1 }), sub3 = await mkDevice(t1, { clinic_id: c1, category: 'handpiece', parent_id: main3 }), far = await mkDevice(t1, { clinic_id: c2 });
+  assert.equal((await admin.req('POST', `/api/inst/devices/${main3}/merge`, { into_id: far, reason: 'Entered twice' })).status, 200);
+  assert.equal(dev(sub3).parent_id, null);
+  assert.ok(sql(d, (x) => x.prepare('SELECT COUNT(*) n FROM inst_devices WHERE parent_id=id').get().n) === 0, 'no device is its own parent');
+});
+
+test('review M4: sub-devices: under a main device of the same clinic, one level', async () => {
+  const main = await mkDevice(t1, { clinic_id: c1 }), other = await mkDevice(t1, { clinic_id: c2 });
+  const sub = await mkDevice(t1, { clinic_id: c1, category: 'handpiece', parent_id: main });
+  const err = async (b) => (await t1.req('POST', '/api/inst/devices', { ...DEVICE, clinic_id: c1, serial: unique('SUB'), ...b })).json.error;
+  assert.equal(await err({ parent_id: other }), 'Choose a main device at this clinic.', 'another clinic');
+  assert.equal(await err({ parent_id: sub }), 'Choose a main device at this clinic.', 'a sub-device is not a main device');
+  const x = (await t1.req('GET', `/api/inst/devices/${main}`)).json.device;
+  assert.equal((await t1.req('PATCH', `/api/inst/devices/${main}`, { parent_id: other, base_updated_at: x.updated_at })).status, 400);
+  const lone = await mkDevice(t1, { clinic_id: c1 }), y = (await t1.req('GET', `/api/inst/devices/${main}`)).json.device;
+  assert.equal((await t1.req('PATCH', `/api/inst/devices/${main}`, { parent_id: lone, base_updated_at: y.updated_at })).json.error, 'A device with sub-devices cannot be a sub-device.');
+  // the form's choice list: the clinic's main devices only
+  const nd = (await t1.req('GET', `/api/inst/devices/new-defaults?clinic=${c1}`)).json;
+  assert.ok(nd.main_devices.some((m) => m.id === main) && !nd.main_devices.some((m) => m.id === sub));
+  // an edit can take a sub-device off its main device
+  const z = (await t1.req('GET', `/api/inst/devices/${sub}`)).json.device;
+  assert.equal((await t1.req('PATCH', `/api/inst/devices/${sub}`, { parent_id: null, base_updated_at: z.updated_at })).status, 200);
+  assert.equal(dev(sub).parent_id, null);
+});
+
+test('review M7: a main device with live sub-devices is not voided until they are moved or voided', async () => {
+  const main = await mkDevice(t1, { clinic_id: c1 }), sub = await mkDevice(t1, { clinic_id: c1, category: 'handpiece', parent_id: main });
+  const r = await admin.req('POST', `/api/inst/devices/${main}/void`, { reason: 'Wrong entry' });
+  assert.deepEqual([r.status, r.json.error], [409, 'Move or void its sub-devices first.']);
+  assert.equal((await admin.req('POST', `/api/inst/devices/${sub}/void`, { reason: 'Wrong entry' })).status, 200);
+  assert.equal((await admin.req('POST', `/api/inst/devices/${main}/void`, { reason: 'Wrong entry' })).status, 200);
+});
+
+test('review M1: a move to another clinic drops a project not linked to it, and says so', async () => {
+  const planned = await mkDevice(t1, { clinic_id: c1, status: 'planned', project_id: PROJ_LINKED });
+  assert.equal((await t1.req('POST', `/api/inst/devices/${planned}/move`, { to_clinic_id: c2, room: 'Operatory 1', reason: 'Goes to the other branch' })).status, 200);
+  assert.deepEqual([dev(planned).clinic_id, dev(planned).project_id], [c2, null]);
+  assert.deepEqual(JSON.parse(lastEvent(planned, 'moved').detail).project_id, { old: PROJ_LINKED, new: null });
+  // a project linked to both clinics stays
+  sql(d, (x) => x.prepare('INSERT OR REPLACE INTO inst_project_links (project_id, clinic_id, armed_at) VALUES (?,?,?)').run(PROJ_A, c2, ts()));
+  const both = await mkDevice(t1, { clinic_id: c2, status: 'planned', project_id: PROJ_A });
+  await t1.req('POST', `/api/inst/devices/${both}/move`, { to_clinic_id: c2, room: 'Operatory 2', reason: 'Other room' });
+  assert.equal(dev(both).project_id, PROJ_A);
+});
+
+test('review M3: Replaced by… adds the new device and marks the old one replaced in one save', async () => {
+  const old = await mkDevice(t1, { clinic_id: c1, category: 'autoclave', brand: 'W&H', model: 'Lisa', room: 'Sterilisation' });
+  const nd = (await t1.req('GET', `/api/inst/devices/new-defaults?clinic=${c1}&replaces=${old}`)).json;
+  assert.deepEqual(nd.replaces, { id: old, no: `D-${old}`, category: 'autoclave', brand: 'W&H', model: 'Lisa', room: 'Sterilisation', clinic_id: c1 });
+  const body = { ...DEVICE, category: 'autoclave', brand: 'W&H', model: 'Lisa 2', room: 'Sterilisation', clinic_id: c1, serial: unique('NEW'), replaces_id: old };
+  assert.equal((await t1.req('POST', '/api/inst/devices', body)).json.error, 'Say why.');
+  const r = await t1.req('POST', '/api/inst/devices', { ...body, replace_reason: 'Boiler failed' });
+  assert.equal(r.status, 200);
+  assert.deepEqual([dev(old).status, dev(old).replaced_by_id, dev(old).status_note], ['replaced', r.json.id, 'Boiler failed']);
+  assert.deepEqual([lastEvent(old).action, lastEvent(old).note], ['replaced', `Replaced by D-${r.json.id}: Boiler failed`]);
+  assert.equal(lastEvent(r.json.id).note, `Replaces D-${old}`);
+  // an old device already replaced cannot be replaced again
+  assert.equal((await t1.req('POST', '/api/inst/devices', { ...body, serial: unique('NEW'), replace_reason: 'x' })).json.error, 'Choose the device it replaces.');
+});
+
 test('access: Sales, Accounting and Site get 403 on every register route; with only Jobs on, Clinics & devices is off (F4)', async () => {
   const dv = await mkDevice(t1, { clinic_id: c1 });
   for (const who of [c.sales, c.acc, c.slead, c.smem, c.mkt]) {
@@ -542,4 +621,24 @@ test('access: Sales, Accounting and Site get 403 on every register route; with o
     assert.equal((await admin.req('PATCH', `/api/departments/${INST}`, { modules: mods })).status, 200);
   }
   assert.equal((await t1.req('GET', '/api/inst/clinics')).status, 200);
+  // review M10: Reception with Service calls off has no lookup and no clinic form
+  const recMods = (await admin.req('GET', '/api/me')).json.all_departments.find((x) => x.id === RECEPTION).modules;
+  assert.equal((await admin.req('PATCH', `/api/departments/${RECEPTION}`, { modules: recMods.filter((m) => m !== 'inst_intake') })).status, 200);
+  try {
+    assert.equal((await rec.req('GET', '/api/inst/lookup?q=clinic')).status, 403);
+    assert.equal((await rec.req('POST', '/api/inst/clinics', { name: unique('Off'), force: true })).status, 403);
+    // and with every Installation tool off, nobody (the coordinator and CEO included) reaches the register
+    assert.equal((await admin.req('PATCH', `/api/departments/${INST}`, { modules: mods.filter((m) => !m.startsWith('inst_')) })).status, 200);
+    try {
+      for (const who of [admin, c.ceo, t1]) {
+        assert.equal((await who.req('GET', '/api/inst/clinics')).status, 403);
+        assert.equal((await who.req('GET', '/api/inst/lookup?q=clinic')).status, 403);
+      }
+    } finally {
+      assert.equal((await admin.req('PATCH', `/api/departments/${INST}`, { modules: mods })).status, 200);
+    }
+  } finally {
+    assert.equal((await admin.req('PATCH', `/api/departments/${RECEPTION}`, { modules: recMods })).status, 200);
+  }
+  assert.equal((await rec.req('GET', '/api/inst/lookup?q=clinic')).status, 200);
 });

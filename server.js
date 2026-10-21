@@ -2363,7 +2363,7 @@ const DATE_WORD = { install_date: 'install date', handover_date: 'handover date'
 const DEVICE_ENUMS = {
   supplied_by: ['mkroots', 'other_company', 'clinic', 'unknown'], channel: ['agent', 'direct', 'second_hand', 'unknown'], installed_by: ['mkroots', 'agent', 'other', 'unknown'],
   power_protection: ['stabiliser', 'ups', 'both', 'none', 'unknown'], earthing_checked: ['yes', 'no', 'unknown'], water_source: ['mains', 'distilled', 'ro', 'bottle', 'none', 'unknown'],
-  service_by: ['mkroots', 'agent', 'either'],
+  service_by: ['mkroots', 'agent', 'other_company', 'either', 'unknown'],
 };
 const COUNTER_KINDS = ['hours', 'cycles', 'exposures'];
 const OPEN_JOB = `status NOT IN ('done','closed_unsigned','declined','cancelled')`;
@@ -2527,6 +2527,7 @@ function validateDevice(b0, { mode = 'manual', fixed = {}, clinic = null, curren
   else if (b.parent_id !== undefined && b.parent_id !== null && b.parent_id !== '') {
     const p = q.get(`SELECT id, clinic_id, parent_id FROM inst_devices WHERE id=? AND ${LIVE_DEVICE}`, int(b.parent_id));
     if (!p || p.clinic_id !== clinic.id || p.parent_id || (current && p.id === current.id)) bad('Choose a main device at this clinic.');
+    if (current && q.get(`SELECT 1 FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE}`, current.id)) bad('A device with sub-devices cannot be a sub-device.');
     parent = p.id;
   }
   row.parent_id = parent;
@@ -2581,8 +2582,11 @@ function validateWarranty(b0, device, { mode = 'manual', current = null } = {}) 
   if (basis === 'manual') {
     start = instDate(get('start_date'), 'Warranty start', { future: true });
     if (start && start > addMonths(localDay(), 12)) bad('The warranty start is more than a year away.');
-  } else if (basis === 'activation') start = activatedOn;
-  else start = device[BASIS_COL[basis]] || null;
+  } else {
+    // review M5: a start typed for a warranty that counts from a device date (or the activation) is refused, never silently dropped
+    if (b.start_date !== undefined && b.start_date !== null && String(b.start_date).trim() !== '') bad("Choose 'A date I type' to type the start.");
+    start = basis === 'activation' ? activatedOn : device[BASIS_COL[basis]] || null;
+  }
   // the typed end: sent now, or kept from before when the months were never given (an end copied from the certificate)
   const typed = b.end_date !== undefined ? b.end_date : current && months == null ? current.end_date : null;
   let end = instDate(typed, 'Warranty end', { future: true });
@@ -2793,6 +2797,12 @@ route('GET', '/api/inst/devices/new-defaults', (ctx) => {
     categories: [...cats.values()].filter((x) => x.active).map((x) => ({ key: x.key, label: x.label, xray: x.xray, service_months: x.service_months, needs: x.needs })),
     rooms: INST_ROOMS, site_needs: SITE_NEEDS, statuses: ['planned', 'delivered', 'in_use', 'out_of_service', 'at_agent'].map((k) => ({ key: k, label: DEVICE_STATUS[k] })),
     projects: clinic ? q.all(`SELECT p.id, p.name FROM inst_project_links l JOIN projects p ON p.id=l.project_id WHERE l.clinic_id=? ORDER BY p.id DESC`, clinic.id) : [],
+    // review M4: the main devices of the clinic a sub-device (a handpiece, a sensor) can hang under
+    main_devices: clinic ? q.all(`SELECT id, brand, model, room FROM inst_devices WHERE clinic_id=? AND parent_id IS NULL AND ${LIVE_DEVICE} AND status NOT IN ('removed','replaced') ORDER BY room COLLATE NOCASE, id`, clinic.id)
+      .map((x) => ({ id: x.id, no: deviceNo(x.id), label: `${deviceNo(x.id)} ${x.brand} ${x.model} (${x.room})`.replace(/\s+/g, ' ') })) : [],
+    // review M3: Replaced by… opens Add device pre-filled from the old device
+    replaces: (() => { const o = sp.get('replaces') ? deviceById(int(sp.get('replaces'))) : null;
+      return o && !o.voided_at && !o.merged_into ? { id: o.id, no: deviceNo(o.id), category: o.category, brand: o.brand, model: o.model, room: o.room, clinic_id: o.clinic_id } : null; })(),
   };
 });
 
@@ -2810,10 +2820,22 @@ route('POST', '/api/inst/devices', (ctx) => {
     const list = b.warranties === undefined || b.warranties === null ? [] : b.warranties;
     if (!Array.isArray(list) || list.length > 10) bad('Send at most 10 warranties.');
     const wrows = list.map((w) => validateWarranty(w, row));
+    // review M3 (6.12 Replaced by…): the new device and the old one's "Replaced by" are written together
+    let old = null, replaceReason = '';
+    if (b.replaces_id !== undefined && b.replaces_id !== null && b.replaces_id !== '') {
+      old = deviceById(int(b.replaces_id));
+      if (!old || old.voided_at || old.merged_into || old.status === 'replaced') bad('Choose the device it replaces.');
+      replaceReason = reasonOf(b.replace_reason);
+    }
     const t = now();
     const id = insertRow('inst_devices', { ...row, clinic_id: cl.id, project_id: projectId, ...dup, source: 'manual', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
     const cca = str(b.client_created_at, 40) || null;
-    deviceEvent(id, 'added', { user: u, client_created_at: cca, note: dup.possible_dup_of ? `Possible duplicate of ${deviceNo(dup.possible_dup_of)}: ${dup.possible_dup_reason}` : '' });
+    deviceEvent(id, 'added', { user: u, client_created_at: cca, note: dup.possible_dup_of ? `Possible duplicate of ${deviceNo(dup.possible_dup_of)}: ${dup.possible_dup_reason}` : old ? `Replaces ${deviceNo(old.id)}` : '' });
+    if (old) {
+      const set = { status: 'replaced', status_note: replaceReason, replaced_by_id: id, updated_by: u.id, updated_at: stampAfter(old.updated_at) };
+      updateRow('inst_devices', old.id, set);
+      deviceEvent(old.id, 'replaced', { user: u, detail: diffOf(old, { ...old, ...set }, ['status', 'replaced_by_id']), note: `Replaced by ${deviceNo(id)}: ${replaceReason}` });
+    }
     for (const w of wrows) {
       const wid = insertRow('inst_warranties', { ...w, device_id: id, status: 'active', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
       deviceEvent(id, 'warranty_added', { user: u, detail: { warranty_id: wid, kind: w.kind, basis: w.basis, start_date: w.start_date, months: w.months, end_date: w.end_date } });
@@ -2960,13 +2982,18 @@ route('POST', '/api/inst/devices/:id/move', (ctx) => {
   const from = clinicById(dv.clinic_id), t = stampAfter(dv.updated_at);
   tx(() => {
     const set = { clinic_id: to.id, room, updated_by: u.id, updated_at: t };
-    if (to.id !== dv.clinic_id) set.parent_id = null; // a main device at the old clinic is no longer its parent
+    if (to.id !== dv.clinic_id) {
+      set.parent_id = null; // a main device at the old clinic is no longer its parent
+      // review M1 (4.1): the project stays only if it is linked to the new clinic too
+      if (dv.project_id && !q.get(`SELECT 1 FROM inst_project_links WHERE project_id=? AND clinic_id=?`, dv.project_id, to.id)) set.project_id = null;
+    }
     updateRow('inst_devices', dv.id, set);
-    deviceEvent(dv.id, 'moved', { user: u, detail: diffOf(dv, { ...dv, ...set }, ['clinic_id', 'room']),
+    deviceEvent(dv.id, 'moved', { user: u, detail: diffOf(dv, { ...dv, ...set }, ['clinic_id', 'room', 'parent_id', 'project_id']),
       note: `From ${clinicNo(from.id)} ${from.name} (${dv.room}) to ${clinicNo(to.id)} ${to.name} (${room}): ${reason}` });
-    if (to.id !== dv.clinic_id) for (const s of q.all(`SELECT id FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE}`, dv.id)) {
-      q.run(`UPDATE inst_devices SET clinic_id=?, updated_at=? WHERE id=?`, to.id, t, s.id);
-      deviceEvent(s.id, 'moved', { user: u, detail: { clinic_id: { old: dv.clinic_id, new: to.id } }, note: `Moved with ${deviceNo(dv.id)}: ${reason}` });
+    if (to.id !== dv.clinic_id) for (const s of q.all(`SELECT id, project_id FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE}`, dv.id)) {
+      const keepProject = !s.project_id || !!q.get(`SELECT 1 FROM inst_project_links WHERE project_id=? AND clinic_id=?`, s.project_id, to.id);
+      q.run(`UPDATE inst_devices SET clinic_id=?, project_id=?, updated_at=? WHERE id=?`, to.id, keepProject ? s.project_id : null, t, s.id);
+      deviceEvent(s.id, 'moved', { user: u, detail: { clinic_id: { old: dv.clinic_id, new: to.id }, ...(keepProject ? {} : { project_id: { old: s.project_id, new: null } }) }, note: `Moved with ${deviceNo(dv.id)}: ${reason}` });
     }
   });
   const cat = q.get(`SELECT xray FROM inst_categories WHERE key=?`, dv.category);
@@ -2994,6 +3021,8 @@ route('POST', '/api/inst/devices/:id/void', (ctx) => {
   const dv = deviceForWrite(int(ctx.params.id)), reason = reasonOf(ctx.body.reason);
   const j = q.get(`SELECT j.id FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? AND jd.removed_at IS NULL AND j.${OPEN_JOB} ORDER BY j.id LIMIT 1`, dv.id);
   if (j) throw new HttpError(409, `This device is on an open job (${jobNo(j.id)}).`);
+  // review M7: its sub-devices may be real (a handpiece on a wrongly entered chair), so they are dealt with first, one by one (6.12)
+  if (q.get(`SELECT 1 FROM inst_devices WHERE parent_id=? AND ${LIVE_DEVICE}`, dv.id)) throw new HttpError(409, 'Move or void its sub-devices first.');
   tx(() => {
     const t = stampAfter(dv.updated_at);
     updateRow('inst_devices', dv.id, { voided_by: u.id, voided_at: t, void_reason: reason, updated_by: u.id, updated_at: t });
@@ -3011,16 +3040,24 @@ route('POST', '/api/inst/devices/:id/merge', (ctx) => {
   const into = deviceById(int(b.into_id));
   if (!into || into.voided_at || into.merged_into) bad('Choose the device to keep.');
   if (into.id === dv.id) bad('Choose another device to keep.');
+  // review I1: a device is never its own parent or descendant (sub-devices are one level, under a main device of the same clinic)
+  if (into.parent_id === dv.id) bad('A device cannot be merged into one of its own sub-devices. Merge the sub-device into it instead.');
   const reason = reasonOf(b.reason);
   tx(() => {
     const t = now();
     q.run(`UPDATE inst_warranties SET device_id=?, updated_by=?, updated_at=? WHERE device_id=?`, into.id, u.id, t, dv.id);
+    // the merged device's sub-devices move under the kept one only when it is a main device at the same clinic; otherwise they stand alone
+    const adopt = into.parent_id == null && into.clinic_id === dv.clinic_id;
+    for (const s of q.all(`SELECT id FROM inst_devices WHERE parent_id=?`, dv.id)) {
+      q.run(`UPDATE inst_devices SET parent_id=?, updated_at=? WHERE id=?`, adopt ? into.id : null, t, s.id);
+      deviceEvent(s.id, 'edited', { user: u, detail: { parent_id: { old: dv.id, new: adopt ? into.id : null } },
+        note: adopt ? `Now under ${deviceNo(into.id)}: ${deviceNo(dv.id)} was merged into it` : `No longer a sub-device: ${deviceNo(dv.id)} was merged into ${deviceNo(into.id)}` });
+    }
     for (const jd of q.all(`SELECT jd.job_id FROM inst_job_devices jd JOIN inst_jobs j ON j.id=jd.job_id WHERE jd.device_id=? AND jd.removed_at IS NULL AND j.${OPEN_JOB}`, dv.id)) {
       q.run(`INSERT OR IGNORE INTO inst_job_devices (job_id, device_id, note, added_by, added_at) VALUES (?,?,?,?,?)`, jd.job_id, into.id, `Merged from ${deviceNo(dv.id)}`, u.id, t);
       q.run(`UPDATE inst_job_devices SET removed_by=?, removed_at=?, note=? WHERE job_id=? AND device_id=?`, u.id, t, `Merged into ${deviceNo(into.id)}`, jd.job_id, dv.id);
     }
     q.run(`UPDATE inst_alert_items SET device_id=? WHERE device_id=? AND alert_id IN (SELECT id FROM inst_alerts WHERE status='open')`, into.id, dv.id);
-    q.run(`UPDATE inst_devices SET parent_id=?, updated_at=? WHERE parent_id=?`, into.id, t, dv.id);
     q.run(`UPDATE inst_devices SET possible_dup_of=NULL, possible_dup_reason='' WHERE id=? AND possible_dup_of=?`, into.id, dv.id); // decided
     updateRow('inst_devices', dv.id, { merged_into: into.id, updated_by: u.id, updated_at: stampAfter(dv.updated_at) });
     deviceEvent(dv.id, 'merged', { user: u, note: `Merged into ${deviceNo(into.id)}: ${reason}`, detail: { merged_into: { old: null, new: into.id } } });
