@@ -401,3 +401,71 @@ test('the approval card: the words of the change, who else opened it, the gold r
   assert.ok(!JSON.stringify(view).includes('Secret price'));
   assert.equal(notes(d, ids.rec, `Plan approved: J-${jr}`)[0].body, 'Approved — to book');
 });
+
+// ---- fix round 1 (task-10-review.md)
+test('fix round 1 M3: "Already approved by …" carries the date once it is not today', async () => {
+  const { j } = await newJob();
+  const pl = await sendPlan(t1, j); await approved(ceo, pl);
+  sql(d, (x) => x.prepare('UPDATE inst_plans SET decided_at=? WHERE id=?').run(new Date(Date.now() - 3 * 864e5).toISOString(), pl));
+  const day = dmy(dayPlus(-3));
+  assert.equal((await admin.req('GET', `/api/inst/jobs/${j}`)).json.decided_line.startsWith(`Already approved by Chief Executive at ${day} `), true);
+  assert.match((await admin.req('GET', `/api/inst/jobs/${j}`)).json.decided_line, /\d{2}\/\d{2}\/\d{4} \d{2}:\d{2} (AM|PM)$/);
+  const again = await decide(admin, pl, APPROVE);
+  assert.match(again.json.error, new RegExp(`^Already approved by Chief Executive at ${day.replace(/\//g, '\\/')} \\d{2}:\\d{2} (AM|PM)\\.$`));
+});
+
+test('fix round 1 M6: a decision or a parts order sent twice with one item key is one decision, one request', async () => {
+  const { j } = await newJob();
+  const pl = await sendPlan(t1, j, { addPart: 'Filter' });
+  const key = { headers: { 'idempotency-key': uuid() } };
+  const a = await admin.req('POST', `/api/inst/plans/${pl}/decide`, APPROVE, key), b = await admin.req('POST', `/api/inst/plans/${pl}/decide`, APPROVE, key);
+  assert.deepEqual([a.status, b.status, b.json], [200, 200, a.json], 'the retry gets the first answer, not "Already approved by" yourself');
+  assert.equal(sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM inst_job_events WHERE job_id=? AND action='plan_approved'`).get(j).n), 1);
+  const filter = lineOf(j, 'Filter').id, okey = { headers: { 'idempotency-key': uuid() } };
+  const o1 = await t1.req('POST', `/api/inst/jobs/${j}/order-request`, { line_ids: [filter] }, okey), o2 = await t1.req('POST', `/api/inst/jobs/${j}/order-request`, { line_ids: [filter] }, okey);
+  assert.deepEqual([o1.status, o2.status, o2.json.request_id], [200, 200, o1.json.request_id]);
+  assert.equal(sql(d, (x) => x.prepare(`SELECT COUNT(*) n FROM requests WHERE title=?`).get(`Parts for J-${j} (Capital Dental): 1 item`).n), 1);
+});
+
+test('fix round 1 M7: only a real booking asks to book; 0, "1" and null approve only', async () => {
+  for (const book of [0, '1', null]) {
+    const { j } = await newJob(); const pl = await sendPlan(t1, j);
+    const r = await decide(admin, pl, { ...APPROVE, book });
+    assert.equal(r.status, 200, `${JSON.stringify(book)}: ${r.text}`);
+    assert.equal(job(j).status, 'approved');
+  }
+});
+
+test('fix round 1 M1: with Installation\'s Requests tool off, no order button and a plain 403 naming the tool', async () => {
+  const { j } = await newJob(); const pl = await sendPlan(t1, j); await approved(admin, pl);
+  const mods = sql(d, (x) => x.prepare('SELECT modules FROM departments WHERE id=?').get(INST).modules);
+  sql(d, (x) => x.prepare('UPDATE departments SET modules=? WHERE id=?').run(mods.split(',').filter((m) => m !== 'requests').join(','), INST));
+  try {
+    assert.equal((await t1.req('GET', `/api/inst/jobs/${j}`)).json.can.order, false);
+    const r = await t1.req('POST', `/api/inst/jobs/${j}/order-request`, { line_ids: [lineOf(j, 'Door seal').id] });
+    assert.deepEqual([r.status, r.json.error], [403, 'Switch on Requests for Installation in Setup to order parts.']);
+  } finally { sql(d, (x) => x.prepare('UPDATE departments SET modules=? WHERE id=?').run(mods, INST)); }
+  assert.equal((await t1.req('GET', `/api/inst/jobs/${j}`)).json.can.order, true);
+});
+
+test('fix round 1 M2: a newly approved version clears the "Not available" alert of a line it keeps and starts that line again', async () => {
+  const { j } = await newJob({ urgency: 5 });
+  const pl = await sendPlan(t1, j); await approved(admin, pl);
+  const seal = lineOf(j, 'Door seal').id;
+  assert.equal((await t1.req('PATCH', `/api/inst/job-lines/${seal}`, { state: 'unavailable', state_note: 'Discontinued' })).status, 200);
+  assert.equal(major(ids.admin, 'inst_line', seal), 1);
+  const ch = await sendPlan(t1, j, { addPart: 'Door seal (new model)' }); await approved(ceo, ch);
+  assert.deepEqual([line(seal).state, line(seal).state_note, major(ids.admin, 'inst_line', seal)], ['to_order', '', 0]);
+});
+
+test('fix round 1 M5: cancelling a job withdraws its waiting plan and clears its alerts', async () => {
+  const { j } = await newJob();
+  const pl = await sendPlan(t1, j); await approved(admin, pl);
+  const ch = await sendPlan(t1, j, { addPart: 'Pump' });
+  assert.equal(major(ids.ceo, 'inst_plan', ch), 1);
+  assert.equal((await admin.req('POST', `/api/inst/jobs/${j}/cancel`, { reason: 'The clinic closed' })).status, 200);
+  assert.deepEqual([plan(ch).status, plan(ch).decision_note, major(ids.ceo, 'inst_plan', ch)], ['withdrawn', 'Job cancelled', 0]);
+  const g = (await t1.req('GET', `/api/inst/jobs/${j}`)).json;
+  assert.deepEqual([g.tags.includes('Plan change waiting for approval'), g.plan_state.waiting_plan_id], [false, null]);
+  assert.equal((await decide(ceo, ch, APPROVE)).json.error, 'The plan changed — reload.');
+});

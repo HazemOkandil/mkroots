@@ -36,6 +36,24 @@ test('the Installation section is one block that ends before the next top-level 
   assert.ok(sec.includes("route('POST', '/api/inst/plans/:id/decide'") && sec.includes('function seedInstDemo()'), 'the plans and the demo seed are inside it');
   assert.ok(!sec.includes('ACCOUNTING MODULE'));
 });
+// Review M9: Installation code also lives outside its section (the requests, files and notifications sections). Each multi-line edit there sits
+// between "// >>> inst-edit" and "// <<< inst-edit"; no such block names an accounting table, and every other line outside the section that
+// names Installation code is a one-line edit that names none either.
+test('no Installation code outside its section touches an accounting table (the inst-edit blocks and the one-line edits)', () => {
+  const lines = SRC.split(/\r?\n/), sec = sectionText();
+  const first = SRC.slice(0, SRC.indexOf('// ===== INSTALLATION =====')).split(/\r?\n/).length - 1, last = first + sec.split(/\r?\n/).length - 1;
+  const INST = /\binst_[a-z]|\binst[A-Z][A-Za-z]*\b|\bsendRequest\b|\bINST_[A-Z_]+/;
+  let inBlock = false, blocks = 0;
+  lines.forEach((s, i) => {
+    if (i >= first && i < last) return;
+    if (/^\s*\/\/ >>> inst-edit/.test(s)) { assert.ok(!inBlock, `line ${i + 1}: blocks do not nest`); inBlock = true; blocks++; return; }
+    if (/^\s*\/\/ <<< inst-edit/.test(s)) { assert.ok(inBlock, `line ${i + 1}: a block ends that never began`); inBlock = false; return; }
+    if (inBlock || (!s.trimStart().startsWith('//') && INST.test(s))) assert.doesNotMatch(s, /\bacc_[a-z_]+/, `line ${i + 1}`);
+  });
+  assert.equal(inBlock, false, 'every block ends');
+  assert.ok(blocks >= 5, 'sendRequest, fileAccess, the file delete (two) and openableIds are marked');
+  assert.match(between(SRC, '// >>> inst-edit (', '// <<< inst-edit'), /function sendRequest\(/);
+});
 test('the Installation section never reads or writes accounting tables', () => {
   const sec = sectionText();
   assert.doesNotMatch(sec, /\bacc_[a-z_]+/);

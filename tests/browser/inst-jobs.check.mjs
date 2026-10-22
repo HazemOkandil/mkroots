@@ -187,6 +187,34 @@ test('a double tap on Approve sends one request', { timeout: 120000 }, async () 
   } finally { await page.close(); }
 });
 
+test('fix round 1 I1: revising a returned change starts from that change\'s own lines (an added part survives, edited)', { timeout: 120000 }, async () => {
+  const mona = await as(demo, 'ilead');
+  const j = await call({ urgency: 3, asks: ['Revise test'] });
+  await take(mona, j);
+  const v1 = await sendPlan(mona, j);
+  assert.equal((await admin.req('POST', `/api/inst/plans/${v1}/decide`, { decision: 'approve' })).status, 200);
+  const ch = await sendPlan(mona, j, { lines: [...(await mona.req('GET', `/api/inst/jobs/${j}`)).json.lines.map((l) => ({ line_id: l.id, kind: l.kind, text: l.text, qty: l.qty, unit: l.unit, part_no: l.part_no, source: l.source })),
+    { kind: 'part', text: 'RO cartridge', qty: 2, unit: 'piece', source: 'to_order' }] });
+  assert.equal((await admin.req('POST', `/api/inst/plans/${ch}/decide`, { decision: 'return', note: 'Make it 3' })).status, 200);
+  const page = await open({ width: 390, height: 844, mobile: true }, 'ilead');
+  try {
+    await go(page, `#/dept/${INST}/inst_jobs?item=${j}`, `!!document.querySelector('#app [data-act=inst-plan-form]')`);
+    await page.click('#app [data-act=inst-plan-form]');
+    await page.waitFor(`!!document.querySelector('#modal-root .inst-plan-form')`, 8000);
+    const rows = await page.eval(`[...document.querySelectorAll('#modal-root .inst-line-row')].map((r) => [r.querySelector('[data-f=text]').value, r.querySelector('[data-f=qty]') ? r.querySelector('[data-f=qty]').value : null, !!r.dataset.line])`);
+    assert.deepEqual(rows.find((r) => r[0] === 'RO cartridge'), ['RO cartridge', '2', false], 'the part the returned change added is there');
+    assert.ok(rows.filter((r) => r[0] !== 'RO cartridge').every((r) => r[2]), 'the lines it continued keep their live line');
+    await page.eval(`(() => { const r = [...document.querySelectorAll('#modal-root .inst-line-row')].find((x) => x.querySelector('[data-f=text]').value === 'RO cartridge'); r.querySelector('[data-f=qty]').value = '3'; })()`);
+    await page.click('#modal-root .inst-plan-form [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root .inst-plan-form')`, 10000);
+    const v3 = sql(demo, (x) => x.prepare('SELECT * FROM inst_plans WHERE job_id=? ORDER BY version DESC LIMIT 1').get(j));
+    const snap = JSON.parse(v3.lines_snapshot);
+    assert.deepEqual([v3.version, v3.status, snap.find((l) => l.text === 'RO cartridge').qty], [3, 'sent', 3]);
+    assert.ok(snap.filter((l) => l.text !== 'RO cartridge').every((l) => l.line_id), 'nothing approved is silently dropped');
+    assert.deepEqual(errors(page), []);
+  } finally { await page.close(); }
+});
+
 test('a double tap on "I\'ll take this" sends one request', { timeout: 120000 }, async () => {
   const j = await call({ urgency: 5, asks: ['Double tap test'] });
   const page = await open({ width: 390, height: 844, mobile: true }, 'ilead');

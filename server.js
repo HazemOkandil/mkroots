@@ -4189,7 +4189,7 @@ function jobFull(u, j) {
   // the other approver was faster (5.4): who decided the newest decided version, and when
   const lastDecided = planRows.find((p) => p.decided_by && ['approved', 'returned', 'declined'].includes(p.status));
   const decidedLine = over && !waitingPlan && lastDecided && lastDecided.decided_by !== u.id && lastDecided.author_id !== u.id
-    ? `Already ${lastDecided.status} by ${whoName(lastDecided.decided_by)} at ${clock12(lastDecided.decided_at)}` : '';
+    ? `Already ${lastDecided.status} by ${whoName(lastDecided.decided_by)} at ${whenAt(lastDecided.decided_at)}` : '';
   const writesPlan = (eng || over) && !planRefusal(u, j);
   const checkerAway = !!checker && !(checker.active && checker.department_id === instHomeId());
   const [seen] = withSeen(u, 'inst_job', [j], instJobSeen);
@@ -4216,7 +4216,7 @@ function jobFull(u, j) {
       ask: open && (over || (eng && j.taken_by === u.id && (j.status === 'checking' || j.status === 'returned'))), cancel: over && (JOB_MOVES[j.status] || []).includes('cancelled'),
       decline: over && j.status === 'new', again: !open, for_caller: j.from_department_id != null, oversee: over,
       plan: writesPlan, first_plan: writesPlan && !j.approved_plan_id, withdraw: !!(waitingPlan && waitingPlan.author_id === u.id),
-      lines: (eng || over) && open && !!j.approved_plan_id, order: (eng || over) && open && !!j.approved_plan_id && !!instOrderDept() },
+      lines: (eng || over) && open && !!j.approved_plan_id, order: (eng || over) && open && !!j.approved_plan_id && !!instOrderDept() && deptMods(instHomeId()).includes('requests') },
   };
 }
 // Opening the job page records "opened" for this person's unread notifications of the job and of its plans, bookings, visits and lines
@@ -4579,6 +4579,8 @@ route('POST', '/api/inst/jobs/:id/cancel', (ctx) => {
     if (!moveJob(j, 'cancelled', { set: { cancel_reason: reason, sender_note: note || j.sender_note, cancelled_by: u.id, cancelled_at: t } })) throw new HttpError(409, 'This job changed; reload.');
     q.run(`UPDATE inst_visits SET status='cancelled', cancel_reason=?, updated_at=? WHERE job_id=? AND status='booked' AND started_at IS NULL AND reported_at IS NULL`, `Job cancelled: ${reason}`, t, j.id);
     clearMajor('inst_job', j.id);
+    // Task 10 review M5: a plan still waiting for approval ends with the job (withdrawn, "Job cancelled"); its alerts clear just below
+    q.run(`UPDATE inst_plans SET status='withdrawn', decided_at=?, decision_note='Job cancelled' WHERE job_id=? AND status='sent'`, t, j.id);
     for (const p of q.all(`SELECT id FROM inst_plans WHERE job_id=?`, j.id)) { clearMajor('inst_plan', p.id); clearMajor('inst_book', p.id); }
     for (const v of q.all(`SELECT id FROM inst_visits WHERE job_id=?`, j.id)) clearMajor('inst_visit', v.id);
     for (const l of q.all(`SELECT id FROM inst_job_lines WHERE job_id=?`, j.id)) clearMajor('inst_line', l.id);
@@ -4929,6 +4931,9 @@ function applyVersion(p, j, u, t) {
       const set = {};
       for (const f of ['text', 'qty', 'unit', 'part_no', 'device_id', 'source']) if ((cur[f] ?? null) !== (l[f] ?? (f === 'part_no' || f === 'source' ? '' : null))) set[f] = l[f] ?? (f === 'part_no' || f === 'source' ? '' : null);
       if (cur.state === 'not_needed') { set.state = firstLineState(l.kind, l.source); set.state_note = ''; }
+      // review M2 (ruling, §14.9): the approved version is the answer to "Not available": the line starts again and its alert clears
+      if (cur.state === 'unavailable') { set.state = firstLineState(l.kind, l.source); set.state_note = ''; }
+      clearMajor('inst_line', cur.id);
       if (!Object.keys(set).length) return;
       updateRow('inst_job_lines', cur.id, { ...set, plan_id: p.id, updated_by: u.id, updated_at: t });
       const said = Object.keys(set).filter((f) => f !== 'state_note').map((f) => `${f === 'qty' ? 'quantity' : f.replace('_', ' ')} ${cur[f] ?? '—'} → ${set[f] ?? '—'}`).join(', ');
@@ -5035,27 +5040,32 @@ route('POST', '/api/inst/plans/:id/withdraw', (ctx) => {
 route('POST', '/api/inst/plans/:id/decide', (ctx) => {
   const u = ctx.user, b = ctx.body || {};
   if (!instAdmin(u)) { if (jobsAccess(u)) forbid(ONLY_OVER); forbid(INST_NO_TOOL); }
-  const p0 = planOf(int(ctx.params.id)) || notFound('Plan not found.');
-  const decision = b.decision;
-  if (!['approve', 'return', 'decline'].includes(decision)) bad('Choose approve, return or decline.');
-  if (p0.author_id === u.id) forbid(decision === 'approve' ? 'You cannot approve your own plan.' : 'You cannot return or decline your own plan. Withdraw it instead.');
-  // decided already (or replaced): say so before asking for anything more
-  const lost = (p) => { const who = p.decided_by ? whoName(p.decided_by) : ''; return new HttpError(409, ['approved', 'returned', 'declined'].includes(p.status) && who ? `Already ${p.status} by ${who} at ${clock12(p.decided_at)}.` : PLAN_CHANGED); };
-  if (p0.status !== 'sent') throw lost(p0);
-  const note = str(b.note, 1000), senderNote = str(b.sender_note, 500);
-  if (decision === 'return' && !note) bad('Write a note for the engineer.');
-  if (decision === 'decline' && !note) bad('Say why the plan is declined.');
-  if (decision === 'approve' && b.book !== undefined && b.book !== null && b.book !== false) {
-    if (u.role !== 'admin') bad('Only the coordinator books the visit.');
-    bad('Booking arrives with visits.'); // Task 11: bookVisit() in this same transaction
-  }
-  const mails = [];
-  tx(() => {
+  // review M6: with an item key, a retried decision gets its first answer back (idem); everything below runs in idem's transaction
+  return idem(ctx, 'inst_plan', () => {
+    const p0 = planOf(int(ctx.params.id)) || notFound('Plan not found.');
+    const decision = b.decision;
+    if (!['approve', 'return', 'decline'].includes(decision)) bad('Choose approve, return or decline.');
+    if (p0.author_id === u.id) forbid(decision === 'approve' ? 'You cannot approve your own plan.' : 'You cannot return or decline your own plan. Withdraw it instead.');
+    // decided already (or replaced): say so before asking for anything more; the time carries its date once it is not today (review M3)
+    const lost = (p) => { const who = p.decided_by ? whoName(p.decided_by) : ''; return new HttpError(409, ['approved', 'returned', 'declined'].includes(p.status) && who ? `Already ${p.status} by ${who} at ${whenAt(p.decided_at)}.` : PLAN_CHANGED); };
+    if (p0.status !== 'sent') throw lost(p0);
+    const note = str(b.note, 1000), senderNote = str(b.sender_note, 500);
+    if (decision === 'return' && !note) bad('Write a note for the engineer.');
+    if (decision === 'decline' && !note) bad('Say why the plan is declined.');
+    // review M7: only a real booking (true, or the booking's own object) asks to book; 0, "1", null and the like approve only
+    if (decision === 'approve' && (b.book === true || (b.book !== null && typeof b.book === 'object' && !Array.isArray(b.book)))) {
+      if (u.role !== 'admin') bad('Only the coordinator books the visit.');
+      bad('Booking arrives with visits.'); // Task 11: bookVisit() in this same transaction
+    }
+    const mails = [];
     const t = now(), status = { approve: 'approved', return: 'returned', decline: 'declined' }[decision];
     // step 1: exactly one decision counts
     const won = Number(q.run(`UPDATE inst_plans SET status=?, decided_by=?, decided_at=?, decision_note=?, sender_note=?, warranty_changed_ack=?, warranty_edits_ack=?, agent_only_ack=?
       WHERE id=? AND status='sent'`, status, u.id, t, note, decision === 'decline' ? senderNote : '', flag(b.warranty_changed_ack), flag(b.warranty_edits_ack), flag(b.agent_only_ack), p0.id).changes);
     if (!won) throw lost(planOf(p0.id));
+    // the R1 order (review M4): both approvers' alerts for this plan clear before any notification of this decision (a refused tick rolls it back)
+    clearMajor('inst_plan', p0.id);
+    const done = () => ({ body: { id: p0.id, ok: true, status: planOf(p0.id).status }, after: () => sendLater(mails) });
     const j = instJob(p0.job_id), p = planOf(p0.id), first = !j.approved_plan_id, cl = clinicById(j.clinic_id), link = instLink.job(j.id);
     if (JOB_FINAL.includes(j.status)) throw new HttpError(409, 'This job is finished.');
     if (j.current_plan_id !== p.id) throw new HttpError(409, PLAN_CHANGED);
@@ -5082,8 +5092,7 @@ route('POST', '/api/inst/plans/:id/decide', (ctx) => {
       }
       // step 7: the version reaches the live list, in this transaction
       applyVersion(p, instJob(j.id), u, t);
-      // step 8, the R1 order: both approvers' alerts for this plan clear first, then the news
-      clearMajor('inst_plan', p.id);
+      // step 8: the news (the plan's alerts were cleared right after the decision won)
       const nj = instJob(j.id), sender = senderOf(nj);
       if (author) keepMail(mails, instNotify([author.id], 'inst_plan', `Plan approved: ${jobNo(j.id)}`, `Approved by ${u.name} · ${nj.status === 'done' ? 'Done — solved by phone' : JOB_BASE[nj.status]}`, link, u.id, { deferEmail: true, entity: ['inst_plan', p.id] }));
       if (sender && (!author || sender.id !== author.id)) tellSender(nj, `Plan approved: ${jobNo(j.id)}`, callNoteText(nj), u, mails);
@@ -5095,14 +5104,13 @@ route('POST', '/api/inst/plans/:id/decide', (ctx) => {
       // step 9
       jobEvent(j.id, 'plan_approved', { user: u, note: `Version ${p.version}${first ? '' : ' (a change)'}` });
       log(u, 'inst_plan_approved', { entity_type: 'inst_plan', entity_id: p.id, department_id: instHomeId(), detail: `${jobNo(j.id)} version ${p.version}` });
-      return;
+      return done();
     }
     // return or decline: only this version (a first plan moves the job); the live list is never touched
     if (first) {
       const set = decision === 'decline' ? { cancel_reason: note, sender_note: senderNote, cancelled_by: u.id, cancelled_at: t } : {};
       if (!moveJob(j, decision === 'return' ? 'returned' : 'declined', { guardFrom: 'awaiting_approval', set })) throw new HttpError(409, 'This job changed; reload.');
     } else q.run(`UPDATE inst_jobs SET current_plan_id=approved_plan_id, updated_at=? WHERE id=?`, t, j.id);
-    clearMajor('inst_plan', p.id);
     if (decision === 'return') {
       // the author (urgent); every engineer when the author is no longer active in Installation
       const here = author && author.active && (isOversight(author) || author.department_id === instHomeId());
@@ -5113,9 +5121,8 @@ route('POST', '/api/inst/plans/:id/decide', (ctx) => {
     }
     jobEvent(j.id, decision === 'return' ? 'plan_returned' : 'plan_declined', { user: u, note: `Version ${p.version}: ${note}` });
     log(u, decision === 'return' ? 'inst_plan_returned' : 'inst_plan_declined', { entity_type: 'inst_plan', entity_id: p.id, department_id: instHomeId(), detail: `${jobNo(j.id)} version ${p.version}: ${note}` });
+    return done();
   });
-  sendLater(mails);
-  return { id: p0.id, ok: true, status: planOf(p0.id).status };
 });
 
 // PATCH /api/inst/job-lines/:id (Eng, Over): logistics only (state, supplier, expected date, note). "Not available" needs a reason and alerts the
@@ -5159,24 +5166,26 @@ route('PATCH', '/api/inst/job-lines/:id', (ctx) => {
 // are those of every request.
 route('POST', '/api/inst/jobs/:id/order-request', (ctx) => {
   const u = ctx.user; instJobs(u);
-  const j = instJob(int(ctx.params.id)), b = ctx.body || {};
-  if (JOB_FINAL.includes(j.status)) throw new HttpError(409, 'This job is finished.');
-  if (!j.approved_plan_id) throw new HttpError(409, 'Order parts once the plan is approved.');
-  if (!Array.isArray(b.line_ids) || !b.line_ids.length || b.line_ids.length > 60) bad('Choose the parts to order.');
-  const ids = [...new Set(b.line_ids.map(int))];
-  const lines = ids.map((id) => (id ? q.get(`SELECT * FROM inst_job_lines WHERE id=? AND job_id=? AND kind='part'`, id, j.id) : null));
-  if (lines.some((l) => !l || l.request_id || !['needed', 'to_order', 'unavailable'].includes(l.state))) bad('Choose parts of this job that are not ordered yet.');
-  const to = instOrderDept(); if (!to) throw new HttpError(409, 'Choose where parts orders go in Setup → Installation.');
-  const author = userRow(planOf(j.approved_plan_id).author_id), home = instHomeId();
-  const sender = author && author.active && (isOversight(author) || author.department_id === home) ? q.get(`SELECT * FROM users WHERE id=?`, author.id) : u;
-  const cl = clinicById(j.clinic_id), n = lines.length;
-  const title = `Parts for ${jobNo(j.id)} (${cl.name}): ${n} item${n === 1 ? '' : 's'}`;
-  const details = lines.map((l) => [l.text, l.part_no, `${l.qty ?? ''} ${l.unit || ''}`.trim(), l.device_id ? `for ${deviceNo(l.device_id)}` : ''].filter(Boolean).join(' · ')).join('\n');
-  const pr = j.project_id ? q.get(`SELECT id, department_id, archived FROM projects WHERE id=?`, j.project_id) : null;
-  let mail = null;
-  const rid = tx(() => {
+  // review M6: with an item key a retried order gets its first answer back, and one request is sent
+  return idem(ctx, 'inst_order', () => {
+    const j = instJob(int(ctx.params.id)), b = ctx.body || {};
+    if (JOB_FINAL.includes(j.status)) throw new HttpError(409, 'This job is finished.');
+    if (!j.approved_plan_id) throw new HttpError(409, 'Order parts once the plan is approved.');
+    // review M1: the order is an ordinary request from Installation, so Installation's own Requests tool must be on
+    if (!deptMods(instHomeId()).includes('requests')) forbid('Switch on Requests for Installation in Setup to order parts.');
+    if (!Array.isArray(b.line_ids) || !b.line_ids.length || b.line_ids.length > 60) bad('Choose the parts to order.');
+    const ids = [...new Set(b.line_ids.map(int))];
+    const lines = ids.map((id) => (id ? q.get(`SELECT * FROM inst_job_lines WHERE id=? AND job_id=? AND kind='part'`, id, j.id) : null));
+    if (lines.some((l) => !l || l.request_id || !['needed', 'to_order', 'unavailable'].includes(l.state))) bad('Choose parts of this job that are not ordered yet.');
+    const to = instOrderDept(); if (!to) throw new HttpError(409, 'Choose where parts orders go in Setup → Installation.');
+    const author = userRow(planOf(j.approved_plan_id).author_id), home = instHomeId();
+    const sender = author && author.active && (isOversight(author) || author.department_id === home) ? q.get(`SELECT * FROM users WHERE id=?`, author.id) : u;
+    const cl = clinicById(j.clinic_id), n = lines.length;
+    const title = `Parts for ${jobNo(j.id)} (${cl.name}): ${n} item${n === 1 ? '' : 's'}`;
+    const details = lines.map((l) => [l.text, l.part_no, `${l.qty ?? ''} ${l.unit || ''}`.trim(), l.device_id ? `for ${deviceNo(l.device_id)}` : ''].filter(Boolean).join(' · ')).join('\n');
+    const pr = j.project_id ? q.get(`SELECT id, department_id, archived FROM projects WHERE id=?`, j.project_id) : null;
     const r = sendRequest(sender, { from: home, to, title, details, urgency: j.urgency, project_id: pr && pr.department_id === home && !pr.archived ? pr.id : null }, { deferEmail: true });
-    mail = r.mail; const t = now(), id = Number(r.id);
+    const mail = r.mail, t = now(), id = Number(r.id);
     for (const l of lines) {
       q.run(`UPDATE inst_job_lines SET state='to_order', request_id=?, updated_by=?, updated_at=? WHERE id=?`, id, u.id, t, l.id);
       if (l.state !== 'to_order') jobEvent(j.id, 'line_state', { user: u, note: `${l.text}: ${STATE_WORD[l.state]} → To order`, detail: { line_id: l.id, from: l.state, to: 'to_order' } });
@@ -5184,10 +5193,8 @@ route('POST', '/api/inst/jobs/:id/order-request', (ctx) => {
     }
     q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
     jobEvent(j.id, 'parts_ordered', { user: u, note: `${title} → ${deptName(to)}${sender.id !== u.id ? ` (sent as ${sender.name})` : ''}`, detail: { request_id: id, line_ids: ids } });
-    return id;
+    return { body: { id, ok: true, request_id: id }, after: () => sendLater([mail]) };
   });
-  if (mail) sendLater([mail]);
-  return { ok: true, request_id: rid };
 });
 
 // ---- the Installation demo (spec 12.2 T3, R-5, R-13): only with `--demo --inst-demo`, once (inst_demo_v1). Plain --demo and every 1.2 test see none
@@ -5296,11 +5303,13 @@ instLinkAll();
 function fileAccess(user, f) {
   if (isOversight(user)) return true;
   if (f.kind === 'document') return deptMods(user.department_id).includes('documents') && (f.department_id == null || f.department_id === user.department_id); // A5
+  // >>> inst-edit
   // Installation 1.6 (spec 11.3 change 4, R-6), before the department rule: (a) a paper attached to an Installation record opens for Installation's
   // people (the coordinator and CEO above, the engineers), and for Reception only its own upload to its own call (the department rule); (b) a
   // project paper opens, read-only, for the engineers who may read that project's summary (serveFile records the opening in Seen by).
   if (liveLinkOf(f.id)) return paperPeople(user) || (f.kind === 'submission' && f.department_id != null && f.department_id === user.department_id);
   if (f.kind === 'paper' && f.project_id) { const p = q.get(`SELECT * FROM projects WHERE id=?`, f.project_id); if (p && instReadsAll(p) && canSeeInstProject(user, p)) return true; }
+  // <<< inst-edit
   if (f.department_id === user.department_id) return true;
   // 17.11: the done file of a request is also open to both departments of that request (and to no one else)
   return f.kind === 'submission' && user.department_id != null && !!q.get(`SELECT id FROM requests WHERE done_file_id=? AND status='done' AND (from_department_id=? OR to_department_id=?)`, f.id, user.department_id, user.department_id);
@@ -5409,18 +5418,22 @@ route('DELETE', '/api/files/:id', (ctx) => {
   const f = q.get(`SELECT * FROM files WHERE id=?`, int(ctx.params.id)) || notFound('File not found.');
   if (!(isOversight(ctx.user) || f.uploaded_by === ctx.user.id)) forbid();
   if (ctx.user.role !== 'admin' && q.get(`SELECT id FROM submissions WHERE file_id=? AND status='verified'`, f.id)) throw new HttpError(409, 'This file is evidence for a verified submission and cannot be deleted. Ask the coordinator if it really must go.');
+  // >>> inst-edit
   // Installation 1.6 (spec 11.3 change 5): a paper attached to an Installation record is the coordinator's to delete (its link row stays, with the name)
   const inst = liveLinkOf(f.id);
   if (inst && ctx.user.role !== 'admin') throw new HttpError(409, `This paper is attached to ${instEntityLabel(inst.entity_type, inst.entity_id)}. Unlink it first, or ask the coordinator.`);
   // review M-4: the coordinator's delete of such a paper links its note to the record it was attached to (no department Papers tab lists it);
   // with the tools off, no link
   const instHref = inst ? (instLink.register(inst.entity_type === 'device' || inst.entity_type === 'clinic' ? `${inst.entity_type}=${inst.entity_id}` : 'papers=all') || '') : null;
+  // <<< inst-edit
   q.run(`DELETE FROM files WHERE id=?`, f.id); fs.rm(path.join(UPLOAD_DIR, f.stored_name), () => {});
   log(ctx.user, 'file_deleted', { entity_type: 'file', entity_id: f.id, department_id: f.department_id, project_id: f.project_id, detail: f.title || f.original_name });
   // C7 (Task A4): the person who uploaded it (when someone else removed it) and the people who were told about the upload. A submission's or
   // request's own file is the uploader's own business: only they are told, and only when someone else removed it.
   const label = f.title || f.original_name, by = `by ${ctx.user.name}`;
+  // >>> inst-edit
   if (instHref !== null) notify([f.uploaded_by, ...oversightIds(), ...instPeople()], 'paper', `Paper removed: ${label}`, `${by} · it was attached to ${instEntityLabel(inst.entity_type, inst.entity_id)}`, instHref, ctx.user.id);
+  // <<< inst-edit
   else if (f.kind === 'paper') notify([f.uploaded_by, ...oversightIds(), ...deptHeads(f.department_id)], 'paper', `Paper removed: ${label}`, by, paperLink(f.department_id, f.project_id), ctx.user.id);
   else if (f.kind === 'document') notify([f.uploaded_by, ...docPeople(f.department_id)], 'document', `Document removed: ${label}`, by, docLink(f.department_id), ctx.user.id);
   else notify([f.uploaded_by], 'file_removed', `Your file was removed: ${label}`, by, f.project_id ? `#/project/${f.project_id}/tasks` : '#/', ctx.user.id);
@@ -5428,6 +5441,7 @@ route('DELETE', '/api/files/:id', (ctx) => {
 });
 
 // ---------------------------------------------------------------- cross-department requests
+// >>> inst-edit (Installation code outside its section: tests/unit/inst-section.test.mjs checks that no such block touches an accounting table)
 // sendRequest(user, {from, to, title, details, urgency, project_id, tag}, {deferEmail, system}) -> {id, mail?}: the one way a request is sent
 // (Installation spec 11.3, 1.2 change 3; ruling F30). POST /api/requests calls it with {} and keeps exactly its 1.2 checks, writes and
 // notifications (tests/api/requests.test.mjs, pinned by tests/unit/inst-section.test.mjs). Installation sends its parts orders through it as an
@@ -5464,6 +5478,7 @@ function sendRequest(user, o = {}, opts = {}) {
   const m2 = notify(deptHeads(from).filter((x) => !alerted.includes(x)), 'request', `Request sent to ${deptName(to)}: ${title}`, `Urgency ${urgency}/5 · ${user.name}`, `#/dept/${from}/requests`, user.id, { entity: ['request', rid], ...defer });
   return opts.deferEmail ? { id: r.lastInsertRowid, mail: () => { m1(); m2(); } } : { id: r.lastInsertRowid };
 }
+// <<< inst-edit
 route('POST', '/api/requests', (ctx) => {
   const b = ctx.body;
   return { id: sendRequest(ctx.user, { from: b.from_department_id, to: b.to_department_id, title: b.title, details: b.details, urgency: b.urgency, project_id: b.project_id, tag: b.tagged_user_id }, {}).id };
@@ -5641,11 +5656,13 @@ const idsJson = (ids) => JSON.stringify([...new Set(ids)]);
 function openableIds(u, type, ids) {
   const ok = new Map(); if (!ids.length) return ok;
   const list = `(SELECT value FROM json_each(?))`;
+  // >>> inst-edit
   if (type === 'inst_job') {
     for (const j of q.all(`SELECT id, from_department_id FROM inst_jobs WHERE id IN ${list}`, idsJson(ids)))
       if (canSeeJobFull(u, j) || canSeeCall(u, j)) ok.set(j.id, '');
     return ok;
   }
+  // <<< inst-edit
   if (type === 'submission') {
     for (const s of q.all(`SELECT s.id, s.submitted_at, p.department_id FROM submissions s JOIN projects p ON p.id=s.project_id WHERE s.id IN ${list}`, idsJson(ids)))
       if (canAccessDept(u, s.department_id)) ok.set(s.id, s.submitted_at || '');

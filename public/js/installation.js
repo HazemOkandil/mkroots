@@ -270,24 +270,29 @@ function approvalCard(d) {
       <span class="inst-apart"><button class="btn quiet danger" data-act="inst-plan-decline" data-id="${k.plan_id}">Decline</button></span></div></section>`;
 }
 // A decision that came too late (the other approver was faster, or a newer version came): said calmly, then the page shows who decided
-async function decidePlan(id, body) {
-  try { await api.post(`/api/inst/plans/${id}/decide`, body); }
-  catch (e) { if (e.status === 409 && !(e.data && e.data.code)) { closeModal(); toast(e.message); reload(); return false; } throw e; }
+// (review M8) a refusal that carries a code (a warranty changed, the devices changed…) redraws the card too, so the tick it needs is there.
+// key: the item key of the button or form (review M6: a retried decision gets its first answer back)
+async function decidePlan(id, body, key) {
+  try { await api.post(`/api/inst/plans/${id}/decide`, body, key); }
+  catch (e) {
+    if (e.status !== 409) throw e;
+    closeModal(); toast(e.message, e.data && e.data.code ? 'err' : 'ok'); reload(); return false;
+  }
   return true;
 }
 ACT['inst-approve'] = async (el) => {
   const card = el.closest('.inst-card'), ack = (n) => !!card.querySelector(`[name=${n}]`)?.checked;
   const missing = [...card.querySelectorAll('.inst-tick input[type=checkbox]')].filter((x) => !x.checked);
   if (missing.length) { missing[0].focus(); throw new Error('Tick each warning first: it says you saw it.'); }
-  if (await decidePlan(el.dataset.id, { decision: 'approve', warranty_changed_ack: ack('warranty_changed_ack'), warranty_edits_ack: ack('warranty_edits_ack'), agent_only_ack: ack('agent_only_ack') })) { toast('Approved'); reload(); }
+  if (await decidePlan(el.dataset.id, { decision: 'approve', warranty_changed_ack: ack('warranty_changed_ack'), warranty_edits_ack: ack('warranty_edits_ack'), agent_only_ack: ack('agent_only_ack') }, formKey(el))) { toast('Approved'); reload(); }
 };
 ACT['inst-plan-return'] = (el) => modal(`<h2>Return with a note</h2><form data-form="inst-plan-return" data-id="${el.dataset.id}"><p class="lead">The engineer revises the plan and sends it again.</p>
   <label class="field"><span>Note for the engineer</span><textarea class="textarea" name="note" required maxlength="1000" dir="auto"></textarea></label>${formActions('Return the plan')}</form>`);
-FORM['inst-plan-return'] = async (f, data) => { if (await decidePlan(f.dataset.id, { decision: 'return', note: data.note })) { closeModal(); toast('Returned to the engineer'); reload(); } };
+FORM['inst-plan-return'] = async (f, data) => { if (await decidePlan(f.dataset.id, { decision: 'return', note: data.note }, formKey(f))) { closeModal(); toast('Returned to the engineer'); reload(); } };
 ACT['inst-plan-decline'] = (el) => modal(`<h2>Decline this plan</h2><form data-form="inst-plan-decline" data-id="${el.dataset.id}"><p class="lead">${S.instJob && S.instJob.plan_state.approved_plan_id ? 'Only this change is declined: the job carries on under the approved plan.' : 'The job ends as Declined.'} The reason stays inside Installation.</p>
   <label class="field"><span>Why?</span><textarea class="textarea" name="note" required maxlength="1000" dir="auto"></textarea></label>
   ${forCaller() && !(S.instJob && S.instJob.plan_state.approved_plan_id) ? '<label class="field"><span>What to tell the doctor (the caller sees only this line)</span><textarea class="textarea" name="sender_note" maxlength="500" dir="auto"></textarea></label>' : ''}${formActions('Decline', 'danger')}</form>`);
-FORM['inst-plan-decline'] = async (f, data) => { if (await decidePlan(f.dataset.id, { decision: 'decline', note: data.note, sender_note: data.sender_note || '' })) { closeModal(); toast('Declined'); reload(); } };
+FORM['inst-plan-decline'] = async (f, data) => { if (await decidePlan(f.dataset.id, { decision: 'decline', note: data.note, sender_note: data.sender_note || '' }, formKey(f))) { closeModal(); toast('Declined'); reload(); } };
 // Ask: the question goes in the job's Questions thread (it stays inside Installation unless marked for the caller)
 ACT['inst-plan-ask'] = () => { const f = $('#app .inst-msg-form'); if (!f) return; f.querySelector('[name=kind]').value = 'question'; f.scrollIntoView({ block: 'center' }); f.querySelector('[name=body]').focus(); };
 ACT['inst-plan-withdraw'] = (el) => confirmModal('Withdraw the plan?', 'It goes back to you to change. Nothing on the job changes.', 'Withdraw', async () => { await api.post(`/api/inst/plans/${el.dataset.id}/withdraw`, {}); toast('Plan withdrawn'); reload(); });
@@ -310,7 +315,7 @@ FORM['inst-line'] = async (f, data) => {
 FORM['inst-order'] = async (f) => {
   const line_ids = [...f.querySelectorAll('[name=order_line]:checked')].map((x) => Number(x.value));
   if (!line_ids.length) throw new Error('Tick the parts to order.');
-  await api.post(`/api/inst/jobs/${f.dataset.id}/order-request`, { line_ids }); toast('Parts request sent'); reload();
+  await api.post(`/api/inst/jobs/${f.dataset.id}/order-request`, { line_ids }, formKey(f)); toast('Parts request sent'); reload();
 };
 
 // The plan form (5.3), filled from the newest version (or the live lines of the approved plan). One gold button: Send plan for approval.
@@ -328,7 +333,10 @@ const lineRow = (d, l = {}) => {
 function openPlanForm(d) {
   const j = d.job, last = d.plans[0], counts = d.plans.find((p) => p.id === d.plan_state.approved_plan_id), first = !d.plan_state.approved_plan_id;
   const from = counts && last && last.status === 'returned' && last.version > counts.version ? last : counts || last || null; // a returned change is revised; else the plan that counts
-  const lines = counts ? d.lines.filter((l) => l.state !== 'not_needed').map((l) => ({ ...l, line_id: l.id })) : from ? from.lines.map((l) => ({ ...l, line_id: null })) : [];
+  // review I1: a returned change is revised from its OWN lines (they keep the live line ids they continue); otherwise the plan that counts gives
+  // the live lines; a returned first plan gives its own lines (as new ones: nothing is live yet)
+  const lines = from && from !== counts ? from.lines.map((l) => ({ ...l, line_id: counts ? l.line_id : null }))
+    : counts ? d.lines.filter((l) => l.state !== 'not_needed').map((l) => ({ ...l, line_id: l.id })) : [];
   const ans = new Map((from ? from.asks : []).map((a) => [a.id, a]));
   const devs = from ? from.devices : d.devices.map((dv) => dv.id), me = S.me.id;
   const people = from && from.people.length ? from.people.map((p) => p.id) : d.engineers.some((e) => e.id === me) ? [me] : [];
