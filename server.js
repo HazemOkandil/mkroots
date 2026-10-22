@@ -1962,10 +1962,12 @@ if (QA) { // test-only (Site spec 17.5, Installation spec 11.3 change 5): run on
 // The dates: the pure functions of the schedule block (spec 14.7). Task 6 adds the rest of the block; Task 3 needs the first two.
 // >>> inst-schedule (pure, no server state: tests/unit/inst-schedule.test.mjs runs this block from the source)
 const INST_DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+// The calendar day YYYY-MM-DD of a midnight-UTC instant: day arithmetic on day strings only (never "today": that is localDay()).
+const dayOfMs = (ms) => { const d = new Date(ms), two = (n) => String(n).padStart(2, '0'); return `${String(d.getUTCFullYear()).padStart(4, '0')}-${two(d.getUTCMonth() + 1)}-${two(d.getUTCDate())}`; };
 const instRealDay = (s) => {
   if (typeof s !== 'string' || !INST_DAY_RE.test(s)) return false;
   const t = Date.parse(s + 'T00:00:00Z');
-  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === s;
+  return Number.isFinite(t) && dayOfMs(t) === s;
 };
 // `day` plus n whole months; when that month is shorter, its last day (31 January + 1 month = 28 February). null for an unreal day or n.
 function addMonths(day, n) {
@@ -1980,12 +1982,12 @@ function addMonths(day, n) {
 function warrantyEnd(start, months) {
   if (!Number.isInteger(months) || months < 1) return null;
   const e = addMonths(start, months); if (!e) return null;
-  return new Date(Date.parse(e + 'T00:00:00Z') - 864e5).toISOString().slice(0, 10);
+  return dayOfMs(Date.parse(e + 'T00:00:00Z') - 864e5);
 }
 // The next service: the last one (or the handover or install day) plus the interval. null without both.
 const serviceNext = (last, months) => (Number.isInteger(months) && months > 0 ? addMonths(last, months) : null);
 const instDayMs = (s) => Date.parse(s + 'T00:00:00Z');
-const addDays = (day, n) => (instRealDay(day) && Number.isInteger(n) ? new Date(instDayMs(day) + n * 864e5).toISOString().slice(0, 10) : null);
+const addDays = (day, n) => (instRealDay(day) && Number.isInteger(n) ? dayOfMs(instDayMs(day) + n * 864e5) : null);
 const daysBetween = (a, b) => Math.round((instDayMs(b) - instDayMs(a)) / 864e5); // b - a in days
 // Whole months from today until the end: the largest n with today + n months <= end.
 function monthsLeft(today, end) {
@@ -2012,12 +2014,17 @@ function warrantyWord(w, today, alertDays, notChecked) {
 const runningWarranty = (w, today) => w.status === 'active' && !(w.needs_activation && !w.activated_on) && !!w.start_date && !!w.end_date && w.start_date <= today && w.end_date >= today;
 // The device's own word: the running warranty that lasts longest; else one waiting for activation; else one with no start; else the one that
 // ended last. No active warranty: "No warranty recorded".
-function deviceWarrantyWord(ws, today, alertDays, notChecked) {
+// The warranty that gives a device its word (below), or null when it has no active one. The plan's warranty snapshot keeps its id (Task 10).
+function pickWarranty(ws, today) {
   const act = (ws || []).filter((w) => w.status === 'active');
-  if (!act.length) return { word: 'No warranty recorded' + (notChecked ? ' (from import, not checked)' : ''), tone: 'blue-grey' };
+  if (!act.length) return null;
   const byEnd = (a, b) => String(b.end_date || '').localeCompare(String(a.end_date || ''));
-  const pick = act.filter((w) => runningWarranty(w, today) || (w.start_date > today && w.end_date)).sort(byEnd)[0]
+  return act.filter((w) => runningWarranty(w, today) || (w.start_date > today && w.end_date)).sort(byEnd)[0]
     || act.find((w) => w.needs_activation && !w.activated_on) || act.find((w) => !w.start_date || !w.end_date) || [...act].sort(byEnd)[0];
+}
+function deviceWarrantyWord(ws, today, alertDays, notChecked) {
+  const pick = pickWarranty(ws, today);
+  if (!pick) return { word: 'No warranty recorded' + (notChecked ? ' (from import, not checked)' : ''), tone: 'blue-grey' };
   return warrantyWord(pick, today, alertDays, notChecked);
 }
 // "In warranty: yes / no" of Reception's lookup (spec 3.3)
@@ -4166,12 +4173,24 @@ function jobFull(u, j) {
       stages: q.all(`SELECT id, name, progress FROM levels WHERE project_id=? ORDER BY sort, id`, p.id), visits: visitsOf(q.get(`SELECT * FROM inst_project_links WHERE project_id=?`, p.id)),
       papers: instReadsAll(p) ? q.all(`SELECT id, title, original_name, created_at FROM files WHERE kind='paper' AND project_id=? ORDER BY created_at DESC, id DESC LIMIT 50`, p.id) : [] };
   }
+  // the plan (Task 10): every version, newest first; the live tools, parts and papers (the approved plan's); the approval card for an approver
+  const planRows = q.all(`SELECT * FROM inst_plans WHERE job_id=? ORDER BY version DESC`, j.id), waitingPlan = planRows.find((p) => p.status === 'sent') || null;
+  const lines = q.all(`SELECT * FROM inst_job_lines WHERE job_id=? AND kind IN ('tool','part','paper') ORDER BY (state='not_needed'), sort, id`, j.id)
+    .map((l) => ({ id: l.id, kind: l.kind, text: l.text, qty: l.qty, unit: l.unit, part_no: l.part_no, device_id: l.device_id, source: l.source, state: l.state,
+      state_word: STATE_WORD[l.state] || l.state, state_note: l.state_note, supplier: l.supplier, expected_date: l.expected_date, request_id: l.request_id, plan_id: l.plan_id }));
   const tags = [];
   if (j.urgency === 5 && !JOB_FINAL.includes(j.status)) tags.push('Clinic stopped');
   if (waitingQuestion(msgs)) tags.push('Question waiting');
   if (devices.some((dv) => dv.repeat_fault)) tags.push('Repeat fault');
   if (asks.some((a) => a.added_how === 'after_approval')) tags.push('Request added after approval');
+  if (j.approved_plan_id && waitingPlan) tags.push('Plan change waiting for approval');
   const over = instAdmin(u), eng = isEngineer(u, 'inst_jobs'), open = !JOB_FINAL.includes(j.status), checker = j.taken_by ? q.get(`SELECT id, name, active, department_id FROM users WHERE id=?`, j.taken_by) : null;
+  const card = over && waitingPlan && waitingPlan.author_id !== u.id && open ? planCard(u, j, waitingPlan) : null;
+  // the other approver was faster (5.4): who decided the newest decided version, and when
+  const lastDecided = planRows.find((p) => p.decided_by && ['approved', 'returned', 'declined'].includes(p.status));
+  const decidedLine = over && !waitingPlan && lastDecided && lastDecided.decided_by !== u.id && lastDecided.author_id !== u.id
+    ? `Already ${lastDecided.status} by ${whoName(lastDecided.decided_by)} at ${clock12(lastDecided.decided_at)}` : '';
+  const writesPlan = (eng || over) && !planRefusal(u, j);
   const checkerAway = !!checker && !(checker.active && checker.department_id === instHomeId());
   const [seen] = withSeen(u, 'inst_job', [j], instJobSeen);
   const from = j.from_department_id ? deptName(j.from_department_id) : '';
@@ -4181,14 +4200,23 @@ function jobFull(u, j) {
       tone: JOB_TONE[j.status] || 'blue-grey', urgency: j.urgency, urgency_word: URGENCY_WORD[j.urgency] || '', details: j.details, intake_note: j.intake_note,
       step: stepOf(j.status), steps: STEPS, status_at: j.status_at, created_at: j.created_at, updated_at: j.updated_at, created_by_name: whoName(j.created_by), from_department_name: from,
       taken_by: j.taken_by, taken_by_name: checker ? checker.name : '', follow_up_of: j.follow_up_of, project_id: j.project_id, cancel_reason: j.cancel_reason, sender_note: j.sender_note,
-      cancelled_by_name: whoName(j.cancelled_by), cancelled_at: j.cancelled_at },
+      cancelled_by_name: whoName(j.cancelled_by), cancelled_at: j.cancelled_at, site_mode: j.site_mode, due_by: j.due_by, due_reason: j.due_reason,
+      due_word: j.due_by ? `${j.due_reason === 'warranty_end' ? 'Check before' : 'Visit by'} ${fmtDmy(j.due_by).slice(0, 5)}` : '' },
+    plan_state: { current_plan_id: j.current_plan_id, approved_plan_id: j.approved_plan_id, waiting_plan_id: waitingPlan ? waitingPlan.id : null },
+    plans: planRows.map(planOut), lines, card, decided_line: decidedLine,
+    engineers: instPeople().map((id) => ({ id, name: whoName(id) })),
+    clinic_devices: writesPlan ? q.all(`SELECT * FROM inst_devices WHERE clinic_id=? AND ${LIVE_DEVICE} AND status NOT IN ('removed','replaced') ORDER BY room COLLATE NOCASE, id`, j.clinic_id)
+      .map((dv) => ({ id: dv.id, no: deviceNo(dv.id), label: [(instCategories().get(dv.category) || {}).label || dv.category, `${dv.brand} ${dv.model}`.trim()].filter(Boolean).join(' · '), room: dv.room })) : [],
+    units: UNITS, outcomes: outcomesFor(j).map((k) => [k, PLAN_OUTCOMES[k]]), covers: Object.entries(PLAN_COVER), part_sources: Object.entries(PART_SOURCES), paper_sources: Object.entries(PAPER_SOURCES),
     clinic: { id: c.id, no: clinicNo(c.id), name: c.name, doctor: c.doctor, phone: c.phone, phone2: c.phone2, area: c.area, address: c.address, map_link: c.map_link, check_details: c.check_details },
     caller: { name: j.caller_name, phone: j.caller_phone, best_time: j.best_time, log_id: j.log_id, from_department_id: j.from_department_id },
     devices, asks, msgs, events, project, tags, photos: instPhotoList(`p.attached_type='job' AND p.attached_id=?`, [j.id]),
     ...(seen.seen_by ? { seen_by: seen.seen_by } : {}),
     can: { take: j.status === 'new', put_back: j.status === 'checking' && (j.taken_by === u.id || over), take_over: j.taken_by !== u.id && (j.status === 'returned' || (j.status === 'checking' && checkerAway)),
       ask: open && (over || (eng && j.taken_by === u.id && (j.status === 'checking' || j.status === 'returned'))), cancel: over && (JOB_MOVES[j.status] || []).includes('cancelled'),
-      decline: over && j.status === 'new', again: !open, for_caller: j.from_department_id != null, oversee: over },
+      decline: over && j.status === 'new', again: !open, for_caller: j.from_department_id != null, oversee: over,
+      plan: writesPlan, first_plan: writesPlan && !j.approved_plan_id, withdraw: !!(waitingPlan && waitingPlan.author_id === u.id),
+      lines: (eng || over) && open && !!j.approved_plan_id, order: (eng || over) && open && !!j.approved_plan_id && !!instOrderDept() },
   };
 }
 // Opening the job page records "opened" for this person's unread notifications of the job and of its plans, bookings, visits and lines
@@ -4590,6 +4618,576 @@ route('POST', '/api/inst/jobs/:id/again', (ctx) => {
     tellNewJob(u, { id, urgency: old.urgency }, cl, `Same problem again as ${jobNo(old.id)}`, mails, { engineer: eng, rec: false });
     return { body: { id, no: jobNo(id), status: eng ? 'checking' : 'new' }, after: () => sendLater(mails) };
   });
+});
+
+// ---- Plans (Task 10; spec 4.4 inst_job_lines and inst_plans, 4.8 …/plans, …/withdraw, …/decide, PATCH /api/inst/job-lines/:id, …/order-request,
+// 5.3, 5.4, 6.4, 6.5, 9.2 plan rows, 11.3 1.2 change 3, 12.4 risk 1, 14.6.4, 14.6.5, Appendix A). A version is immutable once sent: sending writes
+// its own row and snapshots only. Its lines and answers (and, once a plan is approved, its devices) reach the live list (inst_job_lines,
+// inst_job_devices) only inside the transaction that approves it; returning, declining, withdrawing or superseding a version writes nothing
+// there (review R12). The owner's answer (2.3): the coordinator OR the CEO approves, whoever acts first; one guarded UPDATE … WHERE
+// status='sent' decides, so of two deciders at once exactly one counts and the other reads who did. Nobody decides a plan they wrote.
+const UNITS = Object.freeze(['piece', 'm', 'm2', 'm3', 'kg', 't', 'bag', 'box', 'roll', 'l', 'set', 'sheet', 'length', 'other']); // Site's list (R-1)
+const PLAN_OUTCOMES = Object.freeze({ fully_working: 'Fully working', temporary: 'Working with a temporary fix until a part arrives', assessment: 'Assessment only',
+  to_agent: 'Handed to the agent', installed: 'Installed and working', checked: 'Checked', other: 'Other' });
+const PLAN_COVER = Object.freeze({ agent_warranty_agent: "Agent's warranty — agent does it", agent_warranty_us: "Agent's warranty — we do it with the agent's OK",
+  mkroots_warranty: 'MK Roots warranty', contract: 'Service contract', chargeable: 'Chargeable', goodwill: 'Goodwill', unknown: 'Not known yet' });
+const PLAN_ANSWERS = Object.freeze({ will_do: 'Will do on this visit', cannot: "Can't do", later: 'Later' });
+const PLAN_WORD = { sent: 'Waiting for approval', approved: 'Approved', returned: 'Returned', declined: 'Declined', withdrawn: 'Withdrawn', superseded: 'Replaced by a newer version' };
+const LINE_NOUN = { tool: ['tool', 'tools'], part: ['part', 'parts'], paper: ['paper', 'papers'] };
+const PART_SOURCES = { stock: 'Our stock', to_order: 'To order', agent: 'From the agent', clinic: 'The doctor provides' };
+const PAPER_SOURCES = { have: 'We have it', office: 'Office to prepare' };
+// what a line's state may be (4.4), and what PATCH may set (logistics only: anything that changes what was approved is a new version)
+const LINE_STATES = Object.freeze({ tool: ['needed', 'packed', 'not_needed'], part: ['needed', 'to_order', 'ordered', 'in_hand', 'unavailable', 'used', 'not_needed'], paper: ['have', 'to_prepare', 'ready', 'not_needed'] });
+const LINE_LOGISTICS = Object.freeze({ tool: ['needed', 'packed'], part: ['needed', 'to_order', 'ordered', 'in_hand', 'unavailable'], paper: ['have', 'to_prepare', 'ready'] });
+const STATE_WORD = { needed: 'Needed', packed: 'Packed', to_order: 'To order', ordered: 'Ordered', in_hand: 'In hand', unavailable: 'Not available', used: 'Used', not_needed: 'Not needed',
+  have: 'We have it', to_prepare: 'Office to prepare', ready: 'Ready' };
+const firstLineState = (kind, source) => (kind === 'tool' ? 'needed' : kind === 'paper' ? (source === 'office' ? 'to_prepare' : 'have') : source === 'to_order' ? 'to_order' : 'needed');
+const QTY_RULE = 'Quantities are above 0, at most 10,000,000, with up to 3 decimals.';
+const ANSWER_ALL = 'Answer every request of the doctor.';
+const PLAN_CHANGED = 'The plan changed — reload.';
+// Appendix A: the one seam to purchasing. The department of inst_order_department while it is active and has Requests; null means "not set"
+// (Task 3 carry: a missing or hidden department in a setting counts as not set).
+const instOrderDept = () => { const id = Number(instSetting('inst_order_department')); return Number.isInteger(id) && id > 0 && activeDept(id) && deptMods(id).includes('requests') ? id : null; };
+// "09:05 PM": the app's 12-hour clock (format.js fmtTime), in the server's local time, Western digits
+const clock12 = (iso) => { const d = new Date(iso); if (isNaN(d)) return ''; const h = d.getHours(), two = (n) => String(n).padStart(2, '0'); return `${two(((h + 11) % 12) + 1)}:${two(d.getMinutes())} ${h < 12 ? 'AM' : 'PM'}`; };
+// "10:42 AM" today, "20/10/2026 10:42 AM" on another day
+const whenAt = (iso) => (iso ? (localDay(new Date(iso)) === localDay() ? clock12(iso) : `${fmtDmy(localDay(new Date(iso)))} ${clock12(iso)}`) : '');
+const ROLE_WORD = { admin: 'coordinator', ceo: 'CEO' };
+const userRow = (id) => (id ? q.get(`SELECT id, name, role, active, department_id, email FROM users WHERE id=?`, id) || null : null);
+const parseList = (s) => { try { const v = JSON.parse(s || '[]'); return Array.isArray(v) ? v : []; } catch { return []; } };
+const planOf = (id) => (id ? q.get(`SELECT * FROM inst_plans WHERE id=?`, id) : null);
+// one quantity of the plan form: > 0, at most 1e7, at most 3 decimals (Arabic-Indic digits read as Western)
+function planQty(v) {
+  const s = typeof v === 'number' ? (Number.isFinite(v) ? String(v) : '') : typeof v === 'string' ? westernDigits(v).trim() : '';
+  if (!/^\d+(\.\d+)?$/.test(s)) bad(QTY_RULE);
+  const n = Number(s);
+  if (!(n > 0) || n > 1e7 || (s.split('.')[1] || '').length > 3) bad(QTY_RULE);
+  return n;
+}
+const planTime = (v) => { if (v === undefined || v === null || v === '') return null; const s = typeof v === 'string' ? westernDigits(v).trim() : ''; if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(s)) bad('Times are like 10:00.'); return s; };
+// The engineers who should go: 1-6 active people of Installation
+function readPeople(v) {
+  if (!Array.isArray(v) || !v.length) bad('Choose who should go.');
+  if (v.length > 6) bad('Choose at most 6 engineers.');
+  const ids = [...new Set(v.map(int))], home = instHomeId();
+  for (const id of ids) if (!id || !q.get(`SELECT 1 FROM users WHERE id=? AND active=1 AND department_id=?`, id, home)) bad('Choose engineers of Installation.');
+  return ids;
+}
+// The tools, parts and papers of a version (4.4). line_id: the live line it continues (a change), or none for a new line.
+function readLines(v, j, deviceIds) {
+  if (v === undefined || v === null) v = [];
+  if (!Array.isArray(v) || v.length > 60) bad('Add at most 60 tools, parts and papers.');
+  const seen = new Set();
+  return v.map((l) => {
+    if (!l || typeof l !== 'object' || !Object.hasOwn(LINE_NOUN, l.kind)) bad('Choose tools, parts or papers.');
+    const text = str(l.text, 200); if (!text) bad('Name every tool, part and paper.');
+    let lineId = null;
+    if (l.line_id !== undefined && l.line_id !== null && l.line_id !== '') {
+      lineId = int(l.line_id);
+      const cur = lineId && q.get(`SELECT kind FROM inst_job_lines WHERE id=? AND job_id=? AND kind IN ('tool','part','paper')`, lineId, j.id);
+      if (!cur || cur.kind !== l.kind || seen.has(lineId)) bad('A line of this plan is not on this job. Reload.');
+      seen.add(lineId);
+    }
+    const out = { line_id: lineId, kind: l.kind, text, qty: null, unit: null, part_no: '', device_id: null, source: '' };
+    if (l.kind !== 'paper') out.qty = planQty(l.qty);
+    if (l.kind === 'tool' && l.unit !== undefined && l.unit !== null && l.unit !== '') { if (!UNITS.includes(l.unit)) bad('Choose a unit from the list.'); out.unit = l.unit; }
+    if (l.kind === 'part') {
+      out.unit = l.unit === undefined || l.unit === null || l.unit === '' ? 'piece' : l.unit;
+      if (!UNITS.includes(out.unit)) bad('Choose a unit from the list.');
+      if (!Object.hasOwn(PART_SOURCES, l.source)) bad('Choose where each part comes from.');
+      out.source = l.source; out.part_no = westernDigits(str(l.part_no, 80));
+      if (l.device_id !== undefined && l.device_id !== null && l.device_id !== '') { const dv = int(l.device_id); if (!deviceIds.includes(dv)) bad('A part can only be for a device of this plan.'); out.device_id = dv; }
+    }
+    if (l.kind === 'paper') { if (!Object.hasOwn(PAPER_SOURCES, l.source)) bad('Choose "we have it" or "office to prepare" for each paper.'); out.source = l.source; }
+    return out;
+  });
+}
+// An answer to every request of the doctor on the job: Will do, Can't do (why) or Later (why)
+function readAnswers(v, j) {
+  const asks = q.all(`SELECT id, text FROM inst_job_lines WHERE job_id=? AND kind='ask' ORDER BY sort, id`, j.id), by = new Map();
+  for (const a of Array.isArray(v) ? v : []) {
+    const id = a && typeof a === 'object' ? int(a.id) : null;
+    if (!id || !asks.some((x) => x.id === id) || by.has(id)) bad(ANSWER_ALL);
+    by.set(id, a);
+  }
+  return asks.map((ask) => {
+    const a = by.get(ask.id);
+    if (!a || !Object.hasOwn(PLAN_ANSWERS, a.plan_answer)) bad(ANSWER_ALL);
+    const note = str(a.plan_note, 500);
+    if (a.plan_answer !== 'will_do' && !note) bad('Say why for each request that cannot be done now.');
+    return { id: ask.id, text: ask.text, plan_answer: a.plan_answer, plan_note: note };
+  });
+}
+// The outcomes a job's plan may name (4.4): a check site visit only Checked, an install job or install site visit only Installed
+function outcomesFor(j) {
+  if (j.kind === 'site_visit') return [j.site_mode === 'install' ? 'installed' : 'checked'];
+  if (j.kind === 'install') return ['installed'];
+  return ['fully_working', 'temporary', 'assessment', 'to_agent', 'other'];
+}
+// The plan form's body, checked (5.3, 4.8): the columns of the version, and its devices, lines and answers
+function readPlan(b, j, first) {
+  const found = str(b.found, 2000), cause = str(b.cause, 2000), fix = str(b.fix, 2000);
+  if (!found && !fix) bad('Write what you found and the fix.');
+  if (!outcomesFor(j).includes(b.outcome)) bad('Choose the expected outcome from the list.');
+  const cover = b.cover === undefined || b.cover === null || b.cover === '' ? 'unknown' : b.cover;
+  if (!Object.hasOwn(PLAN_COVER, cover)) bad('Choose who pays from the list.');
+  const noVisit = flag(b.no_visit);
+  if (noVisit && !first) bad('"Solved by phone" is for a first plan only.');
+  const visits = b.visits_needed === undefined || b.visits_needed === null || b.visits_needed === '' ? 1 : Number(westernDigits(String(b.visits_needed)));
+  if (!Number.isInteger(visits) || visits < 1 || visits > 5) bad('The number of visits is 1 to 5.');
+  const row = { found, cause, fix, outcome: b.outcome, outcome_note: str(b.outcome_note, 1000), cover, price_note: str(b.price_note, 500),
+    price_agreed: b.price_agreed === undefined || b.price_agreed === null || b.price_agreed === '' ? null : flag(b.price_agreed), no_visit: noVisit,
+    visit_date: null, time_from: null, time_to: null, duration_hours: null, visits_needed: noVisit ? 1 : visits, fix_by: optDate(b.fix_by, 'Fully working by'),
+    people: '[]', note_to_approver: str(b.note_to_approver, 2000) };
+  if (!noVisit) {
+    row.visit_date = optDate(b.visit_date, 'Visit date');
+    if (row.visit_date && row.visit_date < localDay()) bad('The visit date is in the past.');
+    row.time_from = planTime(b.time_from); row.time_to = planTime(b.time_to);
+    if (row.time_from && row.time_to && row.time_to <= row.time_from) bad('The visit ends before it starts.');
+    if (b.duration_hours !== undefined && b.duration_hours !== null && b.duration_hours !== '') {
+      const h = Number(westernDigits(String(b.duration_hours)));
+      if (!(h > 0) || h > 24 || Math.round(h * 100) / 100 !== h) bad('Expected hours on site are above 0 and at most 24.');
+      row.duration_hours = h;
+    }
+    row.people = JSON.stringify(readPeople(b.people));
+  }
+  return row;
+}
+// The devices on the job, as a sorted list of ids
+const liveDeviceIds = (jobId) => q.all(`SELECT device_id FROM inst_job_devices WHERE job_id=? AND removed_at IS NULL ORDER BY device_id`, jobId).map((r) => r.device_id);
+const installJobOf = (j) => j.kind === 'install' || (j.kind === 'site_visit' && j.site_mode === 'install');
+// Make the job's live devices exactly `ids` (rows are never deleted: removed_at; a device back on the job gets its row again). A device going onto
+// an installation job is checked against every other open installation job (4.4).
+function setJobDevices(j, ids, u, t, why) {
+  const live = liveDeviceIds(j.id), want = new Set(ids);
+  for (const id of ids) {
+    if (live.includes(id)) continue;
+    if (installJobOf(j)) assertNoInstallJob([id]);
+    if (q.get(`SELECT 1 FROM inst_job_devices WHERE job_id=? AND device_id=?`, j.id, id)) q.run(`UPDATE inst_job_devices SET removed_at=NULL, removed_by=NULL, added_by=?, added_at=? WHERE job_id=? AND device_id=?`, u.id, t, j.id, id);
+    else q.run(`INSERT INTO inst_job_devices (job_id,device_id,added_by,added_at) VALUES (?,?,?,?)`, j.id, id, u.id, t);
+    jobEvent(j.id, 'device_added', { user: u, note: `${deviceNo(id)}${why ? ' · ' + why : ''}` });
+  }
+  for (const id of live) {
+    if (want.has(id)) continue;
+    q.run(`UPDATE inst_job_devices SET removed_at=?, removed_by=? WHERE job_id=? AND device_id=? AND removed_at IS NULL`, t, u.id, j.id, id);
+    jobEvent(j.id, 'device_removed', { user: u, note: `${deviceNo(id)}${why ? ' · ' + why : ''}` });
+  }
+}
+// warrantySnapshot(deviceIds): Roots' own reading of each device's warranty (7.2) when a plan is sent: the warranty that gives the device its word.
+function warrantySnapshot(deviceIds) {
+  const today = localDay(), alertDays = alertDaysNow(), ws = warrantiesOf(deviceIds);
+  return deviceIds.map((id) => {
+    const dv = deviceById(id) || {}, list = ws.get(id) || [], w = pickWarranty(list, today), word = deviceWarrantyWord(list, today, alertDays, notCheckedOf(dv));
+    return { device_id: id, warranty_id: w ? w.id : null, word: word.word, tone: word.tone };
+  });
+}
+// Two readings are the same state when the same warranty gives the same colour and kind of word (a countdown "Ends in 12 days" → "11 days" is not
+// a change; "In warranty" → "Ends in 10 days", another warranty, or a start removed is)
+const warrantyKey = (s) => `${s.warranty_id ?? ''}|${s.tone}|${(/^(Start date missing|Not activated|No warranty recorded|Ended|Ends|In warranty|Voided)/.exec(s.word) || [''])[0]}`;
+function warrantyChanges(p) {
+  const was = new Map(parseList(p.warranty_snapshot).map((s) => [s.device_id, s])), out = [];
+  for (const s of warrantySnapshot(parseList(p.devices_snapshot))) {
+    const o = was.get(s.device_id);
+    if (!o) { out.push(`${deviceNo(s.device_id)}: ${s.word}`); continue; }
+    if (warrantyKey(o) !== warrantyKey(s)) out.push(`${deviceNo(s.device_id)}: ${o.word} → ${s.word}`);
+  }
+  return out;
+}
+const W_FIELD_WORD = { kind: 'Kind', provider: 'Provider', basis: 'Counts from', start_date: 'Start', months: 'Months', end_date: 'End', scope: 'Covers', terms: 'Terms',
+  agent_only: 'Agent only', needs_activation: 'Needs activation', activated_on: 'Activated on', reference: 'Reference' };
+const wValue = (f, v) => (v === null || v === undefined || v === '' ? '—' : f === 'agent_only' || f === 'needs_activation' ? (Number(v) ? 'Yes' : 'No') : /_date$|^activated_on$/.test(f) ? fmtDmy(v) || String(v) : String(v));
+// Warranty details edited since the device's last approved plan (or since it was added): the warranty_changed lines of its history (14.6.5 step 4)
+function warrantyEdits(p) {
+  const out = [], today = localDay();
+  for (const id of parseList(p.devices_snapshot)) {
+    const dv = deviceById(id); if (!dv) continue;
+    const last = q.get(`SELECT MAX(decided_at) at FROM inst_plans WHERE status='approved' AND decided_at IS NOT NULL AND id<>? AND EXISTS (SELECT 1 FROM json_each(devices_snapshot) WHERE value=?)`, p.id, id).at || dv.created_at;
+    for (const e of q.all(`SELECT e.*, u.name AS by_name FROM inst_device_events e LEFT JOIN users u ON u.id=e.user_id WHERE e.device_id=? AND e.action='warranty_changed' AND e.created_at>? ORDER BY e.created_at, e.id`, id, last)) {
+      let detail = {}; try { detail = JSON.parse(e.detail || '{}') || {}; } catch { /* a line with no details */ }
+      const fields = Object.keys(detail).filter((f) => Object.hasOwn(W_FIELD_WORD, f) && detail[f] && typeof detail[f] === 'object');
+      const what = fields.length ? fields.map((f) => `${W_FIELD_WORD[f]} ${wValue(f, detail[f].old)} → ${wValue(f, detail[f].new)}`).join('; ') : e.note;
+      const days = daysBetween(localDay(new Date(e.created_at)), today);
+      out.push({ device_id: id, at: e.created_at, by: e.by_name || 'Roots',
+        text: `${deviceNo(id)}: Warranty edited ${days <= 0 ? 'today' : days === 1 ? 'yesterday' : `${days} days ago`} by ${e.by_name || 'Roots'}: ${what}` });
+    }
+  }
+  return out;
+}
+// The devices with an active agent-only manufacturer warranty that MK Roots would open (Who pays is not "Agent's warranty — agent does it")
+function agentOnlyDevices(p) {
+  if (p.cover === 'agent_warranty_agent') return [];
+  const ids = parseList(p.devices_snapshot); if (!ids.length) return [];
+  return q.all(`SELECT DISTINCT device_id FROM inst_warranties WHERE status='active' AND kind='manufacturer' AND agent_only=1 AND device_id IN (SELECT value FROM json_each(?)) ORDER BY device_id`, JSON.stringify(ids))
+    .map((r) => deviceNo(r.device_id));
+}
+// The devices check (14.6.5 step 2): no device was added to or taken off the job after the version was sent, and a first plan's devices are the
+// job's devices (a change brings its own list, applied when it is approved)
+function devicesChanged(p, j) {
+  if (q.get(`SELECT 1 FROM inst_job_devices WHERE job_id=? AND (added_at>? OR removed_at>?) LIMIT 1`, j.id, p.created_at, p.created_at)) return true;
+  if (j.approved_plan_id) return false;
+  return JSON.stringify(liveDeviceIds(j.id)) !== JSON.stringify([...parseList(p.devices_snapshot)].sort((a, b) => a - b));
+}
+const planChecks = (p, j) => ({ devices_changed: devicesChanged(p, j), warranty_changes: warrantyChanges(p), warranty_edits: warrantyEdits(p), agent_only: agentOnlyDevices(p) });
+// The version a plan is read against: the approved plan before it, else the version just before it
+function planBase(p) {
+  return q.get(`SELECT * FROM inst_plans WHERE job_id=? AND version<? AND status='approved' ORDER BY version DESC LIMIT 1`, p.job_id, p.version)
+    || q.get(`SELECT * FROM inst_plans WHERE job_id=? AND version<? ORDER BY version DESC LIMIT 1`, p.job_id, p.version) || null;
+}
+const peopleNames = (ids) => ids.map((id) => firstName(whoName(id))).filter(Boolean);
+const whenWord = (p) => (p.no_visit ? 'solved by phone' : p.visit_date ? `${visitWhen(p.visit_date)}${p.time_from ? ' ' + p.time_from + (p.time_to ? '–' + p.time_to : '') : ''}` : 'when the parts arrive');
+// planDiff(prev, next): what changed from one version to the next, in words ("Added: 1 part", "Removed: 1 tool", "Quantity up: Door seal 1 → 2")
+function planDiff(prev, next) {
+  if (!prev) return [];
+  const out = [], pDev = parseList(prev.devices_snapshot), nDev = parseList(next.devices_snapshot);
+  for (const id of nDev) if (!pDev.includes(id)) out.push(`Device added: ${deviceNo(id)}`);
+  for (const id of pDev) if (!nDev.includes(id)) out.push(`Device removed: ${deviceNo(id)}`);
+  const key = (l) => `${l.kind}|${String(l.text || '').trim().toLowerCase()}`, pl = parseList(prev.lines_snapshot), nl = parseList(next.lines_snapshot);
+  const pm = new Map(pl.map((l) => [key(l), l])), nm = new Map(nl.map((l) => [key(l), l]));
+  const count = (list) => ['tool', 'part', 'paper'].map((k) => [k, list.filter((l) => l.kind === k).length]).filter(([, n]) => n).map(([k, n]) => `${n} ${LINE_NOUN[k][n === 1 ? 0 : 1]}`).join(', ');
+  const added = nl.filter((l) => !pm.has(key(l))), removed = pl.filter((l) => !nm.has(key(l)));
+  if (added.length) out.push(`Added: ${count(added)}`);
+  if (removed.length) out.push(`Removed: ${count(removed)}`);
+  for (const l of nl) { const o = pm.get(key(l)); if (o && o.qty != null && l.qty != null && o.qty !== l.qty) out.push(`Quantity ${l.qty > o.qty ? 'up' : 'down'}: ${l.text} ${o.qty} → ${l.qty}`); }
+  if (prev.cover !== next.cover) out.push(`Who pays: ${PLAN_COVER[prev.cover] || prev.cover} → ${PLAN_COVER[next.cover] || next.cover}`);
+  if (prev.outcome !== next.outcome) out.push(`Expected outcome: ${PLAN_OUTCOMES[prev.outcome] || prev.outcome} → ${PLAN_OUTCOMES[next.outcome] || next.outcome}`);
+  if (whenWord(prev) !== whenWord(next)) out.push(`Visit: ${whenWord(prev)} → ${whenWord(next)}`);
+  if (prev.visits_needed !== next.visits_needed) out.push(`Visits: ${prev.visits_needed} → ${next.visits_needed}`);
+  if ((prev.fix_by || null) !== (next.fix_by || null)) out.push(`Fully working by: ${fmtDmy(prev.fix_by) || '—'} → ${fmtDmy(next.fix_by) || '—'}`);
+  const pp = peopleNames(parseList(prev.people)).join(' + '), np = peopleNames(parseList(next.people)).join(' + ');
+  if (pp !== np) out.push(`Who goes: ${pp || '—'} → ${np || '—'}`);
+  const pa = new Map(parseList(prev.asks_snapshot).map((a) => [a.id, a]));
+  for (const a of parseList(next.asks_snapshot)) {
+    const o = pa.get(a.id);
+    if (!o) out.push(`New request answered: “${a.text}” ${PLAN_ANSWERS[a.plan_answer]}`);
+    else if (o.plan_answer !== a.plan_answer) out.push(`Answer: “${a.text}” ${PLAN_ANSWERS[o.plan_answer]} → ${PLAN_ANSWERS[a.plan_answer]}`);
+  }
+  return out;
+}
+// "Approved by Mohamed (coordinator) · 10:42 AM", or the shortcut's note (5.2 item 6)
+function approvalLine(p) {
+  if (p.approval_mode === 'not_needed') return p.decision_note;
+  if (!p.decided_by) return '';
+  const who = userRow(p.decided_by) || {};
+  return `${PLAN_WORD[p.status] || p.status} by ${who.name || ''}${ROLE_WORD[who.role] ? ` (${ROLE_WORD[who.role]})` : ''} · ${whenAt(p.decided_at)}`;
+}
+// One version as the job page shows it
+function planOut(p) {
+  const author = userRow(p.author_id) || {};
+  return { id: p.id, version: p.version, status: p.status, status_word: PLAN_WORD[p.status] || p.status, author_id: p.author_id, author_name: author.name || '', created_at: p.created_at,
+    decided_by_name: whoName(p.decided_by), decided_at: p.decided_at, decision_note: p.decision_note, approval_mode: p.approval_mode, approval_line: approvalLine(p),
+    found: p.found, cause: p.cause, fix: p.fix, outcome: p.outcome, outcome_word: PLAN_OUTCOMES[p.outcome] || p.outcome, outcome_note: p.outcome_note, cover: p.cover,
+    cover_word: PLAN_COVER[p.cover] || p.cover, price_note: p.price_note, price_agreed: p.price_agreed, no_visit: !!p.no_visit, visit_date: p.visit_date, time_from: p.time_from,
+    time_to: p.time_to, duration_hours: p.duration_hours, visits_needed: p.visits_needed, fix_by: p.fix_by, when_word: whenWord(p),
+    people: parseList(p.people).map((id) => ({ id, name: whoName(id) })), note_to_approver: p.note_to_approver, devices: parseList(p.devices_snapshot),
+    lines: parseList(p.lines_snapshot), asks: parseList(p.asks_snapshot), warranty: parseList(p.warranty_snapshot), changes: planDiff(planBase(p), p) };
+}
+// The state each part of a version would have: its live line's, or a new line's first state
+function versionParts(p) {
+  const live = new Map(q.all(`SELECT id, state FROM inst_job_lines WHERE job_id=?`, p.job_id).map((l) => [l.id, l.state]));
+  return parseList(p.lines_snapshot).map((l) => ({ ...l, state: l.line_id && live.has(l.line_id) && live.get(l.line_id) !== 'not_needed' ? live.get(l.line_id) : firstLineState(l.kind, l.source) }));
+}
+// The approval card (5.4): everything an approver needs in one scroll, the three ticks, and whether there is anything to approve
+function planCard(u, j, p) {
+  const today = localDay(), cats = instCategories(), alertDays = alertDaysNow(), c = clinicById(j.clinic_id) || {};
+  const devIds = parseList(p.devices_snapshot), ws = warrantiesOf(devIds);
+  const devices = devIds.map((id) => deviceById(id)).filter(Boolean).map((dv) => { const w = ws.get(dv.id) || []; return { ...deviceCard(dv, w, cats, today, alertDays), agent_only: w.some((x) => x.agent_only && x.kind === 'manufacturer') }; });
+  const lines = versionParts(p), parts = lines.filter((l) => l.kind === 'part'), papers = lines.filter((l) => l.kind === 'paper');
+  const waitingParts = parts.filter((l) => ['to_order', 'ordered', 'unavailable'].includes(l.state));
+  const inHand = parts.filter((l) => l.state === 'in_hand' || l.state === 'used').length;
+  const office = papers.filter((l) => l.source === 'office' && l.state !== 'ready').length;
+  const people = peopleNames(parseList(p.people));
+  const when = p.no_visit ? 'Solved by phone — no visit' : `${p.visit_date ? visitWhen(p.visit_date) : 'When the parts arrive'}${p.time_from ? ' ' + p.time_from + (p.time_to ? '–' + p.time_to : '') : ''}${p.duration_hours ? ` (${p.duration_hours} h)` : ''}${people.length ? ' · ' + people.join(' + ') : ''} · Visits approved: ${p.visits_needed}`;
+  const due = j.due_by ? `${j.due_reason === 'warranty_end' ? 'Check before' : 'Visit by'} ${fmtDmy(j.due_by).slice(0, 5)}` : '';
+  const others = q.all(`SELECT v.user_id, v.first_at, u.name, u.role FROM item_views v JOIN users u ON u.id=v.user_id WHERE v.entity_type='inst_job' AND v.entity_id=? AND v.user_id<>? AND u.role IN ('admin','ceo') ORDER BY v.first_at`, j.id, u.id);
+  const checks = planChecks(p, j), a = userRow(p.author_id) || {};
+  return { plan_id: p.id, version: p.version, change: !!j.approved_plan_id, author_name: a.name || '', sent_at: p.created_at,
+    head: [jobNo(j.id), URGENCY_WORD[j.urgency], c.name, c.doctor].filter(Boolean).join(' · '), devices, asks: parseList(p.asks_snapshot),
+    found: p.found, cause: p.cause, fix: p.fix, when_word: when, due_word: due, due_late: !!(due && p.visit_date && p.visit_date > j.due_by),
+    parts_word: parts.length ? `Parts: ${inHand} of ${parts.length} in hand${waitingParts.length ? ` (${waitingParts.map((l) => `${l.text} — ${STATE_WORD[l.state].toLowerCase()}`).join(', ')})` : ''}` : 'Parts: none',
+    tools_word: `Tools: ${lines.filter((l) => l.kind === 'tool').length}`, papers_word: `Papers: ${papers.length}${office ? ` (${office} for the office to prepare)` : ''}`,
+    outcome_word: PLAN_OUTCOMES[p.outcome] || p.outcome, outcome_note: p.outcome_note, cover_word: PLAN_COVER[p.cover] || p.cover, price_note: p.price_note,
+    price_word: p.cover === 'chargeable' ? `Price agreed with the doctor: ${p.price_agreed === 1 ? 'Yes' : 'No'}` : '', note_to_approver: p.note_to_approver,
+    changes: planDiff(planBase(p), p), also_opened: others.map((o) => ({ name: o.name, role_word: ROLE_WORD[o.role] || '', at: o.first_at })), checks,
+    can_approve: !checks.devices_changed, book_hint: u.role === 'ceo' && !p.no_visit && !j.approved_plan_id ? `The coordinator will book the visit (suggested: ${whenWord(p)}${people.length ? ' · ' + people.join(' + ') : ''})` : '' };
+}
+// "No approval needed (Setup, set by Mohamed on 15/10/2026)": who switched "Site visits need approval" off, and when (the settings log)
+function noApprovalNote() {
+  const r = q.get(`SELECT a.created_at, u.name FROM activity a LEFT JOIN users u ON u.id=a.user_id WHERE a.action='inst_settings' AND a.detail LIKE 'inst_visit_needs_approval:%' ORDER BY a.id DESC LIMIT 1`);
+  return r ? `No approval needed (Setup, set by ${r.name || 'Roots'} on ${fmtDmy(localDay(new Date(r.created_at)))})` : 'No approval needed (Setup)';
+}
+// Apply a version to the live list (14.6.5 step 7), inside the approving transaction: its devices, its new lines (plan_id = the version), the
+// changed quantity, unit, source, device, name or part number of the lines it continues (state, supplier and dates are logistics and stay), the
+// lines it left out ("Not needed", "Removed by version n"), and its answers on the requests of the doctor. Each change writes a job event.
+function applyVersion(p, j, u, t) {
+  setJobDevices(j, parseList(p.devices_snapshot), u, t, `version ${p.version}`);
+  const live = q.all(`SELECT * FROM inst_job_lines WHERE job_id=? AND kind IN ('tool','part','paper') ORDER BY id`, j.id), kept = new Set();
+  const base = (q.get(`SELECT MAX(sort) m FROM inst_job_lines WHERE job_id=? AND kind<>'ask'`, j.id).m ?? -1) + 1;
+  parseList(p.lines_snapshot).forEach((l, i) => {
+    const cur = l.line_id ? live.find((x) => x.id === l.line_id) : null;
+    if (cur) {
+      kept.add(cur.id);
+      const set = {};
+      for (const f of ['text', 'qty', 'unit', 'part_no', 'device_id', 'source']) if ((cur[f] ?? null) !== (l[f] ?? (f === 'part_no' || f === 'source' ? '' : null))) set[f] = l[f] ?? (f === 'part_no' || f === 'source' ? '' : null);
+      if (cur.state === 'not_needed') { set.state = firstLineState(l.kind, l.source); set.state_note = ''; }
+      if (!Object.keys(set).length) return;
+      updateRow('inst_job_lines', cur.id, { ...set, plan_id: p.id, updated_by: u.id, updated_at: t });
+      const said = Object.keys(set).filter((f) => f !== 'state_note').map((f) => `${f === 'qty' ? 'quantity' : f.replace('_', ' ')} ${cur[f] ?? '—'} → ${set[f] ?? '—'}`).join(', ');
+      jobEvent(j.id, set.state ? 'line_state' : 'line_changed', { user: u, note: `${cur.text}: ${said} (version ${p.version})` });
+      return;
+    }
+    const id = insertRow('inst_job_lines', { job_id: j.id, kind: l.kind, text: l.text, qty: l.qty, unit: l.unit, part_no: l.part_no || '', device_id: l.device_id, source: l.source || '',
+      state: firstLineState(l.kind, l.source), plan_id: p.id, added_how: 'plan', sort: base + i, created_by: p.author_id, created_at: t });
+    jobEvent(j.id, 'line_added', { user: u, note: `${LINE_NOUN[l.kind][0]}: ${l.text}${l.qty != null ? ` · ${l.qty}${l.unit ? ' ' + l.unit : ''}` : ''} (version ${p.version})`, detail: { line_id: id } });
+  });
+  for (const cur of live) {
+    if (kept.has(cur.id) || cur.state === 'not_needed') continue;
+    const note = `Removed by version ${p.version}`;
+    q.run(`UPDATE inst_job_lines SET state='not_needed', state_note=?, updated_by=?, updated_at=? WHERE id=?`, note, u.id, t, cur.id);
+    clearMajor('inst_line', cur.id);
+    const already = cur.state === 'ordered' || cur.state === 'in_hand' ? ` — it was already ${STATE_WORD[cur.state].toLowerCase()}` : '';
+    jobEvent(j.id, 'line_state', { user: u, note: `${cur.text}: ${STATE_WORD[cur.state] || '—'} → Not needed · ${note}${already}` });
+  }
+  for (const a of parseList(p.asks_snapshot)) {
+    const cur = q.get(`SELECT * FROM inst_job_lines WHERE id=? AND job_id=? AND kind='ask'`, a.id, j.id); if (!cur) continue;
+    if (cur.plan_answer === a.plan_answer && cur.plan_note === a.plan_note && cur.plan_id === p.id) continue;
+    q.run(`UPDATE inst_job_lines SET plan_answer=?, plan_note=?, plan_id=?, updated_by=?, updated_at=? WHERE id=?`, a.plan_answer, a.plan_note, p.id, u.id, t, cur.id);
+    if (cur.plan_answer !== a.plan_answer || cur.plan_note !== a.plan_note) jobEvent(j.id, 'ask_answered', { user: u, note: `“${cur.text}”: ${PLAN_ANSWERS[a.plan_answer]}${a.plan_note ? ' · ' + a.plan_note : ''} (version ${p.version})` });
+  }
+}
+// Who may write the job's next version: the first plan, its checker (or oversight) while the job is being checked, returned or waiting; a change,
+// any engineer (or oversight) while the job is approved, booked or needs another visit. null when allowed, else the refusal.
+function planRefusal(u, j) {
+  if (JOB_FINAL.includes(j.status)) return [409, 'This job is finished.'];
+  if (!j.approved_plan_id) {
+    if (j.status === 'new') return [409, 'Take the job first.'];
+    if (!['checking', 'returned', 'awaiting_approval'].includes(j.status)) return [409, `A plan cannot be sent while the job is ${JOB_BASE[j.status]}.`];
+    if (!instAdmin(u) && j.taken_by !== u.id) return [403, 'Only the engineer checking this job can write its plan.'];
+    return null;
+  }
+  if (!['approved', 'scheduled', 'follow_up'].includes(j.status)) return [409, `A plan cannot be changed while the job is ${JOB_BASE[j.status]}.`];
+  return null;
+}
+
+// POST /api/inst/jobs/:id/plans (the checker; any engineer on approved, scheduled or follow_up; Over; Idem): version n+1 (4.8, 6.4, 14.6.4)
+route('POST', '/api/inst/jobs/:id/plans', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  return idem(ctx, 'inst_plan', () => {
+    const j = instJob(int(ctx.params.id)), b = ctx.body || {}, first = !j.approved_plan_id;
+    const no = planRefusal(u, j); if (no) throw new HttpError(no[0], no[1]);
+    // a version is written on top of the newest one: while another waits, only a version based on it may replace it
+    const waiting = q.get(`SELECT * FROM inst_plans WHERE job_id=? AND status='sent' ORDER BY version DESC LIMIT 1`, j.id);
+    const base = b.base_plan_id === undefined || b.base_plan_id === null || b.base_plan_id === '' ? null : int(b.base_plan_id);
+    if (waiting && base !== waiting.id) throw new HttpError(409, 'Another version of this plan is waiting for approval.');
+    const row = readPlan(b, j, first);
+    const deviceIds = b.device_ids === undefined || b.device_ids === null ? liveDeviceIds(j.id) : readJobDevices(b.device_ids, j.clinic_id).sort((x, y) => x - y);
+    const lines = readLines(b.lines, j, deviceIds), asks = readAnswers(b.asks, j);
+    const t = now(), version = (q.get(`SELECT MAX(version) v FROM inst_plans WHERE job_id=?`, j.id).v || 0) + 1;
+    // 14.6.4: before a plan is approved the devices are the job's own (checking, returned, or a first plan waiting that this one replaces); after
+    // that the list travels inside the version and is applied when it is approved
+    if (first) setJobDevices(j, deviceIds, u, t, `plan version ${version}`);
+    else if (installJobOf(j)) for (const id of deviceIds) if (!liveDeviceIds(j.id).includes(id)) assertNoInstallJob([id]);
+    if (waiting) { q.run(`UPDATE inst_plans SET status='superseded' WHERE id=? AND status='sent'`, waiting.id); clearMajor('inst_plan', waiting.id); }
+    const shortcut = first && j.kind === 'site_visit' && instSetting('inst_visit_needs_approval') === '0';
+    const id = insertRow('inst_plans', { ...row, job_id: j.id, version, author_id: u.id, devices_snapshot: JSON.stringify(deviceIds), lines_snapshot: JSON.stringify(lines),
+      asks_snapshot: JSON.stringify(asks), warranty_snapshot: JSON.stringify(warrantySnapshot(deviceIds)), status: shortcut ? 'approved' : 'sent',
+      approval_mode: shortcut ? 'not_needed' : 'decided', decided_at: shortcut ? t : null, decision_note: shortcut ? noApprovalNote() : '',
+      client_created_at: str(b.client_created_at, 40) || null, created_at: t });
+    const p = planOf(id), cl = clinicById(j.clinic_id), link = instLink.job(j.id), mails = [];
+    if (shortcut) {
+      // 14.6.5 site-visit shortcut: approved at once ("No approval needed"), its lines live, and the coordinator books
+      if (!moveJob(j, 'approved', { set: { current_plan_id: id, approved_plan_id: id } })) throw new HttpError(409, 'This job changed; reload.');
+      applyVersion(p, instJob(j.id), u, t);
+      jobEvent(j.id, 'plan_approved', { user: u, note: `Version ${version}: ${p.decision_note}` });
+      keepMail(mails, instNotify(coordinatorIds(), 'inst_book', `Book the visit: ${jobNo(j.id)}`, `Suggested: ${whenWord(p)}${peopleNames(parseList(p.people)).length ? ' · ' + peopleNames(parseList(p.people)).join(' + ') : ''}`,
+        link, u.id, { major: true, deferEmail: true, entity: ['inst_book', id] }));
+    } else {
+      if (first && j.status !== 'awaiting_approval') { if (!moveJob(j, 'awaiting_approval', { set: { current_plan_id: id } })) throw new HttpError(409, 'This job changed; reload.'); }
+      else if (!Number(q.run(`UPDATE inst_jobs SET current_plan_id=?, updated_at=? WHERE id=? AND status=?`, id, t, j.id, j.status).changes)) throw new HttpError(409, 'This job changed; reload.');
+      jobEvent(j.id, 'plan_sent', { user: u, note: `Version ${version}${first ? '' : ' (a change to the approved plan)'}` });
+      // 9.2: the coordinator and the CEO, except the author, urgent (one alert per version; the version it replaces was cleared above)
+      keepMail(mails, instNotify(oversightIds(), 'inst_plan', `Plan to approve: ${jobNo(j.id)} · ${cl.name}`, `Version ${version}${first ? '' : ' (a change)'} by ${u.name} · ${URGENCY_WORD[j.urgency]}`,
+        link, u.id, { major: true, deferEmail: true, entity: ['inst_plan', id] }));
+    }
+    log(u, 'inst_plan_sent', { entity_type: 'inst_plan', entity_id: id, department_id: instHomeId(), detail: `${jobNo(j.id)} version ${version}${shortcut ? ' (no approval needed)' : ''}` });
+    return { body: { id, version, status: p.status }, after: () => sendLater(mails) };
+  });
+});
+
+// POST /api/inst/plans/:id/withdraw (the author, while it waits): a first plan takes the job back to checking; a change only ends itself
+route('POST', '/api/inst/plans/:id/withdraw', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  const p = planOf(int(ctx.params.id)) || notFound('Plan not found.');
+  if (p.author_id !== u.id) forbid('Only the engineer who wrote this plan can withdraw it.');
+  tx(() => {
+    if (!Number(q.run(`UPDATE inst_plans SET status='withdrawn', decided_at=? WHERE id=? AND status='sent'`, now(), p.id).changes)) throw new HttpError(409, 'Only a plan waiting for approval can be withdrawn.');
+    const j = instJob(p.job_id);
+    if (!j.approved_plan_id) { if (!moveJob(j, 'checking', { guardFrom: 'awaiting_approval' })) throw new HttpError(409, 'This job changed; reload.'); }
+    else q.run(`UPDATE inst_jobs SET current_plan_id=approved_plan_id, updated_at=? WHERE id=?`, now(), j.id);
+    clearMajor('inst_plan', p.id);
+    jobEvent(j.id, 'plan_withdrawn', { user: u, note: `Version ${p.version}` });
+    log(u, 'inst_plan_withdrawn', { entity_type: 'inst_plan', entity_id: p.id, department_id: instHomeId(), detail: `${jobNo(j.id)} version ${p.version}` });
+  });
+  return { id: p.id, ok: true };
+});
+
+// POST /api/inst/plans/:id/decide (canDecidePlan): approve, return or decline, the transaction of 14.6.5 steps 1-9. The first decision wins; the
+// second decider reads "Already approved by Mohamed at 10:42 AM." and nothing of theirs is written or sent.
+route('POST', '/api/inst/plans/:id/decide', (ctx) => {
+  const u = ctx.user, b = ctx.body || {};
+  if (!instAdmin(u)) { if (jobsAccess(u)) forbid(ONLY_OVER); forbid(INST_NO_TOOL); }
+  const p0 = planOf(int(ctx.params.id)) || notFound('Plan not found.');
+  const decision = b.decision;
+  if (!['approve', 'return', 'decline'].includes(decision)) bad('Choose approve, return or decline.');
+  if (p0.author_id === u.id) forbid(decision === 'approve' ? 'You cannot approve your own plan.' : 'You cannot return or decline your own plan. Withdraw it instead.');
+  // decided already (or replaced): say so before asking for anything more
+  const lost = (p) => { const who = p.decided_by ? whoName(p.decided_by) : ''; return new HttpError(409, ['approved', 'returned', 'declined'].includes(p.status) && who ? `Already ${p.status} by ${who} at ${clock12(p.decided_at)}.` : PLAN_CHANGED); };
+  if (p0.status !== 'sent') throw lost(p0);
+  const note = str(b.note, 1000), senderNote = str(b.sender_note, 500);
+  if (decision === 'return' && !note) bad('Write a note for the engineer.');
+  if (decision === 'decline' && !note) bad('Say why the plan is declined.');
+  if (decision === 'approve' && b.book !== undefined && b.book !== null && b.book !== false) {
+    if (u.role !== 'admin') bad('Only the coordinator books the visit.');
+    bad('Booking arrives with visits.'); // Task 11: bookVisit() in this same transaction
+  }
+  const mails = [];
+  tx(() => {
+    const t = now(), status = { approve: 'approved', return: 'returned', decline: 'declined' }[decision];
+    // step 1: exactly one decision counts
+    const won = Number(q.run(`UPDATE inst_plans SET status=?, decided_by=?, decided_at=?, decision_note=?, sender_note=?, warranty_changed_ack=?, warranty_edits_ack=?, agent_only_ack=?
+      WHERE id=? AND status='sent'`, status, u.id, t, note, decision === 'decline' ? senderNote : '', flag(b.warranty_changed_ack), flag(b.warranty_edits_ack), flag(b.agent_only_ack), p0.id).changes);
+    if (!won) throw lost(planOf(p0.id));
+    const j = instJob(p0.job_id), p = planOf(p0.id), first = !j.approved_plan_id, cl = clinicById(j.clinic_id), link = instLink.job(j.id);
+    if (JOB_FINAL.includes(j.status)) throw new HttpError(409, 'This job is finished.');
+    if (j.current_plan_id !== p.id) throw new HttpError(409, PLAN_CHANGED);
+    const author = userRow(p.author_id);
+    if (decision === 'approve') {
+      // steps 2-5: the devices, the warranty readings, the warranty edits and agent only (each a 409 that rolls the approval back)
+      if (devicesChanged(p, j)) throw new HttpError(409, 'The devices on this job changed — the engineer must send the plan again.', { code: 'devices_changed' });
+      const changes = warrantyChanges(p);
+      if (changes.length && !flag(b.warranty_changed_ack)) throw new HttpError(409, 'A warranty changed since this plan was written. Tick that you saw it.', { code: 'warranty_changed', changes });
+      const edits = warrantyEdits(p);
+      if (edits.length && !flag(b.warranty_edits_ack)) throw new HttpError(409, 'A warranty was edited since the last approval. Tick that you saw it.', { code: 'warranty_edited', edits });
+      const agent = agentOnlyDevices(p);
+      if (agent.length && !flag(b.agent_only_ack)) throw new HttpError(409, "Under the agent's warranty: only the agent may open it. Tick that you accept this may affect the manufacturer's warranty.", { code: 'agent_only', devices: agent });
+      // step 6: the job (a first plan: Approved — to book, or Done — solved by phone; a change keeps its status)
+      if (first) {
+        const to = p.no_visit ? 'done' : 'approved';
+        if (!moveJob(j, to, { guardFrom: 'awaiting_approval', set: { approved_plan_id: p.id, current_plan_id: p.id, ...(to === 'done' ? { done_at: t } : {}) } })) throw new HttpError(409, 'This job changed; reload.');
+      } else {
+        const was = planOf(j.approved_plan_id);
+        if (!Number(q.run(`UPDATE inst_jobs SET approved_plan_id=?, current_plan_id=?, updated_at=? WHERE id=? AND approved_plan_id=?`, p.id, p.id, t, j.id, j.approved_plan_id).changes)) throw new HttpError(409, 'This job changed; reload.');
+        if (was && (was.visit_date || null) !== (p.visit_date || null) && p.visit_date && q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status='booked'`, j.id))
+          keepMail(mails, instNotify(coordinatorIds(), 'inst_job', `Move the visit to ${visitWhen(p.visit_date, p.time_from)}? ${jobNo(j.id)}`, `The approved change moved the date (version ${p.version}).`,
+            link, u.id, { deferEmail: true, entity: ['inst_job', j.id] }));
+      }
+      // step 7: the version reaches the live list, in this transaction
+      applyVersion(p, instJob(j.id), u, t);
+      // step 8, the R1 order: both approvers' alerts for this plan clear first, then the news
+      clearMajor('inst_plan', p.id);
+      const nj = instJob(j.id), sender = senderOf(nj);
+      if (author) keepMail(mails, instNotify([author.id], 'inst_plan', `Plan approved: ${jobNo(j.id)}`, `Approved by ${u.name} · ${nj.status === 'done' ? 'Done — solved by phone' : JOB_BASE[nj.status]}`, link, u.id, { deferEmail: true, entity: ['inst_plan', p.id] }));
+      if (sender && (!author || sender.id !== author.id)) tellSender(nj, `Plan approved: ${jobNo(j.id)}`, callNoteText(nj), u, mails);
+      if (first && u.role === 'ceo' && nj.status === 'approved') {
+        const ppl = peopleNames(parseList(p.people));
+        keepMail(mails, instNotify(coordinatorIds(), 'inst_book', `Book the visit: ${jobNo(j.id)}`, `Suggested: ${whenWord(p)}${ppl.length ? ' · ' + ppl.join(' + ') : ''}`, link, u.id,
+          { major: true, deferEmail: true, entity: ['inst_book', p.id] }));
+      }
+      // step 9
+      jobEvent(j.id, 'plan_approved', { user: u, note: `Version ${p.version}${first ? '' : ' (a change)'}` });
+      log(u, 'inst_plan_approved', { entity_type: 'inst_plan', entity_id: p.id, department_id: instHomeId(), detail: `${jobNo(j.id)} version ${p.version}` });
+      return;
+    }
+    // return or decline: only this version (a first plan moves the job); the live list is never touched
+    if (first) {
+      const set = decision === 'decline' ? { cancel_reason: note, sender_note: senderNote, cancelled_by: u.id, cancelled_at: t } : {};
+      if (!moveJob(j, decision === 'return' ? 'returned' : 'declined', { guardFrom: 'awaiting_approval', set })) throw new HttpError(409, 'This job changed; reload.');
+    } else q.run(`UPDATE inst_jobs SET current_plan_id=approved_plan_id, updated_at=? WHERE id=?`, t, j.id);
+    clearMajor('inst_plan', p.id);
+    if (decision === 'return') {
+      // the author (urgent); every engineer when the author is no longer active in Installation
+      const here = author && author.active && (isOversight(author) || author.department_id === instHomeId());
+      keepMail(mails, instNotify(here ? [author.id] : instPeople(), 'inst_plan', `Plan returned: ${jobNo(j.id)}`, note, link, u.id, { major: true, deferEmail: true, entity: ['inst_plan', p.id] }));
+    } else {
+      if (author) keepMail(mails, instNotify([author.id], 'inst_plan', `Plan declined: ${jobNo(j.id)}`, note, link, u.id, { deferEmail: true, entity: ['inst_plan', p.id] }));
+      if (first) { clearMajor('inst_job', j.id); const nj = instJob(j.id), s = senderOf(nj); if (s && (!author || s.id !== author.id)) tellSender(nj, `Call declined: ${jobNo(j.id)}`, senderNote, u, mails); }
+    }
+    jobEvent(j.id, decision === 'return' ? 'plan_returned' : 'plan_declined', { user: u, note: `Version ${p.version}: ${note}` });
+    log(u, decision === 'return' ? 'inst_plan_returned' : 'inst_plan_declined', { entity_type: 'inst_plan', entity_id: p.id, department_id: instHomeId(), detail: `${jobNo(j.id)} version ${p.version}: ${note}` });
+  });
+  sendLater(mails);
+  return { id: p0.id, ok: true, status: planOf(p0.id).status };
+});
+
+// PATCH /api/inst/job-lines/:id (Eng, Over): logistics only (state, supplier, expected date, note). "Not available" needs a reason and alerts the
+// plan's author and the coordinator (urgent when the clinic is stopped); in hand clears that alert. A job event per state change.
+route('PATCH', '/api/inst/job-lines/:id', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  const l = q.get(`SELECT * FROM inst_job_lines WHERE id=?`, int(ctx.params.id)) || notFound('Line not found.');
+  const b = ctx.body || {};
+  if (Object.keys(b).some((k) => !['state', 'supplier', 'expected_date', 'state_note'].includes(k))) bad('Anything that changes the approved plan needs a new plan version.');
+  if (!Object.hasOwn(LINE_LOGISTICS, l.kind)) bad('Only tools, parts and papers have a state.');
+  const j = instJob(l.job_id);
+  if (JOB_FINAL.includes(j.status)) throw new HttpError(409, 'This job is finished.');
+  if (l.state === 'not_needed') throw new HttpError(409, 'This line was removed from the plan.');
+  let state = l.state;
+  if (b.state !== undefined) { if (!LINE_LOGISTICS[l.kind].includes(b.state)) bad('Choose a state from the list.'); state = b.state; }
+  const note = b.state_note !== undefined ? str(b.state_note, 500) : state !== l.state ? '' : l.state_note;
+  if (state === 'unavailable' && !note) bad('Say why it is not available.');
+  const set = { state, state_note: note };
+  if (b.supplier !== undefined) set.supplier = str(b.supplier, 200);
+  if (b.expected_date !== undefined) set.expected_date = optDate(b.expected_date, 'Expected date');
+  const mails = [];
+  tx(() => {
+    const t = now();
+    if (!Number(q.run(`UPDATE inst_job_lines SET ${Object.keys(set).map((k) => k + '=?').join(',')}, updated_by=?, updated_at=? WHERE id=? AND state=?`, ...Object.values(set), u.id, t, l.id, l.state).changes)) throw new HttpError(409, 'This line changed; reload.');
+    q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
+    if (state !== l.state) jobEvent(j.id, 'line_state', { user: u, note: `${l.text}: ${STATE_WORD[l.state] || '—'} → ${STATE_WORD[state]}${note ? ' · ' + note : ''}`, detail: { line_id: l.id, from: l.state, to: state } });
+    if (l.state === 'unavailable' && state !== 'unavailable') clearMajor('inst_line', l.id);
+    if (state === 'unavailable' && l.state !== 'unavailable') {
+      clearMajor('inst_line', l.id);
+      const author = (planOf(l.plan_id) || {}).author_id;
+      keepMail(mails, instNotify([author, ...coordinatorIds()], 'inst_line', `Part not available: ${jobNo(j.id)} · ${l.text}`, note, instLink.job(j.id), u.id,
+        { major: j.urgency === 5, deferEmail: true, entity: ['inst_line', l.id] }));
+    }
+  });
+  sendLater(mails);
+  return { id: l.id, ok: true, state };
+});
+
+// POST /api/inst/jobs/:id/order-request (Eng, Over): {line_ids}. One ordinary Roots request to inst_order_department through sendRequest (11.3,
+// Appendix A), sent as the engineer who wrote the approved plan (F3); the parts are "To order" with its id. Its alerts, Seen by and 12 h reminder
+// are those of every request.
+route('POST', '/api/inst/jobs/:id/order-request', (ctx) => {
+  const u = ctx.user; instJobs(u);
+  const j = instJob(int(ctx.params.id)), b = ctx.body || {};
+  if (JOB_FINAL.includes(j.status)) throw new HttpError(409, 'This job is finished.');
+  if (!j.approved_plan_id) throw new HttpError(409, 'Order parts once the plan is approved.');
+  if (!Array.isArray(b.line_ids) || !b.line_ids.length || b.line_ids.length > 60) bad('Choose the parts to order.');
+  const ids = [...new Set(b.line_ids.map(int))];
+  const lines = ids.map((id) => (id ? q.get(`SELECT * FROM inst_job_lines WHERE id=? AND job_id=? AND kind='part'`, id, j.id) : null));
+  if (lines.some((l) => !l || l.request_id || !['needed', 'to_order', 'unavailable'].includes(l.state))) bad('Choose parts of this job that are not ordered yet.');
+  const to = instOrderDept(); if (!to) throw new HttpError(409, 'Choose where parts orders go in Setup → Installation.');
+  const author = userRow(planOf(j.approved_plan_id).author_id), home = instHomeId();
+  const sender = author && author.active && (isOversight(author) || author.department_id === home) ? q.get(`SELECT * FROM users WHERE id=?`, author.id) : u;
+  const cl = clinicById(j.clinic_id), n = lines.length;
+  const title = `Parts for ${jobNo(j.id)} (${cl.name}): ${n} item${n === 1 ? '' : 's'}`;
+  const details = lines.map((l) => [l.text, l.part_no, `${l.qty ?? ''} ${l.unit || ''}`.trim(), l.device_id ? `for ${deviceNo(l.device_id)}` : ''].filter(Boolean).join(' · ')).join('\n');
+  const pr = j.project_id ? q.get(`SELECT id, department_id, archived FROM projects WHERE id=?`, j.project_id) : null;
+  let mail = null;
+  const rid = tx(() => {
+    const r = sendRequest(sender, { from: home, to, title, details, urgency: j.urgency, project_id: pr && pr.department_id === home && !pr.archived ? pr.id : null }, { deferEmail: true });
+    mail = r.mail; const t = now(), id = Number(r.id);
+    for (const l of lines) {
+      q.run(`UPDATE inst_job_lines SET state='to_order', request_id=?, updated_by=?, updated_at=? WHERE id=?`, id, u.id, t, l.id);
+      if (l.state !== 'to_order') jobEvent(j.id, 'line_state', { user: u, note: `${l.text}: ${STATE_WORD[l.state]} → To order`, detail: { line_id: l.id, from: l.state, to: 'to_order' } });
+      if (l.state === 'unavailable') clearMajor('inst_line', l.id);
+    }
+    q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
+    jobEvent(j.id, 'parts_ordered', { user: u, note: `${title} → ${deptName(to)}${sender.id !== u.id ? ` (sent as ${sender.name})` : ''}`, detail: { request_id: id, line_ids: ids } });
+    return id;
+  });
+  if (mail) sendLater([mail]);
+  return { ok: true, request_id: rid };
 });
 
 // ---- the Installation demo (spec 12.2 T3, R-5, R-13): only with `--demo --inst-demo`, once (inst_demo_v1). Plain --demo and every 1.2 test see none

@@ -85,6 +85,29 @@
 .inst-tick { min-height: 44px; align-items: center; overflow-wrap: anywhere; }
 .inst-needs .row .check { min-height: 44px; }
 .inst-sent-seen { margin: var(--sp-8) 0; }
+/* Task 10: the plan, the approval card and the plan form */
+.inst-card { border-color: var(--line-strong); min-width: 0; overflow-wrap: anywhere; }
+.inst-card p { margin: var(--sp-8) 0 0; }
+.inst-card-list { list-style: none; margin: var(--sp-8) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+.inst-card-list .badge { margin-inline-start: var(--sp-4); }
+.inst-card-actions { gap: var(--sp-8); }
+.inst-card-actions .btn, .inst-line .btn, .inst-plan-form .btn { min-height: 44px; }
+.inst-card .inst-tick { display: flex; gap: var(--sp-8); margin-top: var(--sp-8); padding: var(--sp-8) var(--sp-12); border: 1px solid var(--st-waiting-fg); border-radius: var(--radius); }
+.inst-card .inst-tick ul { margin: var(--sp-4) 0 0; padding-inline-start: var(--sp-16); }
+.inst-decided { color: var(--text); }
+.inst-late, .inst-warn-line { color: var(--st-problem-fg); }
+.inst-warn-line { margin: var(--sp-8) 0 0; font-size: var(--fs-13); }
+.inst-plan { min-width: 0; overflow-wrap: anywhere; }
+.inst-plan p { margin: var(--sp-8) 0 0; }
+.inst-plan-lines { margin: var(--sp-8) 0 0; padding-inline-start: var(--sp-16); font-size: var(--fs-13); }
+.inst-plan-waiting { border-color: var(--st-waiting-fg); }
+.inst-approval-line { color: var(--st-done-fg); }
+.inst-line { gap: var(--sp-8); min-width: 0; }
+.inst-line .inst-row-main { display: flex; gap: var(--sp-8); align-items: center; min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
+.inst-line > .row { gap: var(--sp-4); }
+.inst-line-row, .inst-plan-ask { padding: var(--sp-8) 0; border-bottom: 1px solid var(--hairline); min-width: 0; }
+.inst-plan-summary { margin: 0 0 var(--sp-8); padding-inline-start: var(--sp-16); overflow-wrap: anywhere; }
+.inst-plan-warn:empty { display: none; }
 @media (max-width: 600px) {
   .inst-row { flex-wrap: wrap; align-items: flex-start; }
   .inst-counts { justify-content: flex-start; }

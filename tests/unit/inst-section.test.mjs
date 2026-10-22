@@ -27,6 +27,26 @@ test('F30: POST /api/requests is exactly one sendRequest(ctx.user, …, {}) call
   assert.ok(fn.includes('INSERT INTO requests'), 'the insert lives in sendRequest');
 });
 
+// The Installation section: from its marker to the next top-level section marker of server.js (it sits after the site section and before
+// "files: papers…"; the ACCOUNTING MODULE further down is not part of it).
+const sectionText = () => between(SRC, '// ===== INSTALLATION =====', '\n// ----------------------------------------------------------------');
+test('the Installation section is one block that ends before the next top-level section', () => {
+  const sec = sectionText();
+  assert.ok(sec.length > 100000, 'the whole section, not a stub');
+  assert.ok(sec.includes("route('POST', '/api/inst/plans/:id/decide'") && sec.includes('function seedInstDemo()'), 'the plans and the demo seed are inside it');
+  assert.ok(!sec.includes('ACCOUNTING MODULE'));
+});
+test('the Installation section never reads or writes accounting tables', () => {
+  const sec = sectionText();
+  assert.doesNotMatch(sec, /\bacc_[a-z_]+/);
+  // Appendix A: its one seam to purchasing is an ordinary request to the department in inst_order_department
+  assert.match(sec, /const instOrderDept = \(\) =>/);
+  assert.match(sec, /sendRequest\(/);
+});
+test('no UTC day in the Installation section', () => {
+  assert.doesNotMatch(sectionText(), /toISOString\(\)\.slice\(0,\s*10\)/);
+});
+
 test('F30: system skips only requireModule(from, requests) and the project check; deferEmail returns the mail instead of sending it', () => {
   const fn = between(SRC, 'function sendRequest(user, o = {}, opts = {}) {', '\nroute(');
   const uses = fn.split('opts.system').length - 1;

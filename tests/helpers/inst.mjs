@@ -84,3 +84,38 @@ export async function take(c, id) {
   if (r.status !== 200) throw new Error('take: ' + r.status + ' ' + r.text);
   return r.json;
 }
+
+// ---- Task 10: plans. The local day (the server's time zone is this machine's), n days from today.
+export const dayPlus = (n) => { const t = new Date(Date.now() + n * 864e5); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+// A valid plan body for the job as `c` reads it (the plan form's defaults): the job's live devices; the live tool, part and paper lines with their
+// line ids (a change), or one tool line, one "to order" part and one "office to prepare" paper (a first plan); every request of the doctor
+// answered "Will do"; visit tomorrow 10:00-12:00; the writer as the one who goes (an engineer of Installation when the writer is oversight);
+// based on the job's newest version. over: addPart (one more part, "to order"), answer (every request: will_do, cannot or later, with a why),
+// fix, and any body field to send as given.
+export async function planFor(c, jobId, over = {}) {
+  const r = await c.req('GET', `/api/inst/jobs/${jobId}`);
+  if (r.status !== 200) throw new Error('planFor: ' + r.status + ' ' + r.text);
+  const j = r.json, kind = j.job.kind, mode = j.job.site_mode;
+  const outcome = kind === 'install' || (kind === 'site_visit' && mode === 'install') ? 'installed' : kind === 'site_visit' ? 'checked' : 'fully_working';
+  const live = (j.lines || []).filter((l) => l.state !== 'not_needed');
+  const lines = live.length ? live.map((l) => ({ line_id: l.id, kind: l.kind, text: l.text, qty: l.qty, unit: l.unit, part_no: l.part_no, device_id: l.device_id, source: l.source }))
+    : [{ kind: 'tool', text: 'Torque wrench', qty: 1, unit: 'piece' }, { kind: 'part', text: 'Door seal', qty: 1, unit: 'piece', part_no: 'DS-1', source: 'to_order' },
+      { kind: 'paper', text: 'Warranty card copy', source: 'office' }];
+  const { addPart, answer, fix, ...rest } = over;
+  if (addPart) lines.push({ kind: 'part', text: addPart, qty: 1, unit: 'piece', source: 'to_order' });
+  const me = (await c.req('GET', '/api/me')).json.user;
+  const goes = j.engineers.some((e) => e.id === me.id) ? me.id : j.engineers[0].id;
+  return { found: 'The pump is worn', cause: 'Age', fix: fix || 'Replace the door seal', outcome, outcome_note: '', cover: 'unknown', price_note: '', price_agreed: null,
+    no_visit: false, visit_date: dayPlus(1), time_from: '10:00', time_to: '12:00', duration_hours: 2, visits_needed: 1, fix_by: null, people: [goes], note_to_approver: '',
+    device_ids: j.devices.map((dv) => dv.id), lines,
+    asks: j.asks.map((a) => ({ id: a.id, plan_answer: answer || 'will_do', plan_note: answer && answer !== 'will_do' ? 'After the parts arrive' : '' })),
+    base_plan_id: j.plan_state.current_plan_id, ...rest };
+}
+// Send a plan as the plan form does (with an item key); returns the new version's id
+export async function sendPlan(c, jobId, over = {}) {
+  const r = await c.req('POST', `/api/inst/jobs/${jobId}/plans`, await planFor(c, jobId, over), { headers: { 'idempotency-key': uuid() } });
+  if (r.status !== 200) throw new Error('sendPlan: ' + r.status + ' ' + r.text);
+  return r.json.id;
+}
+// Approve, return or decline: the raw answer (tests look at its status and words)
+export const decide = (c, planId, body) => c.req('POST', `/api/inst/plans/${planId}/decide`, body);

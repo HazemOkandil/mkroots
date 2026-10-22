@@ -4,7 +4,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { as } from '../helpers/client.mjs';
-import { startInst, sql } from '../helpers/inst.mjs';
+import { startInst, sql, sendPlan, take } from '../helpers/inst.mjs';
 import { launchEdge } from './cdp.mjs';
 import { signIn, noHorizontalScroll } from './ui.mjs';
 
@@ -101,6 +101,88 @@ test('fix round 1 C1: a question from the caller makes the composer default to a
     assert.equal(sql(demo, (x) => x.prepare(`SELECT audience FROM inst_job_msgs WHERE job_id=? AND body='Tomorrow at 10'`).get(j).audience), 'sender');
     // answered: nothing waits now, so the composer is back to an internal question
     assert.deepEqual(await page.eval(composer), ['question', 'internal']);
+    assert.deepEqual(errors(page), []);
+  } finally { await page.close(); }
+});
+
+// ---- Task 10: the plan form and the approval card
+test('the plan form at 390 px: "Write the plan" is the gold, the form sends one version that waits for approval', { timeout: 120000 }, async () => {
+  const mona = await as(demo, 'ilead');
+  const j = await call({ urgency: 3, asks: ['The handpiece stalls'], device_ids: [sql(demo, (x) => x.prepare(`SELECT id FROM inst_devices WHERE clinic_id=? ORDER BY id LIMIT 1`).get(CAPITAL).id)] });
+  await take(mona, j);
+  const page = await open({ width: 390, height: 844, mobile: true }, 'ilead');
+  try {
+    await go(page, `#/dept/${INST}/inst_jobs?item=${j}`, `!!document.querySelector('#app [data-act=inst-plan-form]')`);
+    assert.deepEqual(await gold(page), ['Write the plan']);
+    await page.click('#app [data-act=inst-plan-form]');
+    await page.waitFor(`!!document.querySelector('#modal-root .inst-plan-form')`, 8000);
+    assert.ok(await noHorizontalScroll(page), 'no sideways scroll at 390 px with the form open');
+    await page.type('#modal-root [name=found]', 'The turbine bearing is worn');
+    await page.type('#modal-root [name=fix]', 'Replace the turbine cartridge');
+    await page.click('#modal-root [data-act=inst-plan-add-line][data-kind=part]');
+    await page.type('#modal-root .inst-line-row:last-child [data-f=text]', 'Turbine cartridge');
+    await page.click('#modal-root [data-act=inst-plan-add-line][data-kind=tool]');
+    await page.type('#modal-root .inst-line-row:last-child [data-f=text]', 'Bearing puller');
+    // the warning shows and never blocks: chargeable with no price agreed
+    await page.eval(`(() => { const s = document.querySelector('#modal-root [name=cover]'); s.value = 'chargeable'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await page.waitFor(`/Price not agreed yet/.test(document.querySelector('#modal-root [data-plan-warn]').textContent)`, 4000);
+    await page.click('#modal-root .inst-plan-form [type=submit]');
+    await page.waitFor(`!document.querySelector('#modal-root .inst-plan-form')`, 10000);
+    const p = sql(demo, (x) => x.prepare('SELECT * FROM inst_plans WHERE job_id=?').all(j));
+    assert.equal(p.length, 1);
+    assert.deepEqual([p[0].status, p[0].cover, JSON.parse(p[0].lines_snapshot).map((l) => [l.kind, l.text, l.source]), JSON.parse(p[0].asks_snapshot).map((a) => a.plan_answer)],
+      ['sent', 'chargeable', [['part', 'Turbine cartridge', 'stock'], ['tool', 'Bearing puller', '']], ['will_do']]);
+    assert.equal(sql(demo, (x) => x.prepare('SELECT status FROM inst_jobs WHERE id=?').get(j).status), 'awaiting_approval');
+    await page.waitFor(`!!document.querySelector('#app [data-act=inst-plan-withdraw]')`, 8000);
+    assert.deepEqual(await gold(page), [], 'nothing is gold while the plan waits');
+    assert.deepEqual(errors(page), []);
+  } finally { await page.close(); }
+});
+
+test('approval card at 390 px: two taps from the banner; the second approver sees "Already approved by …"', { timeout: 180000 }, async () => {
+  const mona = await as(demo, 'ilead');
+  const j = await call({ urgency: 5, asks: ['The compressor stopped'] });
+  await take(mona, j);
+  const pl = await sendPlan(mona, j);
+  // the coordinator has the card open first
+  const coord = await open({ width: 390, height: 844, mobile: true }, 'admin');
+  const ceo = await open({ width: 390, height: 844, mobile: true }, 'ceo');
+  try {
+    await go(coord, `#/dept/${INST}/inst_jobs?item=${j}`, `!!document.querySelector('#app .inst-card [data-act=inst-approve]')`);
+    // the CEO: the red banner names the plan; tap 1 opens it, tap 2 approves
+    await ceo.waitFor(`/Plan to approve: J-${j} · Capital Dental/.test(document.querySelector('#major-alert')?.textContent || '')`, 15000);
+    await ceo.click('#major-alert [data-act=major-open]');
+    await ceo.waitFor(`!!document.querySelector('#app .inst-card [data-act=inst-approve]')`, 10000);
+    await ceo.settle();
+    assert.ok(await noHorizontalScroll(ceo), 'no sideways scroll at 390 px');
+    assert.deepEqual(await gold(ceo), ['Approve'], 'Approve is the one gold; Return, Ask and Decline are quiet');
+    assert.match(await ceo.eval(`document.querySelector('#app .inst-card').textContent`), /The coordinator will book the visit \(suggested: /);
+    await ceo.click('#app .inst-card [data-act=inst-approve]');
+    await ceo.waitFor(`!document.querySelector('#app .inst-card')`, 10000);
+    assert.equal(sql(demo, (x) => x.prepare('SELECT status FROM inst_plans WHERE id=?').get(pl).status), 'approved');
+    // the coordinator, a moment too late: calmly told who decided, nothing to do
+    await coord.click('#app .inst-card [data-act=inst-approve]');
+    await coord.waitFor(`/^Already approved by Chief Executive at \\d{2}:\\d{2} (AM|PM)$/.test(document.querySelector('#app .inst-decided')?.textContent.trim() || '')`, 10000);
+    assert.equal(await coord.eval(`!!document.querySelector('#app .inst-card')`), false);
+    assert.deepEqual(errors(ceo), []);
+    assert.deepEqual(errors(coord).filter((e) => !/status of 409/.test(e)), []);
+  } finally { await ceo.close(); await coord.close(); }
+});
+
+test('a double tap on Approve sends one request', { timeout: 120000 }, async () => {
+  const mona = await as(demo, 'ilead');
+  const j = await call({ urgency: 3, asks: ['Double tap on Approve'] });
+  await take(mona, j);
+  const pl = await sendPlan(mona, j);
+  const page = await open({ width: 390, height: 844, mobile: true }, 'admin');
+  try {
+    await go(page, `#/dept/${INST}/inst_jobs?item=${j}`, `!!document.querySelector('#app .inst-card [data-act=inst-approve]')`);
+    await page.eval(`(() => { window.__decides = 0; const f = window.fetch; window.fetch = (...a) => { if (/\\/decide$/.test(String(a[0]))) window.__decides++; return f(...a); }; })()`);
+    await page.eval(`(() => { const b = document.querySelector('#app .inst-card [data-act=inst-approve]'); b.click(); b.click(); })()`);
+    await page.waitFor(`!document.querySelector('#app .inst-card')`, 10000);
+    assert.equal(await page.eval('window.__decides'), 1, 'one request');
+    assert.equal(sql(demo, (x) => x.prepare(`SELECT COUNT(*) n FROM inst_job_events WHERE job_id=? AND action='plan_approved'`).get(j).n), 1);
+    assert.equal(sql(demo, (x) => x.prepare('SELECT status FROM inst_plans WHERE id=?').get(pl).status), 'approved');
     assert.deepEqual(errors(page), []);
   } finally { await page.close(); }
 });
