@@ -195,7 +195,7 @@ export async function report(c, visitId, over = {}) {
   // Task 12: the doctor's sign-off, built the way the hand-over screen builds it (inst-summary.js): the display values it used, the summary the
   // doctor read and the statement of the visit's kind (with a line per covered earlier visit)
   if (sign) {
-    const display = { ...handoverDisplay(j, v, body.client_visit_day), ...(sign.displayClinic !== undefined ? { clinic: sign.displayClinic } : {}) };
+    const display = { ...handoverDisplay(j, v, body.client_visit_day), ...(sign.displayClinic !== undefined ? { clinic: sign.displayClinic } : {}), ...(sign.display || {}) };
     const covers = (sign.covers || []).map((id) => (f.unsigned || []).find((u) => u.id === id) || { id, seq: 0, day: '' });
     let summary = signoffSummary(body, display);
     if (sign.tamperSummary) summary = summary.replace('"result":"', '"result":"not ');
@@ -208,8 +208,10 @@ export async function report(c, visitId, over = {}) {
 }
 // Task 12: report(c, visit, signed(over)) sends the report with the doctor's typed sign-off. The sign-off keys of `over` (signer_name, signer_role,
 // signer_reason, signature, statement, statement_version, kind: the statement's kind, tamperSummary, displayClinic, covers: earlier unsigned visit
-// ids, client_signed_at, client_shown_at) go to the sign-off; every other key is report()'s own.
-const SIGN_KEYS = ['signer_name', 'signer_role', 'signer_reason', 'signature', 'statement', 'statement_version', 'kind', 'tamperSummary', 'displayClinic', 'covers', 'client_signed_at', 'client_shown_at'];
+// ids, client_signed_at, client_shown_at, display: display values to change, e.g. {job, visit, day, engineers}) go to the sign-off; every other key
+// is report()'s own.
+const SIGN_KEYS = ['signer_name', 'signer_role', 'signer_reason', 'signature', 'statement', 'statement_version', 'kind', 'tamperSummary', 'displayClinic', 'covers', 'client_signed_at',
+  'client_shown_at', 'display'];
 export function signed(over = {}) {
   const sign = {}, rest = {};
   for (const [k, v] of Object.entries(over)) (SIGN_KEYS.includes(k) ? sign : rest)[k] = v;

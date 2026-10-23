@@ -24,6 +24,8 @@ export const statementText = (kind, version, covers = []) => {
   if (!s) return '';
   return s.en + '\n' + s.ar + (Array.isArray(covers) ? covers : []).map((c) => `\nThis also confirms visit ${c.seq} of ${signoffDmy(c.day)} shown above.\nويشمل هذا التأكيد أيضاً الزيارة ${c.seq} بتاريخ ${signoffDmy(c.day)} الموضحة أعلاه.`).join('');
 };
+// why a device was not installed, in words (the server's NOT_INSTALLED list; fix round 1 M-1b: the doctor never reads a raw key)
+const SIGNOFF_NOT_INSTALLED = Object.freeze({ not_delivered: 'Not delivered', site_not_ready: 'Site not ready', doctor_asked: 'The doctor asked to wait', other: 'Other' });
 // canonical JSON: keys sorted at every level, no whitespace
 const signoffCanon = (v) => (Array.isArray(v) ? `[${v.map(signoffCanon).join(',')}]`
   : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${signoffCanon(v[k])}`).join(',')}}` : JSON.stringify(v === undefined ? null : v));
@@ -39,7 +41,8 @@ export const signoffSummary = (report, display) => {
   for (const x of list(r.devices)) {
     if (typeof x !== 'object') continue;
     const k = String(x.device_id), dd = devs[k] || {}, inst = x.install && typeof x.install === 'object' ? x.install : null, ref = refOf(k);
-    devices.push({ ref, label: t(dd.label), serial: t(inst && inst.serial ? inst.serial : dd.serial), result: t(x.result), note: t(x.work_note || x.not_installed_note) });
+    const note = x.result === 'not_installed' ? [SIGNOFF_NOT_INSTALLED[x.not_installed_reason] || '', x.not_installed_note || ''].filter(Boolean).join(' — ') : x.work_note;
+    devices.push({ ref, label: t(dd.label), serial: t(inst && inst.serial ? inst.serial : dd.serial), result: t(x.result), note: t(note) });
     if (x.next_service_date) next.push({ ref, date: t(x.next_service_date) });
   }
   for (const x of list(r.new_devices)) {

@@ -4248,7 +4248,9 @@ function jobFull(u, j) {
     caller: { name: j.caller_name, phone: j.caller_phone, best_time: j.best_time, log_id: j.log_id, from_department_id: j.from_department_id },
     devices, asks, msgs, events, project, tags, photos: instPhotoList(`p.attached_type='job' AND p.attached_id=?`, [j.id]),
     // Task 11: the visits (each with its report and what this person may do), the approved visits left, and what the report screen fills itself from
-    visits: q.all(`SELECT * FROM inst_visits WHERE job_id=? ORDER BY seq`, j.id).map((v) => visitOut(u, j, v)), visits_left: visitsLeft(j), report_form: reportForm(j),
+    visits: q.all(`SELECT * FROM inst_visits WHERE job_id=? ORDER BY seq`, j.id).map((v) => visitOut(u, j, v)), visits_left: visitsLeft(j),
+    // Task 12 fix round 1 M-3: "Add a device found here" only for someone who may add devices (Clinics & devices, or oversight)
+    report_form: ((f) => (instAdmin(u) || isEngineer(u, 'inst_register') ? f : { ...f, categories: [] }))(reportForm(j)),
     ...(seen.seen_by ? { seen_by: seen.seen_by } : {}),
     can: { take: j.status === 'new', put_back: j.status === 'checking' && (j.taken_by === u.id || over), take_over: j.taken_by !== u.id && (j.status === 'returned' || (j.status === 'checking' && checkerAway)),
       ask: open && (over || (eng && j.taken_by === u.id && (j.status === 'checking' || j.status === 'returned'))), cancel: over && (JOB_MOVES[j.status] || []).includes('cancelled'),
@@ -5341,6 +5343,8 @@ const statementText = (kind, version, covers = []) => {
   if (!s) return '';
   return s.en + '\n' + s.ar + (Array.isArray(covers) ? covers : []).map((c) => `\nThis also confirms visit ${c.seq} of ${signoffDmy(c.day)} shown above.\nويشمل هذا التأكيد أيضاً الزيارة ${c.seq} بتاريخ ${signoffDmy(c.day)} الموضحة أعلاه.`).join('');
 };
+// why a device was not installed, in words (the server's NOT_INSTALLED list; fix round 1 M-1b: the doctor never reads a raw key)
+const SIGNOFF_NOT_INSTALLED = Object.freeze({ not_delivered: 'Not delivered', site_not_ready: 'Site not ready', doctor_asked: 'The doctor asked to wait', other: 'Other' });
 // canonical JSON: keys sorted at every level, no whitespace
 const signoffCanon = (v) => (Array.isArray(v) ? `[${v.map(signoffCanon).join(',')}]`
   : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${signoffCanon(v[k])}`).join(',')}}` : JSON.stringify(v === undefined ? null : v));
@@ -5356,7 +5360,8 @@ const signoffSummary = (report, display) => {
   for (const x of list(r.devices)) {
     if (typeof x !== 'object') continue;
     const k = String(x.device_id), dd = devs[k] || {}, inst = x.install && typeof x.install === 'object' ? x.install : null, ref = refOf(k);
-    devices.push({ ref, label: t(dd.label), serial: t(inst && inst.serial ? inst.serial : dd.serial), result: t(x.result), note: t(x.work_note || x.not_installed_note) });
+    const note = x.result === 'not_installed' ? [SIGNOFF_NOT_INSTALLED[x.not_installed_reason] || '', x.not_installed_note || ''].filter(Boolean).join(' — ') : x.work_note;
+    devices.push({ ref, label: t(dd.label), serial: t(inst && inst.serial ? inst.serial : dd.serial), result: t(x.result), note: t(note) });
     if (x.next_service_date) next.push({ ref, date: t(x.next_service_date) });
   }
   for (const x of list(r.new_devices)) {
@@ -5418,7 +5423,10 @@ function storedReport(v) {
   return { before: photos('before'), after: photos('after'), outcome: v.outcome,
     devices: q.all(`SELECT * FROM inst_visit_devices WHERE visit_id=? ORDER BY id`, v.id).map((r) => {
       let inst = null; try { inst = r.install_detail ? JSON.parse(r.install_detail) : null; } catch { inst = null; }
-      return { device_id: r.device_id, result: r.result, work_note: r.work_note, not_installed_note: r.not_installed_reason, next_service_date: r.next_service_date, ...(inst ? { install: { serial: inst.serial } } : {}) };
+      // stored as "<reason key>: <note>" (fix round 1 M-1b: the summary reads the reason in words)
+      const ni = /^([a-z_]+): ([\s\S]*)$/.exec(r.not_installed_reason || '');
+      return { device_id: r.device_id, result: r.result, work_note: r.work_note, not_installed_reason: ni ? ni[1] : '', not_installed_note: ni ? ni[2] : r.not_installed_reason,
+        next_service_date: r.next_service_date, ...(inst ? { install: { serial: inst.serial } } : {}) };
     }),
     parts: q.all(`SELECT * FROM inst_visit_parts WHERE visit_id=? ORDER BY id`, v.id).map((p) => ({ part: p.part, qty: p.qty, unit: p.unit, job_line_id: p.in_plan ? p.job_line_id : null })),
     asks: q.all(`SELECT a.* FROM inst_visit_asks a JOIN inst_job_lines l ON l.id=a.line_id WHERE a.visit_id=? ORDER BY l.sort, l.id`, v.id).map((a) => ({ line_id: a.line_id, result: a.result, note: a.note })),
@@ -5471,18 +5479,25 @@ function signoffChecks(j, v, { name, matches, later = false, day, startedAt, rep
   const a = msOf(startedAt), b = msOf(reportedAt);
   if (a != null && b != null && b - a < FAST_REPORT_MS) out.push('fast_report');
   if (drift) out.push('drift');
-  const key = nameKey(name), clinics = new Set([j.clinic_id]);
+  // fix round 1 M-7: the same person however the name was typed (titles, dots, spacing): docKey
+  const key = docKey(name), clinics = new Set([j.clinic_id]);
   for (const r of q.all(`SELECT s.signer_name, jj.clinic_id FROM inst_signoffs s JOIN inst_visits w ON w.id=s.visit_id JOIN inst_jobs jj ON jj.id=w.job_id
-    WHERE s.signature IS NOT NULL AND s.signature<>'' AND s.visit_id<>? AND s.signed_at>=?`, v.id, new Date(Date.now() - 365 * 864e5).toISOString())) if (nameKey(r.signer_name) === key) clinics.add(r.clinic_id);
+    WHERE s.signature IS NOT NULL AND s.signature<>'' AND s.visit_id<>? AND s.signed_at>=?`, v.id, new Date(Date.now() - 365 * 864e5).toISOString())) if (key && docKey(r.signer_name) === key) clinics.add(r.clinic_id);
   if (clinics.size >= SAME_NAME_CLINICS) out.push('same_name');
   const x = msOf(shownAt), y = msOf(signedAt);
   if (x != null && y != null && y >= x && y - x < FAST_SIGN_MS) out.push('fast_sign');
   return out;
 }
-// drift (14.6.8 step 3): display values that differ from the register when the report arrived; never a refusal
-function signoffDrift(j, display) {
+// drift (14.6.8 step 3): display values that differ from the register when the report arrived; never a refusal. Fix round 1 I-1: also the
+// visit's day (as recorded) and the engineers' names (6.8 step 3 "an engineer's name was changed").
+function signoffDrift(j, v, display, day) {
   const out = [], cl = clinicById(j.clinic_id) || {}, t = (s) => cleanName(s == null ? '' : String(s));
   if (display.clinic !== undefined && t(display.clinic) !== t(cl.name)) out.push(`clinic name: ${t(display.clinic)} → ${t(cl.name)}`);
+  if (display.day !== undefined && day && t(display.day) !== day) out.push(`visit day: ${signoffDmy(t(display.day)) || t(display.day) || '—'} → ${signoffDmy(day)}`);
+  if (Array.isArray(display.engineers)) {
+    const shown = display.engineers.map(t).filter(Boolean), people = [...new Map([...visitPeople(v.id), ...visitPeople(v.id, 'went')].map((p) => [p.id, t(p.name)])).values()];
+    if (shown.some((n) => !people.includes(n))) out.push(`engineers: ${shown.join(', ') || '—'} → ${visitPeople(v.id).map((p) => t(p.name)).join(', ') || '—'}`);
+  }
   for (const [id, dd] of Object.entries(display.devices && typeof display.devices === 'object' ? display.devices : {})) {
     const dv = deviceById(int(id)); if (!dv || !dd || typeof dd !== 'object') continue;
     if (dd.serial !== undefined && t(dd.serial) !== t(dv.serial)) out.push(`serial of ${deviceNo(dv.id)}: ${t(dd.serial) || '—'} → ${t(dv.serial) || '—'}`);
@@ -5498,8 +5513,10 @@ function checkSignoff(j, v, b, u, { day } = {}) {
   const display = b.display && typeof b.display === 'object' && !Array.isArray(b.display) ? b.display : {};
   const summary = typeof b.summary === 'string' ? b.summary : '';
   let decision = signoffSummary(b, display) === summary && summary ? null : 'summary_mismatch';
+  // fix round 1 I-1: a sign-off is tied to ONE visit: a signed summary naming another job or visit number is not this visit's (needs decision)
+  if (!decision && (cleanName(display.job == null ? '' : String(display.job)) !== jobNo(j.id) || Number(display.visit) !== v.seq)) decision = 'summary_mismatch';
   if (!decision && signerIsUser(name)) decision = 'signer_is_user';
-  const drift = signoffDrift(j, display), matches = nameMatches(j, name);
+  const drift = signoffDrift(j, v, display, day), matches = nameMatches(j, name);
   const checks = signoffChecks(j, v, { name, matches, day, startedAt: str(b.client_started_at, 40) || v.client_started_at, reportedAt: str(b.client_reported_at, 40), shownAt: str(s.client_shown_at, 40),
     signedAt: str(s.client_signed_at, 40), drift });
   if (decision) checks.push(decision);
@@ -5805,7 +5822,7 @@ function flagVisitPhotos(vid) {
   }
 }
 // The report written down (every row of 4.4, in the caller's transaction), whatever happens next: done at once, or kept for the coordinator.
-function storeReport(j, v, c, u, { status, reason = '', late = 0 }) {
+function storeReport(j, v, c, u, { status, reason = '', late = 0, signedAt = null }) {
   const t = now(), set = { status, reported_by: u.id, reported_at: t, client_reported_at: c.client_reported_at, visit_day: c.visit_day, visit_day_flag: c.visit_day_flag,
     work_done: c.work_done, findings: c.findings, tests: c.tests, outcome: c.outcome, next_steps: c.next_steps, agent_ticket: c.agent_ticket, no_before_reason: c.no_before_reason,
     late, decision_reason: reason, updated_at: t };
@@ -5848,7 +5865,7 @@ function storeReport(j, v, c, u, { status, reason = '', late = 0 }) {
     const so = c.signoff;
     if (so && !so.decision_reason) {
       // the doctor's signature (14.6.8): the stored summary, its hash and the signer are the record; covered earlier visits point at it
-      const sid = insertRow('inst_signoffs', { visit_id: v.id, ...so.row, collected_by: u.id, signed_at: t, late, created_at: t, updated_at: t });
+      const sid = insertRow('inst_signoffs', { visit_id: v.id, ...so.row, collected_by: u.id, signed_at: signedAt || t, late, created_at: t, updated_at: t });
       for (const cv of so.covers || []) {
         if (Number(q.run(`UPDATE inst_signoffs SET covered_by=?, updated_at=? WHERE visit_id=? AND covered_by IS NULL AND (signature IS NULL OR signature='')`, sid, t, cv.id).changes))
           jobEvent(j.id, 'visit_covered', { user: u, visit_id: cv.id, note: `Visit ${cv.seq} confirmed by the doctor's signature on visit ${v.seq}`, detail: { by_visit: v.id, signoff_id: sid } });
@@ -6018,7 +6035,8 @@ function applyReport(j0, v, _clean, user, mails) {
   if (nj.status === 'done') {
     const word = JOB_WORD(nj, jobExtras(nj)), title = `${jobNo(j.id)} ${word.replace(/^Done/, 'done')}`;
     keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', title, OUTCOME_WORD[v.outcome], link, user.id, opts));
-    tellSender(nj, title, callNoteText(nj), user, mails);
+    // Task 12 fix round 1 M-8: a coordinator who also sent the job has just been told; one note, not two
+    if (!coordinatorIds().includes((senderOf(nj) || {}).id)) tellSender(nj, title, callNoteText(nj), user, mails);
     if (j.kind === 'site_visit' && j.project_id) { const pr = q.get(`SELECT id, name, department_id FROM projects WHERE id=?`, j.project_id); if (pr) keepMail(mails, instNotify(deptHeads(pr.department_id), 'inst_visit', `Installation visit ${j.site_visit_no} done: ${pr.name}`, '', instLink.stages(pr.id), user.id, opts)); }
   } else if (nj.status === 'signoff_wait') keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Waiting for sign-off: ${jobNo(j.id)}`, [OUTCOME_WORD[v.outcome], why].filter(Boolean).join(' · '), link, user.id, opts));
   else if (nj.status === 'follow_up') keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Needs another visit: ${jobNo(j.id)}${missing ? ' · Sign-off missing' : ''}`, [OUTCOME_WORD[v.outcome], v.next_steps].filter(Boolean).join(' · '), link, user.id, opts));
@@ -6312,15 +6330,21 @@ route('POST', '/api/inst/visits/:id/report', (ctx) => {
 route('POST', '/api/inst/visits/:id/decide', (ctx) => {
   const u = ctx.user; overOnly(u);
   const b = ctx.body || {};
-  if (!['accept', 'keep_cancelled'].includes(b.decision)) bad('Choose Accept report or Keep cancelled.');
+  if (!['accept', 'keep_cancelled', 'needs_visit'].includes(b.decision)) bad('Choose Accept report or Keep cancelled.');
   const mails = [];
   tx(() => {
     const v = instVisit(int(ctx.params.id)), k = keptReport(v.id);
     // a late report puts the visit into Needs decision; a not-booked (or left-Installation) one waits beside the live visit (N-1)
     const arrival = !!k && ['booked', 'on_site'].includes(v.status);
     if (v.status !== 'needs_decision' && !arrival) throw new HttpError(409, 'This visit has no report waiting for a decision.');
-    const note = str(b.note, 1000), t = now(), accept = b.decision === 'accept', j = instJob(v.job_id);
-    if (accept && !k && v.status === 'needs_decision' && v.reported_at) {
+    // Task 12 fix round 1 (M-9 ruling): a report already written to the visit (a summary that does not match, a signer who is a Roots user) is
+    // never cancelled: its rows (and any device found on site) are in the register. The coordinator accepts it, or says the job needs another
+    // visit (the work is recorded, the job waits for that visit, whose sign-off can cover this one).
+    const held = !k && v.status === 'needs_decision' && !!v.reported_at;
+    if (held && b.decision === 'keep_cancelled') throw new HttpError(409, 'This report is already written: accept it, or say the job needs another visit.');
+    if (!held && b.decision === 'needs_visit') bad('Choose Accept report or Keep cancelled.');
+    const note = str(b.note, 1000), t = now(), accept = b.decision === 'accept' || b.decision === 'needs_visit', j = instJob(v.job_id);
+    if (accept && held) {
       // Task 12: a report stored at once for the coordinator (a summary that does not match, a signer who is a Roots user): accepted, it counts
       // as the visit's report; its signature still does not count, so the job waits for a sign-off (Sign later, or the next visit covers it)
       if (!Number(q.run(`UPDATE inst_visits SET status='done', decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=? AND status='needs_decision'`, note, u.id, t, t, v.id).changes))
@@ -6330,7 +6354,8 @@ route('POST', '/api/inst/visits/:id/decide', (ctx) => {
       if (!k) throw new HttpError(409, 'The report has not arrived yet.');
       const reporter = q.get(`SELECT * FROM users WHERE id=?`, k.detail.reporter);
       q.run(`UPDATE inst_photos SET attached_type=NULL, attached_id=NULL WHERE attached_type='job_event' AND attached_id=?`, k.id);
-      storeReport(j, v, k.detail.clean, reporter, { status: 'done', reason: k.detail.reason, late: v.late });
+      // fix round 1 M-9: a signature in it was given when the report arrived, not when it is accepted
+      storeReport(j, v, k.detail.clean, reporter, { status: 'done', reason: k.detail.reason, late: v.late, signedAt: k.created_at });
       closeKept(j, v, k, u, 'accepted');
       q.run(`UPDATE inst_visits SET decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=?`, note, u.id, t, t, v.id);
     } else if (arrival) closeKept(j, v, k, u, `not accepted${note ? ': ' + note : ''}`); // the visit itself goes on as booked
@@ -6341,7 +6366,8 @@ route('POST', '/api/inst/visits/:id/decide', (ctx) => {
     if (accept) applyReport(j, instVisit(v.id), null, u, mails);
     // I-2: kept cancelled, the job is "Approved — to book" again when no other visit of it is booked or under way (as could-not does)
     else if (!arrival && ['scheduled', 'on_site'].includes(j.status) && !q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site')`, j.id)) { if (!moveJob(j, 'approved')) throw new HttpError(409, 'This job changed; reload.'); }
-    jobEvent(j.id, 'visit_decided', { user: u, visit_id: v.id, note: `Visit ${v.seq}: ${accept ? 'report accepted' : 'kept cancelled'}${note ? ' · ' + note : ''}` });
+    if (b.decision === 'needs_visit') { const nj = instJob(j.id); if (nj.status === 'signoff_wait' && !moveJob(nj, 'follow_up')) throw new HttpError(409, 'This job changed; reload.'); }
+    jobEvent(j.id, 'visit_decided', { user: u, visit_id: v.id, note: `Visit ${v.seq}: ${b.decision === 'needs_visit' ? 'report accepted — the job needs another visit' : accept ? 'report accepted' : 'kept cancelled'}${note ? ' · ' + note : ''}` });
     log(u, 'inst_visit_decided', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)} visit ${v.seq}: ${b.decision}` });
   });
   sendLater(mails);
@@ -6430,7 +6456,9 @@ route('POST', '/api/inst/visits/:id/signoff', (ctx) => {
     const { name, sig, stmt, version } = checkSigner(b, statementKind(j), []);
     if (signerIsUser(name)) bad("This is the name of an MK Roots user. The doctor or the clinic's staff must sign.");
     const display = storedDisplay(j, v, so), summary = signoffSummary(storedReport(v), display);
-    if (typeof b.summary === 'string' && b.summary && b.summary !== summary) throw new HttpError(409, 'This visit changed; reload.');
+    // fix round 1 M-2: the summary the doctor read is required, and must be the one Roots rebuilds from the stored report
+    if (typeof b.summary !== 'string' || !b.summary) bad('The summary the doctor read is missing. Reload.');
+    if (b.summary !== summary) throw new HttpError(409, 'This visit changed; reload.');
     const matches = nameMatches(j, name), t = now(), today = localDay();
     const checks = signoffChecks(j, v, { name, matches, later: true, shownAt: str(b.client_shown_at, 40), signedAt: str(b.client_signed_at, 40) });
     const set = { statement_kind: statementKind(j), statement_version: version, statement: stmt, signer_name: name, signer_role: 'doctor', signature: sig, summary,
@@ -6450,7 +6478,7 @@ route('POST', '/api/inst/visits/:id/signoff', (ctx) => {
     }
     const nj = instJob(j.id), link = instLink.job(j.id);
     keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Signature collected later: ${jobNo(j.id)} visit ${v.seq}`, `${name} (doctor) · collected by ${u.name}`, link, u.id, { deferEmail: true, entity: ['inst_visit', v.id] }));
-    if (nj.status === 'done') tellSender(nj, `${jobNo(j.id)} ${JOB_WORD(nj, jobExtras(nj)).replace(/^Done/, 'done')}`, callNoteText(nj), u, mails);
+    if (nj.status === 'done' && !coordinatorIds().includes((senderOf(nj) || {}).id)) tellSender(nj, `${jobNo(j.id)} ${JOB_WORD(nj, jobExtras(nj)).replace(/^Done/, 'done')}`, callNoteText(nj), u, mails);
     log(u, 'inst_visit_signed_later', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)} visit ${v.seq}: ${name} (doctor)` });
     return { body: { id: v.id, ok: true, job_status: nj.status }, after: () => sendLater(mails) };
   });
@@ -6526,6 +6554,8 @@ function visitOut(u, j, v) {
     outcome_word: OUTCOME_WORD[v.outcome] || '', next_steps: v.next_steps, agent_ticket: v.agent_ticket, no_before_reason: v.no_before_reason,
     could_not_word: v.could_not_reason ? COULD_NOT[v.could_not_reason] || v.could_not_reason : '', cancel_reason: v.cancel_reason, late: !!v.late,
     decision_word: v.decision_reason ? DECISION_WORD[v.decision_reason] || v.decision_reason : '', decision_note: v.decision_note, decided_by_name: whoName(v.decided_by),
+    // Task 12 fix round 1 (M-9): a report already written to the visit and waiting for the coordinator: Accept, or Needs another visit (never cancelled)
+    held: v.status === 'needs_decision' && !!v.reported_at && !kept,
     devices: q.all(`SELECT * FROM inst_visit_devices WHERE visit_id=? ORDER BY id`, v.id).map((r) => ({ device_id: r.device_id, label: devLabel(r.device_id), result: r.result,
       result_word: WORK_RESULTS[r.result] || INSTALL_RESULTS[r.result] || r.result, work_note: r.work_note, counter_value: r.counter_value, counter_unit: r.counter_unit,
       next_service_date: r.next_service_date, next_service_reason: r.next_service_reason, verified_on_site: !!r.verified_on_site, left_off_unsafe: !!r.left_off_unsafe,
@@ -6686,9 +6716,11 @@ function seedInstDemo() {
       const card = Number(q.run(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,NULL,?,?)`,
         'compressor-warranty.pdf', pdf('Compressor warranty card'), 'application/pdf', 40, 'paper', 'Compressor warranty card', dep.installation, admin, t).lastInsertRowid);
       q.run(`INSERT INTO inst_links (file_id,file_title,entity_type,entity_id,paper_type,linked_by,linked_at) VALUES (?,?,?,?,?,?,?)`, card, 'Compressor warranty card', 'device', comp, 'warranty_card', admin, t);
-      // Task 12 demo rows (pre-flight F13): one past service visit on Capital Dental signed by Dr Hany Fawzy (doctor), which Task 16's print view
-      // reads, and an Arabic doctor's sign-off on the old clinic's autoclave service (spec 12.2 T3). Real statements, summaries and second-look
-      // checks; the drawings are plain signature lines (the server has no handwriting font).
+      // Task 12 demo rows (pre-flight F13): one past service visit on Capital Dental signed by its doctor on file, Dr. Yara Fathy (doctor), which
+      // Task 16's print view reads (`signed_by === 'Dr. Yara Fathy (doctor)'`), and an Arabic doctor's sign-off (spec 12.2 T3): the Arabic
+      // extension's clinic, whose doctor on file is د. منى عادل, has its existing autoclave serviced and signed by her. Fix round 1 M-5: both
+      // match the doctor on file, so no demo sign-off is flagged (Task 16's board test checks the list keys only). Real statements and summaries;
+      // the drawings are plain signature lines (the server has no handwriting font).
       {
         // Tarek: the first Installation member the demo made (above)
         const tarek = (q.get(`SELECT id FROM users WHERE department_id=? AND role='member' ORDER BY id LIMIT 1`, dep.installation) || {}).id || admin, sig = demoSignaturePng(), catsNow = instCategories();
@@ -6711,8 +6743,9 @@ function seedInstDemo() {
           jobEvent(jid, 'created', { note: 'Demo job' });
           jobEvent(jid, 'visit_signed', { visit_id: vid, note: `Visit 1: signed by ${signer} (doctor)` });
         };
-        past(capital, comp, 200, 'Dr Hany Fawzy', 'Service — Capital Dental');
-        past(oldc, auto, 380, 'د. عادل منصور', 'Service — Old Clinic — Dr Adel');
+        past(capital, comp, 200, 'Dr. Yara Fathy', 'Service — Capital Dental');
+        const arAuto = dvc(nileAr, { category: 'autoclave', brand: 'Melag', model: 'Vacuklav 31', room: 'Sterilisation', install: ago(800), service: 12, last: ago(120), next: ahead(245) });
+        past(nileAr, arAuto, 120, 'د. منى عادل', 'Service — عيادة النيل — توسعة');
       }
     }
     putSet('inst_demo_v1', now());

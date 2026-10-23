@@ -70,7 +70,7 @@ test('signature checks: a bad PNG, a wrong size, an unknown statement, a stateme
   const pv = p.visits.find((y) => y.id === x.v);
   assert.equal(pv.signed, true); assert.equal(pv.sign_word, ''); assert.equal(pv.signoff.word, 'Signed by Dr Hany Fawzy (doctor)');
   assert.ok(pv.signoff.signature.startsWith('data:image/png;base64,'));
-  assert.ok(notes(d, ids.admin, `J-${x.j} done — signed by Dr Hany Fawzy (doctor)`).length >= 1, 'the coordinator is told (here also as the sender)');
+  assert.equal(notes(d, ids.admin, `J-${x.j} done — signed by Dr Hany Fawzy (doctor)`).length, 1, 'the coordinator, who also sent the job, is told once (M-8)');
   signedJob = x.j; signedVisit = x.v;
 });
 
@@ -316,11 +316,90 @@ test('a photo removed from a signed visit tells the CEO; from an unsigned one, n
   assert.equal(notes(d, ids.ceo, `${admName} removed a photo from a signed visit (J-${y.j})`).length, 0);
 });
 
-test('demo (F13): a past signed visit on Capital Dental, signed by Dr Hany Fawzy (doctor), and an Arabic doctor sign-off', async () => {
+// ---- fix round 1
+test('I-1: a signed summary naming another job or visit → needs decision; a changed visit day or engineers → drift (accepted)', async () => {
+  const a = await newJob(), other = await newJob();
+  ok(await report(t1, a.v, signed({ display: { job: `J-${other.j}` } })));
+  assert.deepEqual([visit(a.v).status, visit(a.v).decision_reason, !!sign(a.v).signature], ['needs_decision', 'summary_mismatch', false]);
+  const b = await newJob();
+  ok(await report(t1, b.v, signed({ display: { visit: 7 } })));
+  assert.equal(visit(b.v).decision_reason, 'summary_mismatch');
+  const c2 = await newJob();
+  ok(await report(t1, c2.v, signed({ display: { day: dayPlus(-1), engineers: ['Somebody Else'] } })));
+  assert.deepEqual([visit(c2.v).status, job(c2.j).status], ['done', 'done'], 'drift never blocks');
+  const dr = sign(c2.v).drift;
+  assert.match(dr, /visit day: \d{2}\/\d{2}\/\d{4} → \d{2}\/\d{2}\/\d{4}/);
+  assert.match(dr, /engineers: Somebody Else → Tarek \(Installation\)/);
+  assert.ok(JSON.parse(sign(c2.v).checks).includes('drift'));
+});
+
+test('M-9: a report already written (held) is never kept cancelled: 409; "Needs another visit" records it and the job needs another visit', async () => {
+  const x = await newJob();
+  ok(await report(t1, x.v, signed({ tamperSummary: true })));
+  const r = await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'keep_cancelled' });
+  assert.deepEqual([r.status, r.json.error], [409, 'This report is already written: accept it, or say the job needs another visit.']);
+  assert.equal(visit(x.v).status, 'needs_decision');
+  assert.ok((await visitOf(admin, x.j, x.v)).held);
+  ok(await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'needs_visit', note: 'Doctor to sign next time' }));
+  assert.deepEqual([visit(x.v).status, job(x.j).status], ['done', 'follow_up']);
+  // "needs another visit" is only for a held report
+  const y = await newJob();
+  assert.equal((await admin.req('POST', `/api/inst/visits/${y.v}/decide`, { decision: 'needs_visit' })).status, 409);
+});
+
+test('M-9: an accepted late report keeps the time it arrived as the signing time', async () => {
+  const x = await newJob();
+  ok(await admin.req('POST', `/api/inst/visits/${x.v}/cancel`, { reason: 'Clinic closed' }));
+  ok(await report(t1, x.v, signed({})));
+  assert.equal(visit(x.v).decision_reason, 'late');
+  const kept = sql(d, (q) => q.prepare(`SELECT created_at FROM inst_job_events WHERE visit_id=? AND action='report_kept'`).get(x.v)).created_at;
+  await new Promise((res) => setTimeout(res, 20));
+  ok(await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'accept' }));
+  assert.equal(sign(x.v).signed_at, kept);
+});
+
+test('M-2: Sign later needs the summary the doctor read (400 without, 409 when it differs)', async () => {
+  const x = await newJob(); ok(await report(t1, x.v));
+  assert.deepEqual([(await signLater(t1, x.v, { summary: '' })).status, (await signLater(t1, x.v, { summary: undefined })).status], [400, 400]);
+  assert.equal((await signLater(t1, x.v, { summary: '{"v":1}' })).status, 409);
+  assert.equal(sign(x.v).signature, null);
+});
+
+test('M-1b: a device not installed reads its reason in words on the rebuilt summary (Sign later)', async () => {
+  const x = await newJob({ kind: 'install', n: 2 });
+  ok(await report(t1, x.v, { installed: [x.devices[0]] }));
+  const s = JSON.parse((await visitOf(t1, x.j, x.v)).sign_later.summary);
+  assert.equal(s.devices.find((dv) => dv.result === 'not_installed').note, 'Not delivered — Not delivered yet');
+});
+
+test('M-3: "Add a device found here" is offered only to someone who may add devices', async () => {
+  const x = await newJob();
+  assert.ok((await jobPage(t1, x.j)).report_form.categories.length > 0);
+  const dep = (await admin.req('GET', '/api/me')).json.departments.find((y) => y.key === 'installation');
+  ok(await admin.req('PATCH', `/api/departments/${dep.id}`, { modules: dep.modules.filter((m) => m !== 'inst_register') }));
+  try {
+    assert.deepEqual((await jobPage(t1, x.j)).report_form.categories, []);
+    assert.ok((await jobPage(admin, x.j)).report_form.categories.length > 0, 'oversight still may');
+  } finally { ok(await admin.req('PATCH', `/api/departments/${dep.id}`, { modules: dep.modules })); }
+});
+
+test('M-7: same_name counts the same doctor however the name was typed', async () => {
+  const k1 = await mkClinic(admin, { doctor: 'Dr Twin Name', city: 'Cairo' }), k2 = await mkClinic(admin, { doctor: 'Dr Twin Name', city: 'Giza' }), k3 = await mkClinic(admin, { doctor: 'Dr Twin Name', city: 'Alex' });
+  const a = await newJob({ clinic: k1 }), b = await newJob({ clinic: k2 }), e = await newJob({ clinic: k3 });
+  ok(await report(t1, a.v, signed({ signer_name: 'Dr. Twin Name' })));
+  ok(await report(t1, b.v, signed({ signer_name: 'Twin  Name' })));
+  ok(await report(t1, e.v, signed({ signer_name: 'Doctor Twin Name' })));
+  assert.ok(JSON.parse(sign(e.v).checks).includes('same_name'));
+});
+
+test('demo (F13, fix round 1 M-5): a past visit on Capital Dental signed by its doctor on file, and an Arabic doctor sign-off; neither flagged', async () => {
   const r = sql(d, (q) => q.prepare(`SELECT s.*, v.job_id FROM inst_signoffs s JOIN inst_visits v ON v.id=s.visit_id JOIN inst_jobs j ON j.id=v.job_id JOIN inst_clinics c ON c.id=j.clinic_id
-    WHERE c.name='Capital Dental' AND s.signer_name='Dr Hany Fawzy'`).get());
+    WHERE c.name='Capital Dental' AND s.signer_name='Dr. Yara Fathy'`).get());
   assert.ok(r, 'the demo signed visit');
-  assert.equal(r.signer_role, 'doctor');
-  assert.equal((await jobPage(admin, r.job_id)).job.status_word, 'Done — signed by Dr Hany Fawzy (doctor)');
-  assert.ok(sql(d, (q) => q.prepare(`SELECT 1 FROM inst_signoffs WHERE signer_name LIKE 'د.%' AND signature IS NOT NULL`).get()), 'an Arabic doctor sign-off');
+  assert.deepEqual([r.signer_role, r.name_matches, r.checks], ['doctor', 1, '[]']);
+  assert.equal((await jobPage(admin, r.job_id)).job.status_word, 'Done — signed by Dr. Yara Fathy (doctor)');
+  const ar = sql(d, (q) => q.prepare(`SELECT s.*, c.doctor FROM inst_signoffs s JOIN inst_visits v ON v.id=s.visit_id JOIN inst_jobs j ON j.id=v.job_id JOIN inst_clinics c ON c.id=j.clinic_id
+    WHERE s.signer_name='د. منى عادل' AND s.signature IS NOT NULL`).get());
+  assert.ok(ar, 'an Arabic doctor sign-off');
+  assert.deepEqual([ar.doctor, ar.name_matches, ar.checks], ['د. منى عادل', 1, '[]']);
 });
