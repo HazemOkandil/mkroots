@@ -489,7 +489,7 @@ function visitBlock(d, v) {
     ${v.move_reason ? `<div class="small muted">Moved: <span dir="auto">${esc(v.move_reason)}</span></div>` : ''}
     ${v.could_not_word ? `<p class="small inst-warn-line">Could not do the visit: ${esc(v.could_not_word)}</p>` : ''}${v.cancel_reason ? `<p class="small">Cancelled: <span dir="auto">${esc(v.cancel_reason)}</span></p>` : ''}
     ${v.decision_word ? `<p class="small inst-warn-line">${esc(v.status === 'needs_decision' ? 'Needs your decision: ' : 'Decided: ')}${esc(v.decision_word)}${v.decision_note ? ' · ' + txt(v.decision_note) : ''}</p>` : ''}
-    ${v.kept ? `<div class="small mt-8"><b>Report waiting for the coordinator</b> · from <bdi>${esc(v.kept.by_name)}</bdi> · ${esc(fmtDayTime(v.kept.at))}${v.kept.outcome_word ? ` · ${esc(v.kept.outcome_word)}` : ''}
+    ${v.kept ? `<div class="small mt-8"><b>Report waiting for the coordinator</b> · from <bdi>${esc(v.kept.by_name)}</bdi> · ${esc(fmtDayTime(v.kept.at))}${v.kept.reason_word ? ` · ${esc(v.kept.reason_word)}` : ''}${v.kept.outcome_word ? ` · ${esc(v.kept.outcome_word)}` : ''}
       ${v.kept.work_done ? `<div dir="auto">${esc(v.kept.work_done)}</div>` : ''}${v.kept.photos.length ? `<div class="photo-list photo-list-sm">${v.kept.photos.map((p) => photoTile(p)).join('')}</div>` : ''}</div>` : ''}
     ${v.status === 'on_site' ? `<p class="small">On site since ${esc(fmtTime(v.started_at))} (${names([{ name: v.started_by_name }])})</p>` : ''}
     ${report}

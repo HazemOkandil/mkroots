@@ -277,7 +277,9 @@ test('a could-not visit leaves the approved visit count unchanged and puts the j
 test('late, unbooked and left-Installation reports are kept and wait for the coordinator ("needs decision")', async () => {
   const x = await bookedJob(); const v4 = x.v, j4 = x.j;
   const r = await report(t2, v4); // t2 not booked
-  assert.equal(r.status, 200); assert.equal(visit(v4).status, 'needs_decision'); assert.equal(visit(v4).decision_reason, 'not_booked');
+  // fix round 2 N-1: an unbooked report never changes the visit; it waits beside it as a kept report (one job event)
+  assert.equal(r.status, 200); assert.equal(visit(v4).status, 'booked');
+  assert.equal(JSON.parse(sql(d, (y) => y.prepare(`SELECT detail FROM inst_job_events WHERE visit_id=? AND action='report_kept'`).get(v4).detail)).reason, 'not_booked');
   assert.equal(r.json.message, 'Kept as history — the coordinator will look at it');
   assert.equal(notes(d, ids.admin, `Report needs your decision: J-${j4} visit 1`)[0].major, 1);
   assert.equal(dev(x.devices[0]).last_service_date, null, 'nothing applied yet');
@@ -422,21 +424,48 @@ test('fix round 1 I-1: an unbooked Start never moves the visit; an offline start
   assert.deepEqual([visit(x.v).status, visit(x.v).started_by], ['on_site', ids.t1], 'the booked engineer still starts it');
 });
 
-test('fix round 1 I-2: "Keep cancelled" on an On site job takes it back to "Approved — to book", and it can be booked again', async () => {
+test('fix round 1 I-2 (with round 2 N-1): no decision leaves a job stuck — an arrival not accepted leaves the On site visit to its booked engineer; a late report kept cancelled leaves the job "Approved — to book"', async () => {
   const x = await bookedJob();
   ok(await t1.req('POST', `/api/inst/visits/${x.v}/start`, { no_before_reason: 'Opened already' }, startKey()));
   ok(await report(t2, x.v)); // Hossam, not booked
-  assert.deepEqual([visit(x.v).status, job(x.j).status], ['needs_decision', 'on_site']);
-  ok(await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'keep_cancelled', note: 'Wrong visit' }));
-  assert.deepEqual([visit(x.v).status, job(x.j).status], ['cancelled', 'approved']);
-  const v2b = await book(admin, x.j, { people: [ids.t1] });
-  assert.deepEqual([job(x.j).status, visit(v2b).seq], ['scheduled', 2]);
+  assert.deepEqual([visit(x.v).status, job(x.j).status], ['on_site', 'on_site']);
+  ok(await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'keep_cancelled', note: 'Not his visit' }));
+  assert.deepEqual([visit(x.v).status, job(x.j).status], ['on_site', 'on_site']);
+  assert.equal((await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'accept' })).status, 409, 'nothing waits any more');
+  ok(await report(t1, x.v));
+  assert.deepEqual([visit(x.v).status, job(x.j).status], ['done', 'signoff_wait']);
+  // a late report on a visit that could not happen, kept cancelled: the job is Approved — to book and is booked again
+  const y = await bookedJob();
+  ok(await t1.req('POST', `/api/inst/visits/${y.v}/could-not`, { reason: 'clinic_closed' }, startKey()));
+  ok(await report(t1, y.v));
+  assert.equal(visit(y.v).status, 'needs_decision');
+  ok(await admin.req('POST', `/api/inst/visits/${y.v}/decide`, { decision: 'keep_cancelled', note: 'It did not happen' }));
+  assert.deepEqual([visit(y.v).status, job(y.j).status], ['cancelled', 'approved']);
+  const v2b = await book(admin, y.j, { people: [ids.t1] });
+  assert.deepEqual([job(y.j).status, visit(v2b).seq], ['scheduled', 2]);
+});
+
+test('fix round 2 N-1: after an unbooked report arrives, the booked engineer still has Start, report and could-not, and his Start answers 200', async () => {
+  const x = await bookedJob();
+  ok(await report(t2, x.v)); // Hossam, not booked
+  const v = (await t1.req('GET', `/api/inst/jobs/${x.j}`)).json.visits[0];
+  assert.deepEqual([v.status, v.can.start, v.can.report, v.can.could_not, v.can.ask_move], ['booked', true, true, true, true]);
+  assert.ok(v.kept && /Hossam/.test(v.kept.by_name), 'the waiting report is shown beside the visit');
+  const a = (await admin.req('GET', `/api/inst/jobs/${x.j}`)).json.visits[0];
+  assert.equal(a.can.decide, true, 'the coordinator may decide it');
+  const s = await t1.req('POST', `/api/inst/visits/${x.v}/start`, { no_before_reason: 'Opened already' }, startKey());
+  assert.equal(s.status, 200, s.text);
+  assert.deepEqual([visit(x.v).status, job(x.j).status], ['on_site', 'on_site']);
+  // a second unbooked report while one waits: a note, the first still waits
+  const r2 = ok(await report(t2, x.v));
+  assert.equal(r2.json.message, 'Kept as a note after the sign-off');
+  assert.equal(sql(d, (y) => y.prepare(`SELECT COUNT(*) n FROM inst_job_events WHERE visit_id=? AND action='report_kept'`).get(x.v).n), 1);
 });
 
 test('fix round 1 I-3: the booked engineer\'s report replaces a waiting not-booked report, which becomes a note', async () => {
   const x = await bookedJob();
   ok(await report(t2, x.v, { work_done: 'Helper report' })); // Hossam, not booked: kept, nothing written to the visit yet
-  assert.deepEqual([visit(x.v).status, visitDevices(x.v).length], ['needs_decision', 0]);
+  assert.deepEqual([visit(x.v).status, visitDevices(x.v).length], ['booked', 0]);
   const kept = sql(d, (y) => y.prepare(`SELECT id FROM inst_job_events WHERE visit_id=? AND action='report_kept'`).get(x.v)).id;
   const r = ok(await report(t1, x.v, { work_done: 'Tarek report' }));
   assert.equal(r.json.status, 'done');
@@ -498,7 +527,8 @@ test('fix round 1 M-6: a report from someone who left Installation (within 14 da
   const x = await bookedJob(); ok(await admin.req('PATCH', `/api/inst/visits/${x.v}`, { people: [ids.t1, nu.id] }));
   ok(await admin.req('PATCH', `/api/users/${nu.id}`, { department_id: REC_DEPT }));
   const r = ok(await report(nu.client, x.v, { reader: admin }));
-  assert.deepEqual([r.json.message, visit(x.v).status, visit(x.v).decision_reason], ['Kept as history — the coordinator will look at it', 'needs_decision', 'left_installation']);
+  assert.deepEqual([r.json.message, visit(x.v).status], ['Kept as history — the coordinator will look at it', 'booked']);
+  assert.equal(JSON.parse(sql(d, (y) => y.prepare(`SELECT detail FROM inst_job_events WHERE visit_id=? AND action='report_kept'`).get(x.v).detail)).reason, 'left_installation');
   ok(await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'accept', note: 'He went before moving' }));
   assert.deepEqual([visit(x.v).status, visit(x.v).reported_by], ['done', nu.id]);
   assert.equal(sql(d, (y) => y.prepare(`SELECT COUNT(*) n FROM inst_photos WHERE attached_type='visit' AND attached_id=?`).get(x.v).n), 2);
@@ -568,6 +598,23 @@ test('fix round 1 M-9: no report for a site visit of an archived project, or at 
   sql(d, (y) => y.prepare('UPDATE inst_clinics SET voided_at=? WHERE id=?').run(new Date().toISOString(), cl));
   const r2 = await report(t1, v, { before: [before], after: [afterP], reader: admin });
   assert.deepEqual([r2.status, r2.json.error], [409, 'This clinic was removed — ask the coordinator.']);
+});
+
+test('fix round 2 N-2: with the Installation tools switched off for every department, a report is refused (403), even from the booked engineer', async () => {
+  const x = await bookedJob();
+  const deps = (await admin.req('GET', '/api/me')).json.departments, dep = (k) => deps.find((y) => y.key === k);
+  const save = async (k, modules) => ok(await admin.req('PATCH', `/api/departments/${dep(k).id}`, { modules }));
+  await save('reception', dep('reception').modules.filter((m) => m !== 'inst_intake'));
+  await save('installation', dep('installation').modules.filter((m) => !['inst_jobs', 'inst_register'].includes(m)));
+  try {
+    const r = await t1.req('POST', `/api/inst/visits/${x.v}/report`, { no_sign_reason: 'doctor_absent' }, startKey());
+    assert.deepEqual([r.status, r.json.error], [403, 'This tool is not switched on for your department.']);
+    assert.equal(visit(x.v).status, 'booked');
+  } finally {
+    await save('installation', dep('installation').modules);
+    await save('reception', dep('reception').modules);
+  }
+  ok(await report(t1, x.v)); // back on: the same report goes through
 });
 
 test('GET /api/inst/visits: mine for the next days; oversight and engineers only', async () => {

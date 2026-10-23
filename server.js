@@ -5600,9 +5600,14 @@ function storeReport(j, v, c, u, { status, reason = '', late = 0 }) {
 // the checked report and its sender, with its photos attached to that event. Nothing of it reaches the visit's rows until it is accepted
 // (then storeReport writes it as the sender's), so a booked engineer's own report can still be the visit's report (fix round 1 I-3), and
 // nothing is ever deleted.
+// Fix round 2 N-1 (ruling): a report from someone not booked, or no longer in Installation, never changes the visit (the booked engineer keeps
+// start, report and could-not, and his report replaces the waiting one). Only a late report (the job finished or cancelled meanwhile, or the
+// visit cancelled or could not happen) puts the visit into "Needs decision".
+const ARRIVAL_ONLY = ['not_booked', 'left_installation'];
 function keepReport(j, v, c, u, { reason, late }) {
   const t = now();
-  if (!Number(q.run(`UPDATE inst_visits SET status='needs_decision', decision_reason=?, late=?, updated_at=? WHERE id=? AND status=?`, reason, late, t, v.id, v.status).changes)) throw new HttpError(409, 'This visit changed; reload.');
+  if (!ARRIVAL_ONLY.includes(reason) && !Number(q.run(`UPDATE inst_visits SET status='needs_decision', decision_reason=?, late=?, updated_at=? WHERE id=? AND status=?`, reason, late, t, v.id, v.status).changes))
+    throw new HttpError(409, 'This visit changed; reload.');
   const eid = jobEvent(j.id, 'report_kept', { user: u, visit_id: v.id, client_created_at: c.client_reported_at, note: `Visit ${v.seq}: report from ${u.name} kept for the coordinator (${(DECISION_WORD[reason] || reason).toLowerCase()})`,
     detail: { reporter: u.id, reason, clean: c } });
   const beforeIds = attachStep(c.before, u, j, 'job_event', eid, 'before'), afterIds = attachStep(c.after, u, j, 'job_event', eid, 'after');
@@ -5611,7 +5616,14 @@ function keepReport(j, v, c, u, { reason, late }) {
   q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
   return { before_ids: beforeIds, after_ids: afterIds };
 }
-const keptReport = (vid) => { const e = q.get(`SELECT * FROM inst_job_events WHERE visit_id=? AND action='report_kept' ORDER BY id DESC LIMIT 1`, vid); if (!e) return null; try { return { id: e.id, created_at: e.created_at, detail: JSON.parse(e.detail) }; } catch { return null; } };
+// The kept report still waiting for a decision: the newest 'report_kept' event of the visit that no 'report_kept_closed' event closed (closed
+// when accepted, kept cancelled, or replaced by the booked engineer's own report)
+const keptReport = (vid) => {
+  const e = q.get(`SELECT * FROM inst_job_events e WHERE e.visit_id=? AND e.action='report_kept' AND NOT EXISTS (SELECT 1 FROM inst_job_events x WHERE x.visit_id=e.visit_id
+    AND x.action='report_kept_closed' AND json_extract(x.detail,'$.kept')=e.id) ORDER BY e.id DESC LIMIT 1`, vid);
+  if (!e) return null; try { return { id: e.id, created_at: e.created_at, detail: JSON.parse(e.detail) }; } catch { return null; }
+};
+const closeKept = (j, v, k, u, how) => jobEvent(j.id, 'report_kept_closed', { user: u, visit_id: v.id, note: `Report from ${whoName(k.detail.reporter)}: ${how}`, detail: { kept: k.id, how } });
 // applyReport(job, visit, clean, user, mails): every effect of 14.6.7 in the caller's transaction, read from the stored report rows (so the
 // coordinator's later "Accept" applies exactly what was sent). user: the one whose action this is (the reporter, or the coordinator accepting).
 // The sign-off part is Task 12's: no visit is signed here, so a finished job waits for sign-off.
@@ -5959,11 +5971,13 @@ route('POST', '/api/inst/visits/:id/report', (ctx) => {
     // M-9 (ruling): a site visit of an archived project, or a voided clinic, takes no report (6.13); a merged clinic gives way to the kept one
     clinicForWrite(j.clinic_id);
     if (j.kind === 'site_visit' && j.project_id) liveProject(j.project_id);
-    // a report kept for the coordinator from someone not booked (or no longer in Installation) gives way to the booked engineer's own (I-3)
-    const kept = v.status === 'needs_decision' ? keptReport(v.id) : null;
-    const replaces = !!kept && !reason && !JOB_FINAL.includes(j.status) && ['not_booked', 'left_installation'].includes(v.decision_reason);
-    // two reports for one visit: the first counts; this one is kept as a note after signature, with its photos (6.13)
-    if (v.status === 'done' || (v.status === 'needs_decision' && !replaces)) {
+    // a report kept for the coordinator from someone not booked (or no longer in Installation) waits beside a live visit (N-1: the visit is not
+    // changed by it); the booked engineer's own report replaces it (I-3)
+    const kept = ['booked', 'on_site'].includes(v.status) && !JOB_FINAL.includes(j.status) ? keptReport(v.id) : null;
+    const replaces = !!kept && !reason;
+    // two reports for one visit: the first counts; this one is kept as a note after signature, with its photos (6.13). Also a second report
+    // from someone not booked while one already waits.
+    if (v.status === 'done' || v.status === 'needs_decision' || (kept && reason)) {
       photoIdsAtMost(b.before, 8); photoIdsAtMost(b.after, 8);
       const eid = jobEvent(j.id, 'note_after_signoff', { user: u, visit_id: v.id, client_created_at: str(b.client_reported_at, 40) || null,
         note: `A second report from ${u.name}${str(b.work_done, 2000) ? ': ' + str(b.work_done, 2000) : ''}`, detail: { second_report: true, outcome: typeof b.outcome === 'string' ? b.outcome.slice(0, 40) : null } });
@@ -5981,16 +5995,16 @@ route('POST', '/api/inst/visits/:id/report', (ctx) => {
       clearMajor('inst_visit', v.id);
       keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Report needs your decision: ${jobNo(j.id)} visit ${v.seq}`, DECISION_WORD[reason] || '', instLink.job(j.id), u.id,
         { major: true, deferEmail: true, entity: ['inst_visit', v.id] }));
-      return { body: { id: v.id, ok: true, status: 'needs_decision', message: KEPT, ...r }, after: () => sendLater(mails) };
+      return { body: { id: v.id, ok: true, status: instVisit(v.id).status, message: KEPT, ...r }, after: () => sendLater(mails) };
     }
     const r = storeReport(j, v, clean, u, { status: 'done' });
     if (replaces) {
-      // the waiting report becomes a note after signature (its photos move under the note); its own event stays as history
+      // the waiting report becomes a note after signature (its photos move under the note); its own event stays as history, closed
       const who = userRow(kept.detail.reporter) || {};
-      const eid = jobEvent(j.id, 'note_after_signoff', { user: who.id ? who : null, visit_id: v.id, note: `The report from ${who.name || 'someone'} (${(DECISION_WORD[v.decision_reason] || '').toLowerCase()}), kept as a note: ${kept.detail.clean.work_done || OUTCOME_WORD[kept.detail.clean.outcome] || ''}`,
+      const eid = jobEvent(j.id, 'note_after_signoff', { user: who.id ? who : null, visit_id: v.id, note: `The report from ${who.name || 'someone'} (${(DECISION_WORD[kept.detail.reason] || '').toLowerCase()}), kept as a note: ${kept.detail.clean.work_done || OUTCOME_WORD[kept.detail.clean.outcome] || ''}`,
         detail: { superseded_report_event: kept.id } });
       q.run(`UPDATE inst_photos SET attached_id=? WHERE attached_type='job_event' AND attached_id=?`, eid, kept.id);
-      q.run(`UPDATE inst_visits SET decision_note=?, updated_at=? WHERE id=?`, `Replaced by the report of ${u.name}, booked on the visit`, now(), v.id);
+      closeKept(j, v, kept, u, `replaced by the report of ${u.name}, booked on the visit`);
     }
     applyReport(j, instVisit(v.id), clean, u, mails);
     return { body: { id: v.id, ok: true, status: 'done', job_status: instJob(j.id).status, ...r }, after: () => sendLater(mails) };
@@ -6005,22 +6019,27 @@ route('POST', '/api/inst/visits/:id/decide', (ctx) => {
   if (!['accept', 'keep_cancelled'].includes(b.decision)) bad('Choose Accept report or Keep cancelled.');
   const mails = [];
   tx(() => {
-    const v = instVisit(int(ctx.params.id));
-    if (v.status !== 'needs_decision') throw new HttpError(409, 'This visit has no report waiting for a decision.');
+    const v = instVisit(int(ctx.params.id)), k = keptReport(v.id);
+    // a late report puts the visit into Needs decision; a not-booked (or left-Installation) one waits beside the live visit (N-1)
+    const arrival = !!k && ['booked', 'on_site'].includes(v.status);
+    if (v.status !== 'needs_decision' && !arrival) throw new HttpError(409, 'This visit has no report waiting for a decision.');
     const note = str(b.note, 1000), t = now(), accept = b.decision === 'accept', j = instJob(v.job_id);
     if (accept) {
       // the kept report (one JSON job event) is written now as the visit's report, by its sender, with its photos, then applied
-      const k = keptReport(v.id); if (!k) throw new HttpError(409, 'The report has not arrived yet.');
+      if (!k) throw new HttpError(409, 'The report has not arrived yet.');
       const reporter = q.get(`SELECT * FROM users WHERE id=?`, k.detail.reporter);
       q.run(`UPDATE inst_photos SET attached_type=NULL, attached_id=NULL WHERE attached_type='job_event' AND attached_id=?`, k.id);
-      storeReport(j, v, k.detail.clean, reporter, { status: 'done', reason: v.decision_reason, late: v.late });
+      storeReport(j, v, k.detail.clean, reporter, { status: 'done', reason: k.detail.reason, late: v.late });
+      closeKept(j, v, k, u, 'accepted');
       q.run(`UPDATE inst_visits SET decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=?`, note, u.id, t, t, v.id);
-    } else if (!Number(q.run(`UPDATE inst_visits SET status='cancelled', decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=? AND status='needs_decision'`, note, u.id, t, t, v.id).changes))
+    } else if (arrival) closeKept(j, v, k, u, `not accepted${note ? ': ' + note : ''}`); // the visit itself goes on as booked
+    else if (!Number(q.run(`UPDATE inst_visits SET status='cancelled', decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=? AND status='needs_decision'`, note, u.id, t, t, v.id).changes))
       throw new HttpError(409, 'This visit changed; reload.');
+    if (!accept && !arrival && k) closeKept(j, v, k, u, 'kept cancelled');
     clearMajor('inst_visit', v.id);
     if (accept) applyReport(j, instVisit(v.id), null, u, mails);
     // I-2: kept cancelled, the job is "Approved — to book" again when no other visit of it is booked or under way (as could-not does)
-    else if (['scheduled', 'on_site'].includes(j.status) && !q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site')`, j.id)) { if (!moveJob(j, 'approved')) throw new HttpError(409, 'This job changed; reload.'); }
+    else if (!arrival && ['scheduled', 'on_site'].includes(j.status) && !q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site')`, j.id)) { if (!moveJob(j, 'approved')) throw new HttpError(409, 'This job changed; reload.'); }
     jobEvent(j.id, 'visit_decided', { user: u, visit_id: v.id, note: `Visit ${v.seq}: ${accept ? 'report accepted' : 'kept cancelled'}${note ? ' · ' + note : ''}` });
     log(u, 'inst_visit_decided', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)} visit ${v.seq}: ${b.decision}` });
   });
@@ -6105,6 +6124,7 @@ function photoWarnings(j, v) {
 function visitOut(u, j, v) {
   const over = instAdmin(u), eng = isEngineer(u, 'inst_jobs'), booked = bookedOn(u.id, v.id), open = !JOB_FINAL.includes(j.status), work = canWorkVisit(u, v);
   const so = q.get(`SELECT * FROM inst_signoffs WHERE visit_id=?`, v.id), signed = instVisitSignedHere(v.id);
+  const kept = ['booked', 'on_site', 'needs_decision'].includes(v.status) ? keptReport(v.id) : null;
   const cats = instCategories();
   const devLabel = (id) => { const dv = deviceById(id) || {}; return [deviceNo(id), (cats.get(dv.category) || {}).label || dv.category, `${dv.brand || ''} ${dv.model || ''}`.trim()].filter(Boolean).join(' · '); };
   return { id: v.id, seq: v.seq, status: v.status, status_word: VISIT_WORD[v.status], tone: VISIT_TONE[v.status], planned_date: v.planned_date, time_from: v.time_from, time_to: v.time_to,
@@ -6131,11 +6151,11 @@ function visitOut(u, j, v) {
       .map((e) => ({ id: e.id, note: e.note, by_name: e.by_name || '', created_at: e.created_at, photos: instPhotoList(`p.attached_type='job_event' AND p.attached_id=?`, [e.id]) })),
     can: { start: open && work && v.status === 'booked', report: work && ['booked', 'on_site'].includes(v.status) && open, ask_move: open && eng && booked && v.status === 'booked',
       could_not: open && work && ['booked', 'on_site'].includes(v.status), move: open && over && v.status === 'booked', cancel: open && over && v.status === 'booked' && !v.started_at,
-      decide: over && v.status === 'needs_decision', note: (eng || over) && ((v.status === 'done' && !!v.reported_at) || v.status === 'needs_decision'), booked },
-    // the report waiting for the coordinator (one job event until accepted)
-    kept: v.status === 'needs_decision' ? (() => { const k = keptReport(v.id); if (!k) return null; const c = k.detail.clean || {};
-      return { by_name: whoName(k.detail.reporter), at: k.created_at, outcome_word: OUTCOME_WORD[c.outcome] || '', work_done: c.work_done || '', devices: (c.devices || []).length, asks: (c.asks || []).length,
-        photos: instPhotoList(`p.attached_type='job_event' AND p.attached_id=?`, [k.id]) }; })() : null };
+      decide: over && (v.status === 'needs_decision' || (['booked', 'on_site'].includes(v.status) && !!kept)), note: (eng || over) && ((v.status === 'done' && !!v.reported_at) || v.status === 'needs_decision'), booked },
+    // the report waiting for the coordinator (one job event until accepted), beside a live visit (N-1) or on a late one
+    kept: kept ? (() => { const c = kept.detail.clean || {};
+      return { by_name: whoName(kept.detail.reporter), at: kept.created_at, reason_word: DECISION_WORD[kept.detail.reason] || '', outcome_word: OUTCOME_WORD[c.outcome] || '', work_done: c.work_done || '',
+        devices: (c.devices || []).length, asks: (c.asks || []).length, photos: instPhotoList(`p.attached_type='job_event' AND p.attached_id=?`, [kept.id]) }; })() : null };
 }
 // What the report screen fills itself from (5.6): the mode, the devices with their next service date pre-filled from the interval, the requests
 // still needing a result, the plan's parts to quick-pick, the checklist, the choices and the photo minimums
