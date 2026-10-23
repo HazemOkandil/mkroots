@@ -131,10 +131,10 @@ export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !
 function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.staleSeen !== d.version) { S.staleSeen = d.version; S.stale = true; refreshNote(true); } }
 // Someone typing or with a dialog open is not redrawn under (final review M1): the "New updates" note shows instead, and its Refresh redraws
 // the whole screen (S.accessStale), so a page the new access no longer allows is left the usual way.
-export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator');
+export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); S.instVisitDepts = d.inst_visit_depts || []; if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator');
   if (busyEditing() || $('#modal-root').firstChild) { S.accessStale = true; refreshNote(true); }
   else { S.autoDraw = { at: performance.now(), hash: location.hash }; render(); } } } catch { /* offline, or signed out */ } } // re-review 4: nobody asked for this drawing (notifications.js, F7)
-export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; S.features = d.features || []; } // features: ['inst'] while Installation is switched on
+export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; S.features = d.features || []; S.instVisitDepts = d.inst_visit_depts || []; } // features: ['inst'] while Installation is switched on; instVisitDepts: the departments whose projects carry the site-visit tag (Task 13)
 export async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /* ignore */ } }
 
 // ---------------------------------------------------------------- routing

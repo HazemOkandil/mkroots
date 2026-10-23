@@ -154,6 +154,22 @@ test('per-project choice only while "No stage matched"', async () => {
   assert.equal(visitJobs(hand, 2)[0].title, `Site visit 2 — ${pname(hand)} (after Walls and services)`);
 });
 
+test('Site visits coming up: from the Coming up % (80), or ending within 7 days, with no alert; no devices listed shows', async () => {
+  const p = await startedProject({ template: 'standard' });
+  ok(await progress(mep(p), 70));
+  assert.ok(!(await siteVisits()).coming_up.some((x) => x.project_id === p && x.visit === 2), 'at 70% and ending weeks away: not yet');
+  ok(await progress(mep(p), 80));
+  const e = (await siteVisits()).coming_up.find((x) => x.project_id === p && x.visit === 2);
+  assert.ok(e); assert.deepEqual([e.level.id, e.progress, e.no_devices], [mep(p), 80, true]);
+  assert.ok(ok(await t1.req('GET', '/api/inst/home')).sections.site_visits.some((x) => x.project_id === p), 'on the engineers\' Jobs home');
+  assert.equal(visitJobs(p, 2).length, 0);
+  assert.equal(notes(d, ids.t1, `Site visit 2 is due: ${pname(p)}`).length, 0, 'no alert');
+  // a stage that ends within 7 days is coming up whatever its %
+  sql(d, (x) => x.prepare('UPDATE levels SET end_date=? WHERE id=?').run(dayPlus(5), mep(p)));
+  ok(await progress(mep(p), 10));
+  assert.ok((await siteVisits()).coming_up.some((x) => x.project_id === p && x.visit === 2));
+});
+
 test('RF4 hand-made stages still get both visits or a visible "No stage matched"', async () => {
   const none = await siteProject({ stages: [] }); await phase(none, 'in_progress');
   assert.equal(visitJobs(none, 1).length, 1);

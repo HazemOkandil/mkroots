@@ -494,7 +494,8 @@ FORM['inst-device-edit'] = async (f, data) => {
 // ---------------------------------------------------------------- papers (5.22): Installation's own papers, attached to a clinic, a device, a job
 // or an import. View and Download open through the server's file rules (each opening is in Seen by); Unlink keeps the record of the link.
 function paperRow(p) {
-  const unlink = p.entity_type !== 'import' || isOversight();
+  // the server says whether its Unlink would be allowed (Task 7 review M-2: a reported visit's or an import's papers are oversight's)
+  const unlink = p.can_unlink !== undefined ? !!p.can_unlink : p.entity_type !== 'import' || isOversight();
   return `<div class="item file-row inst-paper"><div class="icon">${esc(ext(p.original_name))}</div><div class="grow">
     ${nameBox(p.title + (p.removed ? ' (removed)' : ''), 'inst-name inst-paper-title')}
     <div class="muted small inst-meta">${esc(p.paper_type_label || PAPER_TYPES[p.paper_type] || p.paper_type)} · ${esc(p.entity_label)}${p.size != null ? ' · ' + esc(fmtSize(p.size)) : ''}${p.linked_by_name ? ` · <bdi>${esc(p.linked_by_name)}</bdi>` : ''} · ${day(p.linked_at)}</div>${p.id ? seenOf('file', p) : ''}</div>
@@ -538,8 +539,11 @@ FORM['inst-unlink'] = async (f) => { await api.post(`/api/inst/links/${f.dataset
 // ---------------------------------------------------------------- the project summary (3.3, R-6) and By project (5.11)
 // Installation never opens another department's project itself: it reads this summary (name, doctor, phase, stages, the details text and the
 // papers, read-only), and its own clinic, devices and jobs for it.
-const VISIT_TONE = { 'Not started yet': 'st-brief', 'Not needed': 'st-brief', 'Site visits switched off': 'st-waiting', 'No site visits': 'st-brief' };
-const visitsLine = (s) => `<div class="row wrap">${['1', '2'].map((n) => `<span class="small">Visit ${n}: ${badge(s.visits[n].word, VISIT_TONE[s.visits[n].word] || 'st-brief')}</span>`).join('')}
+// Task 13: the server sends each visit's word with its colour (tone) and, for visit 2, the stage it follows and how it was found
+const VISIT_TONE = { amber: 'st-waiting', gold: 'st-progress', red: 'st-problem', green: 'st-done', 'blue-grey': 'st-brief' };
+const visitBadge = (v) => (v.job ? `<a href="#/dept/${instHome()}/inst_jobs?item=${v.job.id}">${badge(`${v.job.no} · ${v.word}`, VISIT_TONE[v.tone] || 'st-brief')}</a>` : badge(v.word, VISIT_TONE[v.tone] || 'st-brief'));
+const visitsLine = (s) => `<div class="row wrap">${['1', '2'].map((n) => `<span class="small">Visit ${n}: ${visitBadge(s.visits[n])}</span>`).join('')}
+  ${s.visits['2'].follows ? `<span class="small muted">Visit 2 follows: <bdi>${esc(s.visits['2'].follows)}</bdi></span>` : ''}
   ${s.visits['1'].reason ? `<span class="small muted" dir="auto">${esc(s.visits['1'].reason)}</span>` : ''}</div>`;
 // expected against actual (5.11): "12/10/2026 (expected 10/10/2026)", or "not yet (expected 12/10/2026 — passed)" in red
 const expVsAct = (exp, act) => (exp || act ? `${act ? day(act) : 'not yet'}${exp ? ` <span class="${!act && exp < today() ? 'inst-passed' : 'muted'}">(expected ${day(exp)}${!act && exp < today() ? ' — passed' : ''})</span>` : ''}` : '—');
@@ -608,11 +612,13 @@ ACT['inst-project-link'] = () => {
   modal(`<h2>Clinic and site visits</h2><form data-form="inst-project-link" data-id="${s.id}"><p class="lead"><bdi>${esc(s.name)}</bdi></p>
     <label class="field"><span>Clinic (C-number)</span><input class="input" name="clinic" dir="ltr" placeholder="C-12" value="${s.clinic ? 'C-' + s.clinic.id : ''}"></label>
     <div class="two"><label class="field"><span>Site visits</span><select class="select" name="visits">${opts({ on: 'On', off: 'Switched off' }, off ? 'off' : 'on')}</select></label>
-      <label class="field"><span>Visit 2 follows</span><select class="select" name="visit2"><option value="">The stage Setup chose</option>${s.stages.map((st) => `<option value="${st.id}"${s.visits['2'].level_id === st.id ? ' selected' : ''}>${esc(st.name)}</option>`).join('')}</select></label></div>
+      ${s.visits['2'].choose ? `<label class="field"><span>Visit 2 follows (no stage matched Setup's)</span><select class="select" name="visit2"><option value="">Not chosen</option>${s.stages.map((st) => `<option value="${st.id}"${s.visits['2'].level_id === st.id ? ' selected' : ''}>${esc(st.name)}</option>`).join('')}</select></label>`
+        : `<div class="field"><span>Visit 2 follows</span><div class="small muted">${s.visits['2'].follows ? `<bdi>${esc(s.visits['2'].follows)}</bdi>` : esc(s.visits['2'].word)}</div></div>`}</div>
     <label class="field"><span>Why are the site visits switched off? (needed when off)</span><textarea class="textarea" name="reason" dir="auto">${esc(off ? s.visits['1'].reason : '')}</textarea></label>${formActions('Save')}</form>`);
 };
 FORM['inst-project-link'] = async (f, data) => {
-  const body = { visits: data.visits, visit2_level_id: data.visit2 ? Number(data.visit2) : null };
+  // visit 2's stage is sent only while it may be chosen for this project (Task 13: the server refuses it otherwise)
+  const body = { visits: data.visits, ...(data.visit2 !== undefined ? { visit2_level_id: data.visit2 ? Number(data.visit2) : null } : {}) };
   if (data.visits === 'off') body.visits_off_reason = data.reason;
   if (numOf(data.clinic)) body.clinic_id = numOf(data.clinic);
   await api.req('PUT', `/api/inst/projects/${f.dataset.id}/link`, body);

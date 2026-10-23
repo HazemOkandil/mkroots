@@ -85,8 +85,12 @@ async function homeView(dep) {
     + group('Devices to install', list(h.devices_to_install, (p) => `<div class="item row between wrap"><div class="inst-row-main"><a class="inst-name" dir="auto" href="${regBase()}?project=${p.project_id}">${esc(p.name)}</a>
         <div class="small ${p.passed ? 'inst-passed' : 'muted'}">${plural(p.devices, 'device')} · expected from ${day(p.earliest)}${p.passed ? ' — passed' : ''}</div></div>
         <button class="btn sm quiet" data-act="inst-plan-install" data-project="${p.project_id}">Plan installation</button></div>`))
+    // Task 13 (5.1, 6.11 step 5): the site visits coming up, no alert; no devices listed yet in red
+    + group('Site visits coming up', list(h.site_visits, (p) => `<div class="item"><div class="inst-row-main"><a class="inst-name" dir="auto" href="${regBase()}?project=${p.project_id}">${esc(p.name)}</a>
+        <div class="small muted">Visit ${p.visit}${p.level ? ` · <bdi>${esc(p.level.name)}</bdi> ${esc(String(p.progress))}%` : ''}${p.end_date ? ` · ends ${day(p.end_date)}` : p.start_date ? ` · starts ${day(p.start_date)}` : ''}</div>
+        ${p.no_devices ? '<div class="small inst-passed">No devices listed for this project yet</div>' : ''}</div></div>`))
     + (due.warranties || due.service ? sec('Due soon', `<a class="panel panel-body inst-due" href="${regBase()}">${plural(due.warranties, 'warranty ends', 'warranties end')} within 30 days · ${plural(due.service, 'device')} due for service</a>`) : '');
-  const nothing = !['needs_you', 'new_jobs', 'my_jobs', 'coming_up', 'follow_up', 'devices_to_list', 'devices_to_install'].some((k) => h[k] && h[k].length) && !due.warranties && !due.service;
+  const nothing = !['needs_you', 'new_jobs', 'my_jobs', 'coming_up', 'follow_up', 'devices_to_list', 'devices_to_install', 'site_visits'].some((k) => h[k] && h[k].length) && !due.warranties && !due.service;
   return instPage(dep, 'inst_jobs', body + (nothing ? `<div class="panel">${empty('No jobs yet', 'Doctors\' calls, service jobs and site visits for Installation will appear here.')}</div>` : ''),
     `<button class="btn" data-act="inst-new-call">${icon('plus')} New job</button>`);
 }

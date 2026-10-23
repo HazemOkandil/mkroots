@@ -4339,7 +4339,7 @@ function jobCard(j, cats) {
 }
 
 // GET /api/inst/home (5.1, Eng; the coordinator and CEO see it too): the Jobs screen's sections. Every list is sent (empty ones too); the page hides
-// the empty ones. "Site visits coming up" arrives with Task 13; there is no "Snags for us" (R-10).
+// the empty ones. "Site visits coming up" is Task 13's list; there is no "Snags for us" (R-10).
 route('GET', '/api/inst/home', (ctx) => {
   const u = ctx.user; instTool(u, 'inst_jobs');
   const today = localDay(), cats = instCategories(), card = (j) => jobCard(j, cats), week = addDays(today, 7);
@@ -4380,6 +4380,7 @@ route('GET', '/api/inst/home', (ctx) => {
     follow_up: q.all(`SELECT * FROM inst_jobs WHERE status='follow_up' ORDER BY status_at, id LIMIT 100`).map(card),
     devices_to_list: toList,
     devices_to_install: [...toInstall.values()],
+    site_visits: siteVisitsBoard().coming_up, // Task 13 (5.1, 6.11 step 5): projects whose visit stage is at the Coming up % or ends within 7 days, no alert
     due_soon: {
       warranties: q.get(`SELECT COUNT(*) n FROM inst_warranties w JOIN inst_devices d ON d.id=w.device_id WHERE w.status='active' AND w.end_date BETWEEN ? AND ? AND d.voided_at IS NULL
         AND d.merged_into IS NULL AND d.status IN ('delivered','in_use','out_of_service','at_agent')`, today, alertEnd).n,

@@ -51,6 +51,8 @@ export async function openProject(id, tab, silent) {
     errToast(e); go(basePath()); return;
   }
   if (seq !== S.projSeq) return;
+  d.instTags = await instTagsFor(d); // Installation 1.6 Task 13: the site-visit tags (null when there are none to show)
+  if (seq !== S.projSeq) return;
   const wasOpen = !!$('#drawer-root').firstChild; if (!wasOpen) S.drawerOpener = document.activeElement;
   // no tab in the address: the coordinator and CEO open on Overview; a department with the Levels tool (Site, Installation, or one added later) on Levels (spec 7.2)
   S.proj = d; S.projTab = tab || (isOversight() ? 'overview' : projectDefaultTab(d.project.department_id));
@@ -116,10 +118,13 @@ function drawerBody(d, tab, o) {
       return `<div class="level ${late ? 'late' : ''}"><div class="row between wrap"><div class="grow"><h3 dir="auto">${esc(l.name)}</h3><div class="muted small">${l.updated_by_name ? `Updated by ${esc(l.updated_by_name)}, ${ago(l.updated_at)}` : (l.progress ? 'Progress set by the coordinator' : 'Not started')}${late ? ` · <span class="late-tag">past its end date</span>` : ''}</div></div><div class="pct">${l.progress}%</div></div>
         <div class="timeline" role="img" aria-label="${esc(tlLabel)}"><div class="span"></div><div class="fill" style="width:${l.progress}%"></div>${todayPos != null ? `<div class="today" style="left:${todayPos}%" title="Today"></div>` : ''}</div>
         <div class="timeline-dates"><span>${s ? 'Start ' + fmtDate(l.start_date) : 'No start date'}</span><span>${e ? 'End ' + fmtDate(l.end_date) : 'No end date'}</span></div>
+        ${instStageHtml(d, l, o)}
         ${(o.inDept || isOversight()) && !o.archived ? `<div class="row mt-12"><input class="slider grow" type="range" min="0" max="100" step="5" value="${l.progress}" data-level="${l.id}" data-saved="${l.progress}" aria-label="${esc(l.name)} progress"></div>` : ''}
         ${isOversight() && !o.archived ? `<div class="row mt-8"><button class="btn sm quiet" data-act="edit-level" data-id="${l.id}">Edit timeline</button><button class="btn sm quiet danger" data-act="del-level" data-id="${l.id}">Remove</button></div>` : ''}</div>`;
     }).join('');
-    return `${d.levels.length ? `<div class="panel rows">${rows}</div>` : `<div class="panel">${empty('No levels yet', isOversight() ? 'Add the stages of this project with a start and end date. Engineers will update the progress of each one.' : 'The coordinator or CEO will set the levels and timelines for this project.')}</div>`}
+    // a visit 1 tag with no stage to sit on (a project with no stages yet) shows above the list
+    const loose = d.instTags ? (d.instTags.tags || []).filter((t) => t.level_id == null && t.visit === 1).map((t) => instTagBox(t, d)).join('') : '';
+    return `${loose ? `<div class="mb-16">${loose}</div>` : ''}${d.levels.length ? `<div class="panel rows">${rows}</div>` : `<div class="panel">${empty('No levels yet', isOversight() ? 'Add the stages of this project with a start and end date. Engineers will update the progress of each one.' : 'The coordinator or CEO will set the levels and timelines for this project.')}</div>`}
       ${isOversight() && !o.archived ? `<div class="row wrap mt-16">${setup ? '<button class="btn primary" data-act="stagesSetup">Set up stages</button>' : ''}<button class="btn ${setup ? 'quiet' : 'primary'}" data-act="add-level">Add level</button></div>` : ''}`;
   }
   // an archived project takes no new papers, problems or requests (A6): the buttons are not shown, the lists stay readable
@@ -130,6 +135,40 @@ function drawerBody(d, tab, o) {
   if (tab === 'requests') return `${(o.inDept || isOversight()) && !o.archived ? `<div class="mb-16"><button class="btn primary" data-act="new-request" data-project="${p.id}" data-from="${p.department_id}">New request</button></div>` : ''}<div class="panel list" data-opens>${d.requests.length ? d.requests.map(reqRow).join('') : empty('No requests on this project')}</div>`;
   return '';
 }
+// ---------------------------------------------------------------- Installation 1.6 Task 13: the site-visit tag (spec 3.3, 5.18)
+// Asked for only while Installation is on and the project belongs to a visit department, and only when the project has the Levels tab. What
+// comes back is the tag and nothing else of Installation (C11). A refusal or an error shows no tag: the Levels tab works as before.
+async function instTagsFor(d) {
+  const p = d.project;
+  if (!(S.features || []).includes('inst') || !(S.instVisitDepts || []).includes(p.department_id) || !(d.modules || []).includes('levels')) return null;
+  try { return await api.get(`/api/inst/project-tags?project=${p.id}`); } catch { return null; }
+}
+// "Installation visit 1 at site handover (Site handover survey) · Booked Thu 15 Oct 10:00 (Tarek)", "… · Done Thu 15 Oct (Tarek) · 2 points to
+// fix", then the points with their location, photos and the request that carries them
+function instTagBox(t, d) {
+  const head = `Installation visit ${t.visit} ${t.visit === 1 ? 'at site handover' : 'after this stage'}${t.label ? ` (<bdi>${esc(t.label)}</bdi>)` : ''}`;
+  const state = [t.status_word, t.when].filter(Boolean).join(' ');
+  const line = `${head} · ${esc(state)}${t.engineers.length ? ` (${t.engineers.map((n) => `<bdi>${esc(n)}</bdi>`).join(', ')})` : ''}${t.result_word ? ' · ' + esc(t.result_word) : ''}`;
+  const pts = t.points.length ? `<ol class="inst-tag-points">${t.points.map((x) => `<li><span dir="auto">${esc(x.text)}</span>${x.location ? ` — <span dir="auto">${esc(x.location)}</span>` : ''}${x.request_id ? ` · <a href="#/dept/${d.project.department_id}/requests">Request R-${x.request_id}</a>` : ''}
+    ${x.photo_ids.length ? `<div class="inst-tag-photos">${x.photo_ids.map((id) => `<a href="/api/inst/photos/${id}/view" target="_blank" rel="noopener"><img class="inst-tag-photo" src="/api/inst/photos/${id}/view" alt="Photo of the point to fix" loading="lazy"></a>`).join('')}</div>` : ''}</li>`).join('')}</ol>` : '';
+  return `<div class="inst-tag" role="note">${line}${pts}</div>`;
+}
+// On one stage: its tags; on the stages after visit 1's stage while visit 1 is still to come, the warning; for oversight only, while the project
+// shows "No stage matched" (or its own choice), the per-project control for visit 2 (spec 5.18). No gold: the tag is information.
+function instStageHtml(d, l, o) {
+  const T = d.instTags; if (!T) return '';
+  let h = (T.tags || []).filter((t) => t.level_id === l.id).map((t) => instTagBox(t, d)).join('');
+  if (T.visit1_pending && (T.later_stage_ids || []).includes(l.id)) h += '<div class="inst-warn">Installation visit 1 not done yet</div>';
+  const ch = T.visit2_choice;
+  if (ch && isOversight() && !o.archived && ['no_match', 'project'].includes(ch.how) && ch.level_id !== l.id && (T.tags || []).some((t) => t.visit === 2))
+    h += `<div class="row mt-8"><button class="btn sm quiet" data-act="inst-visit2-stage" data-id="${l.id}">Installation visit 2: this stage</button></div>`;
+  return h;
+}
+// Site's warning before it starts a later stage (Q14 a): from 0% to more while visit 1 is still to come. Never a hold: Save anyway saves.
+const instWarnsStart = (id, from, to) => { const T = S.proj && S.proj.instTags; return !!T && T.visit1_pending && (T.later_stage_ids || []).includes(Number(id)) && from === 0 && to > 0; };
+// The Delivered confirmation's warning (5.18): visit 2 is expected and not done
+const instVisit2Open = () => (((S.proj && S.proj.instTags) || {}).tags || []).some((t) => t.visit === 2 && !['Done', 'Not needed'].includes(t.status_word));
+
 function checkRow(name, s, templateId, o) {
   const st = s ? s.status : 'none';
   // Buttons a person cannot use are not shown (spec 7.3): no Verify on your own submission, no "Submit again" on someone else's returned item, and
@@ -220,7 +259,7 @@ Object.assign(ACT, {
     if (phase === 'delivered') { // warns, never blocks: lists the checklist items whose latest submission is not verified
       const latest = (t) => S.proj.submissions.find((s) => s.template_id === t.id);
       const open = S.proj.templates.filter((t) => (latest(t) || {}).status !== 'verified').map((t) => esc(t.name));
-      return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away${S.proj.project.job_type === 'lab' ? '.' : ' and a walkthrough video is requested for this project.'}`, 'Mark delivered', save);
+      return confirmModal(`Mark ${esc(S.proj.project.name)} as Delivered?`, `${instVisit2Open() ? 'Installation visit 2 not done yet. ' : ''}${open.length ? `These checklist items are not verified yet: ${open.join(', ')}. ` : ''}Marketing is notified straight away${S.proj.project.job_type === 'lab' ? '.' : ' and a walkthrough video is requested for this project.'}`, 'Mark delivered', save);
     }
     try { await save(); } catch (e) { errToast(e); } },
   sign: () => modal(`<h2>Sign onto ${esc(S.proj.project.name)}</h2><p class="lead">Your signature tells the coordinator and CEO you are working on this project.</p><form data-form="sign" data-project="${S.proj.project.id}" data-project-name="${esc(S.proj.project.name)}">${sigType()}<div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">Cancel</button><button class="btn primary" type="submit">Sign</button></div></form>`),
@@ -254,20 +293,35 @@ Object.assign(ACT, {
   'level-save': async () => {
     const input = saveBarInput(); if (!input) { hideSaveBar(); return; }
     const id = input.dataset.level;
-    if (pending) pending.saving = true; // while the PATCH is in flight, leaving the tab is not "dropping" the change: no "Not saved" toast
-    try { await api.patch(`/api/levels/${id}`, { progress: Number(input.value) }); } // a refusal throws: runAct shows it and the bar stays for another try
-    catch (e) { if (pending) pending.saving = false; throw e; }
-    hideSaveBar(); S.dirty = false; toast('Progress saved');
-    reload(); // the drawer is redrawn a moment later: the cursor then goes back to the same slider, so a keyboard user is not dropped on the page
-    for (let i = 0; i < 40; i++) {
-      await new Promise((r) => setTimeout(r, 50));
-      const fresh = $(`input[data-level="${id}"]`); if (!fresh || fresh === input) continue; // not redrawn yet (or the tab was left)
-      const a = document.activeElement; if (!a || a === document.body) fresh.focus(); // only when nothing else has the cursor
-      break;
+    // Installation 1.6 Task 13 (Q14 a): starting a later stage before Installation visit 1 asks first; Save anyway saves it as usual
+    if (instWarnsStart(id, Number(input.dataset.saved), Number(input.value))) {
+      return confirmModal('Installation has not checked the device points yet. Save anyway?', 'Installation visit 1 is not done yet. Saving is never blocked; the coordinator sees that this stage started first.',
+        'Save anyway', () => saveLevel(input, id, false));
     }
+    return saveLevel(input, id, true);
   },
   'level-undo': () => { const input = saveBarInput(); if (input) restoreLevel(input); hideSaveBar(); S.dirty = false; input?.focus(); }, // the Undo button disappears: the cursor goes back to the slider
+  // Installation 1.6 Task 13 (5.18): oversight picks the stage visit 2 follows on this project, only while "No stage matched"
+  'inst-visit2-stage': async (el) => {
+    await api.req('PUT', `/api/inst/projects/${S.proj.project.id}/link`, { visit2_level_id: Number(el.dataset.id) });
+    toast('Installation visit 2 now follows this stage'); reload();
+  },
 });
+// One PATCH for the Save bar's level; focus: put the cursor back on the redrawn slider (not when a dialog asked first: it closes and redraws itself)
+async function saveLevel(input, id, focus) {
+  if (pending) pending.saving = true; // while the PATCH is in flight, leaving the tab is not "dropping" the change: no "Not saved" toast
+  try { await api.patch(`/api/levels/${id}`, { progress: Number(input.value) }); } // a refusal throws: runAct shows it and the bar stays for another try
+  catch (e) { if (pending) pending.saving = false; throw e; }
+  hideSaveBar(); S.dirty = false; toast('Progress saved');
+  if (!focus) return;
+  reload(); // the drawer is redrawn a moment later: the cursor then goes back to the same slider, so a keyboard user is not dropped on the page
+  for (let i = 0; i < 40; i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    const fresh = $(`input[data-level="${id}"]`); if (!fresh || fresh === input) continue; // not redrawn yet (or the tab was left)
+    const a = document.activeElement; if (!a || a === document.body) fresh.focus(); // only when nothing else has the cursor
+    break;
+  }
+}
 Object.assign(FORM, {
   'add-project': async (f, d) => { const r = await api.post('/api/projects', d); closeModal(); toast('Project created'); go(`#/project/${r.id}`); },
   'edit-project': async (f, d) => { await api.patch(`/api/projects/${formProject(f)}`, d); after('Project updated'); },
