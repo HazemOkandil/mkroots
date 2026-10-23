@@ -86,7 +86,8 @@ export async function take(c, id) {
 }
 
 // ---- Task 10: plans. The local day (the server's time zone is this machine's), n days from today.
-export const dayPlus = (n) => { const t = new Date(Date.now() + n * 864e5); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+// (calendar days, not 24-hour blocks: across a daylight-saving change, just after midnight, n × 24 h lands on the wrong day)
+export const dayPlus = (n) => { const t = new Date(); t.setDate(t.getDate() + n); return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
 // A valid plan body for the job as `c` reads it (the plan form's defaults): the job's live devices; the live tool, part and paper lines with their
 // line ids (a change), or one tool line, one "to order" part and one "office to prepare" paper (a first plan); every request of the doctor
 // answered "Will do"; visit tomorrow 10:00-12:00; the writer as the one who goes (an engineer of Installation when the writer is oversight);
@@ -124,7 +125,8 @@ export const decide = (c, planId, body) => c.req('POST', `/api/inst/plans/${plan
 const seg = (marker, body) => { const b = Buffer.from(body); const h = Buffer.from([0xff, marker, 0, 0]); h.writeUInt16BE(b.length + 2, 2); return Buffer.concat([h, b]); };
 let jpegSeq = 0;
 export function jpeg() {
-  const n = ++jpegSeq, tail = Buffer.alloc(8); tail.writeUInt32BE(n, 0); tail.writeUInt32BE(Date.now() % 0xffffffff, 4);
+  // 7 bits per byte: an 0xFF inside the scan would read as a marker and the photo would be refused
+  const n = ++jpegSeq, t = Date.now(), tail = Buffer.from([0, 1, 2, 3, 4, 5, 6, 7].map((i) => (i < 4 ? (n >> (7 * i)) : Math.floor(t / 2 ** (7 * (i - 4)))) & 0x7f));
   const jfif = seg(0xe0, Buffer.from('4a46494600010100000100010000', 'hex'));
   const scan = Buffer.concat([seg(0xda, Buffer.from('010100003f00', 'hex')), tail, Buffer.from([0xff, 0xd9])]);
   return Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, scan]);
