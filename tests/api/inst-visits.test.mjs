@@ -7,7 +7,8 @@
 // Run: node --test tests/api/inst-visits.test.mjs
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { startInst, crew, sql, row, idsOf, notes, mkDevice, mkCall, take, planFor, sendPlan, decide, dayPlus, uuid, book, report, photo, jpeg } from '../helpers/inst.mjs';
+import { startInst, crew, sql, row, idsOf, notes, mkDevice, mkCall, take, planFor, sendPlan, decide, dayPlus, uuid, book, report, photo, jpeg, mkClinic } from '../helpers/inst.mjs';
+import { newUser } from '../helpers/client.mjs';
 
 let d, c, ids, t1, t2, admin, ceo, rec, C1, NILE, P_NILE;
 const TODAY = dayPlus(0), TOMORROW = dayPlus(1), YESTERDAY = dayPlus(-1), TEN_DAYS_AGO = dayPlus(-10), FAR = dayPlus(400);
@@ -34,8 +35,8 @@ const plusMonths = (day, n) => { const [y, m, dd] = day.split('-').map(Number), 
   return `${ny}-${String(nm + 1).padStart(2, '0')}-${String(Math.min(dd, last)).padStart(2, '0')}`; };
 const ok = (r) => { assert.equal(r.status, 200, r.text); return r; };
 // a repair call on fresh chair(s) of Capital Dental (6-monthly service), taken by Tarek; `by` sends it (Reception: the sender is told)
-async function newJob({ by, asks = ['Chair 2 not spraying water'], n = 1, urgency = 3 } = {}) {
-  const devices = []; for (let i = 0; i < n; i++) devices.push(await mkDevice(t1, { clinic_id: C1 }));
+async function newJob({ by, asks = ['Chair 2 not spraying water'], n = 1, urgency = 3, device = {} } = {}) {
+  const devices = []; for (let i = 0; i < n; i++) devices.push(await mkDevice(t1, { clinic_id: C1, ...device }));
   const j = await mkCall(by || admin, { clinic_id: C1, device_ids: devices, asks, urgency });
   await take(t1, j);
   return { j, devices };
@@ -401,6 +402,172 @@ test('carry N1: a new version keeps a "Not available" line as it is unless it ch
   const s = ok(await t1.req('POST', `/api/inst/jobs/${x.j}/plans`, body, { headers: { 'idempotency-key': uuid() } }));
   ok(await decide(ceo, s.json.id, { decision: 'approve' }));
   assert.deepEqual([line(seal).state, line(seal).state_note], ['to_order', '']);
+});
+
+// ---------------------------------------------------------------- fix round 1 (task-11-review.md)
+const startKey = () => ({ headers: { 'idempotency-key': uuid() } });
+test('fix round 1 I-1: an unbooked Start never moves the visit; an offline start is kept only from someone taken off the visit after the phone\'s time', async () => {
+  const x = await bookedJob({ book: { people: [ids.t1, ids.t2] } });
+  const r0 = await c.mona.req('POST', `/api/inst/visits/${x.v}/start`, { offline: true, no_before_reason: 'x', client_created_at: new Date().toISOString() }, startKey());
+  assert.deepEqual([r0.status, r0.json.error, visit(x.v).status], [409, 'You are not booked on this visit — ask the coordinator to add you', 'booked'], 'a forged offline flag from someone never booked');
+  const phoneTime = new Date(Date.now() - 60000).toISOString(); // Hossam's phone started it a minute ago, offline
+  ok(await admin.req('PATCH', `/api/inst/visits/${x.v}`, { people: [ids.t1] }));
+  assert.equal((await t2.req('POST', `/api/inst/visits/${x.v}/start`, { no_before_reason: 'x' }, startKey())).status, 409, 'online: refused');
+  assert.equal((await t2.req('POST', `/api/inst/visits/${x.v}/start`, { offline: true, no_before_reason: 'x', client_created_at: new Date(Date.now() + 60000).toISOString() }, startKey())).status, 409, 'a phone time after being taken off: refused');
+  const r = ok(await t2.req('POST', `/api/inst/visits/${x.v}/start`, { offline: true, no_before_reason: 'x', client_created_at: phoneTime }, startKey()));
+  assert.deepEqual([r.json.message, visit(x.v).status, job(x.j).status], ['Kept as history — the coordinator will look at it', 'booked', 'scheduled']);
+  assert.ok(sql(d, (y) => y.prepare(`SELECT 1 FROM inst_job_events WHERE visit_id=? AND action='visit_start_kept'`).get(x.v)));
+  assert.equal(major(ids.admin, 'inst_visit', x.v), 1);
+  ok(await t1.req('POST', `/api/inst/visits/${x.v}/start`, { no_before_reason: 'Opened already' }, startKey()));
+  assert.deepEqual([visit(x.v).status, visit(x.v).started_by], ['on_site', ids.t1], 'the booked engineer still starts it');
+});
+
+test('fix round 1 I-2: "Keep cancelled" on an On site job takes it back to "Approved — to book", and it can be booked again', async () => {
+  const x = await bookedJob();
+  ok(await t1.req('POST', `/api/inst/visits/${x.v}/start`, { no_before_reason: 'Opened already' }, startKey()));
+  ok(await report(t2, x.v)); // Hossam, not booked
+  assert.deepEqual([visit(x.v).status, job(x.j).status], ['needs_decision', 'on_site']);
+  ok(await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'keep_cancelled', note: 'Wrong visit' }));
+  assert.deepEqual([visit(x.v).status, job(x.j).status], ['cancelled', 'approved']);
+  const v2b = await book(admin, x.j, { people: [ids.t1] });
+  assert.deepEqual([job(x.j).status, visit(v2b).seq], ['scheduled', 2]);
+});
+
+test('fix round 1 I-3: the booked engineer\'s report replaces a waiting not-booked report, which becomes a note', async () => {
+  const x = await bookedJob();
+  ok(await report(t2, x.v, { work_done: 'Helper report' })); // Hossam, not booked: kept, nothing written to the visit yet
+  assert.deepEqual([visit(x.v).status, visitDevices(x.v).length], ['needs_decision', 0]);
+  const kept = sql(d, (y) => y.prepare(`SELECT id FROM inst_job_events WHERE visit_id=? AND action='report_kept'`).get(x.v)).id;
+  const r = ok(await report(t1, x.v, { work_done: 'Tarek report' }));
+  assert.equal(r.json.status, 'done');
+  assert.deepEqual([visit(x.v).status, visit(x.v).reported_by, visit(x.v).work_done, visit(x.v).decision_reason], ['done', ids.t1, 'Tarek report', '']);
+  assert.equal(visitDevices(x.v).length, 1);
+  assert.equal(dev(x.devices[0]).last_service_date, TODAY);
+  const n = sql(d, (y) => y.prepare(`SELECT * FROM inst_job_events WHERE visit_id=? AND action='note_after_signoff'`).get(x.v));
+  assert.ok(n && /Helper report/.test(n.note), n && n.note);
+  assert.equal(sql(d, (y) => y.prepare(`SELECT COUNT(*) n FROM inst_photos WHERE attached_type='job_event' AND attached_id=?`).get(n.id).n), 2, 'the helper\'s photos moved under the note');
+  assert.ok(sql(d, (y) => y.prepare('SELECT 1 FROM inst_job_events WHERE id=?').get(kept)), 'the kept report\'s own event stays as history');
+  assert.equal(major(ids.admin, 'inst_visit', x.v), 0);
+  assert.equal((await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'accept' })).status, 409, 'nothing left to decide');
+});
+
+test('fix round 1 M-1: a `signoff` in the body counts as absent until Task 12', async () => {
+  const x = await bookedJob();
+  const r = await report(t1, x.v, { signoff: {}, no_sign_reason: '' });
+  assert.deepEqual([r.status, r.json.error], [400, "Get the doctor's sign-off, or say why the doctor could not sign."]);
+});
+
+test('fix round 1 M-2: Removed needs a reason, wins over "left switched off" and sends no unsafe alert', async () => {
+  const x = await bookedJob(); const id = x.devices[0];
+  const removed = (o = {}) => [{ device_id: id, result: 'removed', work_note: '', ...o }];
+  assert.equal((await report(t1, x.v, { devices: removed() })).json.error, `Say why D-${id} was removed.`);
+  ok(await report(t1, x.v, { devices: removed({ work_note: 'Scrapped: beyond repair', left_off_unsafe: true }) }));
+  assert.deepEqual([dev(id).status, /beyond repair/.test(dev(id).status_note)], ['removed', true]);
+  assert.equal(notes(d, ids.admin, `Left switched off — not safe: D-${id} at Capital Dental`).length, 0);
+});
+
+test('fix round 1 M-3: an Installed row needs the serial read from the nameplate', async () => {
+  const p = await mkDevice(t1, { clinic_id: NILE, project_id: P_NILE, status: 'planned', category: 'suction', brand: 'Durr', model: 'VS 300' });
+  const ji = ok(await t1.req('POST', `/api/inst/projects/${P_NILE}/plan-installation`, { device_ids: [p] }, startKey())).json.id;
+  ok(await decide(admin, await sendPlan(t1, ji), { decision: 'approve' }));
+  const vi = await book(admin, ji, { people: [ids.t1] });
+  const row0 = { device_id: p, result: 'installed', next_service_date: plusMonths(TODAY, 6), install: { photo_id: await photo(t1, NILE, 'nameplate'), serial: '', firmware: '1.0' } };
+  assert.equal((await report(t1, vi, { devices: [row0] })).json.error, `Write the serial from the nameplate for D-${p}.`);
+  ok(await report(t1, vi, { devices: [{ ...row0, install: { ...row0.install, serial: 'VS-123-45' } }] }));
+  assert.deepEqual([dev(p).status, dev(p).serial], ['in_use', 'VS-123-45']);
+});
+
+test('fix round 1 M-4: a follow-up job whose next visit is cancelled is "Approved — to book" and still offers "Close — no more visits needed"', async () => {
+  const x = await bookedJob({ plan: { visits_needed: 2 } });
+  ok(await report(t1, x.v, { outcome: 'more_work', next_steps: 'Second visit' }));
+  const v2b = await book(admin, x.j, { people: [ids.t1] });
+  ok(await admin.req('POST', `/api/inst/visits/${v2b}/cancel`, { reason: 'Doctor travelling' }));
+  assert.equal(job(x.j).status, 'approved');
+  const g = (await admin.req('GET', `/api/inst/jobs/${x.j}`)).json;
+  assert.deepEqual([g.can.book, g.can.close], [true, true]);
+  ok(await admin.req('POST', `/api/inst/jobs/${x.j}/close`, { note: 'Working well, no second visit needed' }));
+  assert.equal(job(x.j).status, 'signoff_wait');
+  // a plain approved job with no done visit is never closed this way
+  const y = await approvedJob();
+  assert.equal((await admin.req('POST', `/api/inst/jobs/${y.j}/close`, { note: 'x' })).status, 409);
+});
+
+test('fix round 1 M-6: a report from someone who left Installation (within 14 days) is kept, with the photos they took', async () => {
+  const INST_DEPT = sql(d, (y) => y.prepare(`SELECT id FROM departments WHERE key='installation'`).get().id), REC_DEPT = sql(d, (y) => y.prepare(`SELECT id FROM departments WHERE key='reception'`).get().id);
+  const nu = await newUser(d, admin, { role: 'member', department_id: INST_DEPT, name: 'Karim (Installation)' });
+  const x = await bookedJob(); ok(await admin.req('PATCH', `/api/inst/visits/${x.v}`, { people: [ids.t1, nu.id] }));
+  ok(await admin.req('PATCH', `/api/users/${nu.id}`, { department_id: REC_DEPT }));
+  const r = ok(await report(nu.client, x.v, { reader: admin }));
+  assert.deepEqual([r.json.message, visit(x.v).status, visit(x.v).decision_reason], ['Kept as history — the coordinator will look at it', 'needs_decision', 'left_installation']);
+  ok(await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'accept', note: 'He went before moving' }));
+  assert.deepEqual([visit(x.v).status, visit(x.v).reported_by], ['done', nu.id]);
+  assert.equal(sql(d, (y) => y.prepare(`SELECT COUNT(*) n FROM inst_photos WHERE attached_type='visit' AND attached_id=?`).get(x.v).n), 2);
+  // someone who never worked on a visit at that clinic still adds no photo
+  const other = await newUser(d, admin, { role: 'member', department_id: REC_DEPT });
+  assert.equal((await other.client.upload(`/api/inst/photos?clinic=${C1}&step=after&source=camera`, 'p.jpg', jpeg(), { 'idempotency-key': uuid() })).status, 403);
+});
+
+test('fix round 1 M-6: /api/inst/links with line_id turns a paper line Ready', async () => {
+  const x = await approvedJob(); const paper = lineOf(x.j, 'Warranty card copy');
+  const f = (await admin.upload('/api/upload?kind=submission', 'big-card.pdf', Buffer.from('%PDF-1.4\n%%EOF\n'))).json.id;
+  ok(await admin.req('POST', '/api/inst/links', { file_id: f, entity_type: 'job', entity_id: x.j, paper_type: 'warranty_card', line_id: paper.id }));
+  assert.equal(line(paper.id).state, 'ready');
+  assert.equal(notes(d, ids.t1, `Paper ready: J-${x.j} · Warranty card copy`).length, 1);
+});
+
+test('fix round 1 M-6: the counter reading and the firmware reach the device', async () => {
+  const x = await bookedJob({ device: { category: 'compressor', brand: 'Cattani', model: 'AC 200' } }); const id = x.devices[0];
+  ok(await report(t1, x.v, { devices: [{ device_id: id, result: 'working', counter_value: 1234, firmware_after: '2.1', next_service_date: plusMonths(TODAY, 6) }] }));
+  assert.deepEqual([dev(id).last_counter, dev(id).firmware, dev(id).last_service_date], [1234, '2.1', TODAY]);
+});
+
+test('fix round 1 M-6: a late report on a visit that could not happen, accepted, finishes the work (Approved → Waiting for sign-off)', async () => {
+  const x = await bookedJob();
+  ok(await t1.req('POST', `/api/inst/visits/${x.v}/could-not`, { reason: 'clinic_closed' }, startKey()));
+  assert.equal(job(x.j).status, 'approved');
+  ok(await report(t1, x.v));
+  assert.deepEqual([visit(x.v).status, visit(x.v).decision_reason, visit(x.v).late], ['needs_decision', 'late', 1]);
+  ok(await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'accept', note: 'He went after all' }));
+  assert.deepEqual([visit(x.v).status, job(x.j).status, dev(x.devices[0]).last_service_date], ['done', 'signoff_wait', TODAY]);
+});
+
+test('fix round 1 M-8: a Used plan part can be picked again; "in the plan" only up to the planned quantity', async () => {
+  // planned 1 seal, two visits: the second seal is not in the plan and needs why
+  const x = await bookedJob({ plan: { visits_needed: 2 } }); const seal = lineOf(x.j, 'Door seal').id;
+  ok(await report(t1, x.v, { planPart: seal, outcome: 'more_work', next_steps: 'Second visit' }));
+  assert.equal(line(seal).state, 'used');
+  const v2b = await book(admin, x.j, { people: [ids.t1] });
+  assert.ok((await t1.req('GET', `/api/inst/jobs/${x.j}`)).json.report_form.plan_parts.some((l) => l.line_id === seal), 'still offered');
+  assert.equal((await report(t1, v2b, { planPart: seal })).json.error, 'Say why this part was not in the plan: Door seal (more than planned)');
+  ok(await report(t1, v2b, { parts: [{ job_line_id: seal, part: 'Door seal', qty: 1, unit: 'piece', outside_reason: 'The new one split' }] }));
+  assert.deepEqual(sql(d, (y) => y.prepare('SELECT in_plan, qty, job_line_id FROM inst_visit_parts WHERE visit_id=?').all(v2b)).map((p) => [p.in_plan, p.qty, p.job_line_id]), [[0, 1, null]]);
+  // planned 2, three used on one visit: 2 in the plan, 1 not
+  const y = await bookedJob({ plan: { lines: [{ kind: 'part', text: 'Filter', qty: 2, unit: 'piece', source: 'stock' }] } }); const filt = lineOf(y.j, 'Filter').id;
+  ok(await report(t1, y.v, { parts: [{ job_line_id: filt, part: 'Filter', qty: 3, unit: 'piece', outside_reason: 'One more was clogged' }] }));
+  assert.deepEqual(sql(d, (z) => z.prepare('SELECT in_plan, qty FROM inst_visit_parts WHERE visit_id=? ORDER BY id').all(y.v)).map((p) => [p.in_plan, p.qty]), [[1, 2], [0, 1]]);
+});
+
+test('fix round 1 M-9: no report for a site visit of an archived project, or at a voided clinic (409)', async () => {
+  const p = await mkDevice(t1, { clinic_id: NILE, project_id: P_NILE, status: 'planned', category: 'suction', brand: 'Durr', model: 'VS 300' });
+  const sj = siteVisitJob(P_NILE, 3, 'check', [p]);
+  ok(await decide(admin, await sendPlan(t1, sj), { decision: 'approve' }));
+  const sv = await book(admin, sj, { people: [ids.t1] });
+  sql(d, (y) => y.prepare('UPDATE projects SET archived=1 WHERE id=?').run(P_NILE));
+  try {
+    const r = await report(t1, sv);
+    assert.deepEqual([r.status, r.json.error], [409, 'This project is archived. Ask the coordinator to restore it first.']);
+  } finally { sql(d, (y) => y.prepare('UPDATE projects SET archived=0 WHERE id=?').run(P_NILE)); }
+  assert.equal(visit(sv).status, 'booked');
+  // a voided clinic
+  const cl = await mkClinic(admin);
+  const dv = await mkDevice(t1, { clinic_id: cl });
+  const j = await mkCall(admin, { clinic_id: cl, device_ids: [dv], asks: ['x'] }); await take(t1, j);
+  ok(await decide(admin, await sendPlan(t1, j), { decision: 'approve' }));
+  const v = await book(admin, j, { people: [ids.t1] });
+  const before = await photo(t1, cl, 'before'), afterP = await photo(t1, cl, 'after');
+  sql(d, (y) => y.prepare('UPDATE inst_clinics SET voided_at=? WHERE id=?').run(new Date().toISOString(), cl));
+  const r2 = await report(t1, v, { before: [before], after: [afterP], reader: admin });
+  assert.deepEqual([r2.status, r2.json.error], [409, 'This clinic was removed — ask the coordinator.']);
 });
 
 test('GET /api/inst/visits: mine for the next days; oversight and engineers only', async () => {
