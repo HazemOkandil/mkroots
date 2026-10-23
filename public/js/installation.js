@@ -10,7 +10,7 @@
    The New service call (5.8) and Plan installation (6.12) open as dialogs from here, the device page, By project and Calls & visits.
    Names (clinics, doctors, people) sit in a box of their own direction (dir="auto" or <bdi>), so Arabic reads right to left; long ones wrap. */
 import { UI, ACT, FORM, S, api, empty, modal, closeModal, confirmModal, toast, go, reload, isOversight, $ } from './core.js';
-import { esc, fmtDate, fmtTime, fmtDayTime, ago, icon, seenLine, phaseLabel } from './format.js';
+import { esc, fmtDate, fmtTime, fmtDayTime, ago, icon, seenLine, phaseLabel, sigSrc } from './format.js';
 import { deptTabs } from './dept.js';
 import { photoField, sendPhotos, formKey, photoTile } from './photo.js';
 import { xhrUpload, uploadFile, PIECE, checkSize, dropzone, upShow, upHide } from './upload.js';
@@ -32,7 +32,9 @@ const EVENT = { created: 'Job made', taken: 'Taken', taken_over: 'Taken over', p
   line_added: 'Added to the plan', line_changed: 'Plan line changed', line_state: 'Tools, parts and papers', ask_answered: 'Request answered', parts_ordered: 'Parts ordered',
   visit_booked: 'Visit booked', visit_moved: 'Visit moved', visit_reassigned: 'Engineers changed', visit_kept: 'Visit kept', visit_move_asked: 'Asked to move the visit',
   visit_cancelled: 'Visit cancelled', visit_started: 'Visit started', visit_reported: 'Visit report', visit_could_not: 'Could not do the visit', visit_decided: 'Report decided',
-  note_after_signoff: 'Note after the visit', closed: 'Closed — no more visits needed', report_kept: 'Report kept for the coordinator', visit_start_kept: 'Start kept for the coordinator' };
+  note_after_signoff: 'Note after the visit', closed: 'Closed — no more visits needed', report_kept: 'Report kept for the coordinator', visit_start_kept: 'Start kept for the coordinator',
+  visit_signed: 'Signed by the doctor', visit_signed_later: 'Signed later', visit_covered: 'Confirmed by a later signature', signoff_held: 'Signature not counted',
+  closed_unsigned: 'Closed — not signed' };
 const MSG_WORD = { question: 'Question', answer: 'Answer', note: 'Note' };
 const FINAL_WORD = /^(Done|Closed|Declined|Cancelled)/;
 
@@ -481,6 +483,7 @@ function visitBlock(d, v) {
     c.could_not ? `<button class="btn sm quiet" data-act="inst-could-not" data-id="${v.id}">Could not do the visit</button>` : '',
     c.move ? `<button class="btn sm quiet" data-act="inst-visit-move" data-id="${v.id}">Move or change engineers</button>` : '',
     c.decide ? `<button class="btn sm quiet" data-act="inst-visit-decide" data-id="${v.id}">Accept or keep cancelled</button>` : '',
+    c.sign_later ? `<button class="btn sm quiet" data-act="inst-sign-later" data-id="${v.id}">Sign later</button>` : '',
     c.note ? `<button class="btn sm quiet" data-act="inst-visit-note" data-id="${v.id}">Note after the visit</button>` : '',
     c.cancel ? `<span class="inst-apart"><button class="btn sm quiet danger" data-act="inst-visit-cancel" data-id="${v.id}">Cancel visit</button></span>` : ''].join('');
   return `<div class="panel panel-body inst-visit mt-8" data-visit="${v.id}">
@@ -493,17 +496,30 @@ function visitBlock(d, v) {
       ${v.kept.work_done ? `<div dir="auto">${esc(v.kept.work_done)}</div>` : ''}${v.kept.photos.length ? `<div class="photo-list photo-list-sm">${v.kept.photos.map((p) => photoTile(p)).join('')}</div>` : ''}</div>` : ''}
     ${v.status === 'on_site' ? `<p class="small">On site since ${esc(fmtTime(v.started_at))} (${names([{ name: v.started_by_name }])})</p>` : ''}
     ${report}
+    ${signoffBlock(v)}
     ${v.photos.length ? `<div class="photo-list photo-list-sm">${v.photos.map((p) => photoTile(p)).join('')}</div>` : ''}
     ${v.photo_warnings.length ? `<ul class="inst-warn">${v.photo_warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
     ${v.notes.length ? `<div class="list mt-8">${v.notes.map((n) => `<div class="item small"><b>Added after the doctor signed</b> · <bdi>${esc(n.by_name)}</bdi> · ${esc(fmtDayTime(n.created_at))}<div dir="auto">${esc(n.note)}</div>${n.photos.length ? `<div class="photo-list photo-list-sm">${n.photos.map((p) => photoTile(p)).join('')}</div>` : ''}</div>`).join('')}</div>` : ''}
     ${acts ? `<div class="row wrap mt-8">${acts}</div>` : ''}</div>`;
+}
+// Task 12: the doctor's sign-off on a visit: "Signed by Dr Hany (doctor)" with the drawing, or "Covered by Dr Hany's signature on visit 2"; what is
+// worth a second look and any detail changed since the doctor signed (never a block)
+function signoffBlock(v) {
+  const s = v.signoff; if (!s || (!s.word && !s.checks_word && !s.drift_word)) return '';
+  return `<div class="inst-signoff mt-8">
+    ${s.word ? `<div class="row wrap">${badge(s.word, 'st-done')}${s.collected_by_name ? `<span class="small muted">collected by <bdi>${esc(s.collected_by_name)}</bdi>${s.signed_at ? ` · ${esc(fmtDayTime(s.signed_at))}` : ''}</span>` : ''}</div>` : ''}
+    ${s.signature ? `<div class="sig-preview static inst-sig"><img src="${sigSrc(s.signature)}" alt="${esc(`Signature of ${s.signer_name}`)}"></div>` : ''}
+    ${s.statement ? `<div class="small muted inst-statement">${s.statement.split('\n').map((l) => `<p dir="auto">${esc(l)}</p>`).join('')}</div>` : ''}
+    ${s.remark ? `<p class="small" dir="auto">${esc(s.remark)}</p>` : ''}
+    ${s.checks_word ? `<p class="small inst-warn-line">${esc(s.checks_word)}</p>` : ''}${s.drift_word ? `<p class="small inst-warn-line">${esc(s.drift_word)}</p>` : ''}</div>`;
 }
 function visitsSection(d) {
   const vs = d.visits || [], can = d.can;
   if (!vs.length && !can.book && !can.close) return '';
   const counts = (d.plans || []).find((p) => p.id === d.plan_state.approved_plan_id);
   const head = counts && !counts.no_visit ? `<span class="small muted">Visits approved: ${esc(String(counts.visits_needed))} · left: ${esc(String(d.visits_left))}</span>` : '';
-  const close = can.close ? `<button class="btn sm quiet" data-act="inst-job-close" data-id="${d.job.id}">Close — no more visits needed</button>` : '';
+  const close = (can.close ? `<button class="btn sm quiet" data-act="inst-job-close" data-id="${d.job.id}">Close — no more visits needed</button>` : '')
+    + (can.close_unsigned ? `<button class="btn sm quiet" data-act="inst-close-unsigned" data-id="${d.job.id}">Close — not signed</button>` : '');
   return sec('Visits', (vs.length ? vs.map((v) => visitBlock(d, v)).join('') : `<div class="panel panel-body"><p class="small muted">No visit booked yet.</p></div>`) + (close ? `<div class="row wrap mt-8">${close}</div>` : ''), head);
 }
 const visitOf = (id) => ((S.instJob && S.instJob.visits) || []).find((v) => v.id === Number(id));
@@ -594,6 +610,17 @@ FORM['inst-visit-note'] = async (f, data) => {
 };
 ACT['inst-job-close'] = (el) => reasonForm('inst-job-close', el.dataset.id, { title: 'Close — no more visits needed', lead: 'The job is Done when every visit is signed; otherwise it waits for the sign-off.', label: 'Close the job', reasonLabel: 'Note (for example: back from the agent, working)' });
 FORM['inst-job-close'] = async (f, data) => { await api.post(`/api/inst/jobs/${f.dataset.id}/close`, { note: data.reason }); closeModal(); toast('Closed'); reload(); };
+// Task 12: Sign later (the hand-over screen of inst-visit.js, built from the stored report) and Close — not signed (owner's answer Q13 a)
+ACT['inst-sign-later'] = (el) => { const v = visitOf(el.dataset.id); if (v && UI.instSignLater) UI.instSignLater(S.instJob, v); };
+ACT['inst-close-unsigned'] = (el) => {
+  const d = S.instJob; if (!d) return;
+  modal(`<h2>Close — not signed · ${esc(d.job.no)}</h2><form data-form="inst-close-unsigned" data-id="${Number(el.dataset.id)}" autocomplete="off">
+    <p class="lead">The job reads "Closed — not signed" and is never counted as Done. Warranties that count from the handover do not start.</p>
+    <label class="field"><span>Why did the doctor not sign?</span><select class="select" name="reason" required><option value="">Choose…</option>${(d.unsigned_reasons || []).map(([k, w]) => `<option value="${esc(k)}">${esc(w[0].toUpperCase() + w.slice(1))}</option>`).join('')}</select></label>
+    <label class="field"><span>Note</span><textarea class="textarea" name="note" maxlength="1000" dir="auto" required></textarea></label>
+    ${formActions('Close — not signed')}</form>`);
+};
+FORM['inst-close-unsigned'] = async (f, data) => { await api.post(`/api/inst/jobs/${f.dataset.id}/close-unsigned`, { reason: data.reason, note: data.note }); closeModal(); toast('Closed — not signed'); reload(); };
 // "Office to prepare" papers (6.6 item 6): attach the paper to its line (a new file, or one already on the job or its clinic); the line is Ready
 ACT['inst-paper-line'] = async (el) => {
   const d = S.instJob, l = (d.lines || []).find((x) => x.id === Number(el.dataset.id)); if (!l) return;

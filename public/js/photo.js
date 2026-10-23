@@ -121,6 +121,12 @@ export async function sendPhotos(form, clinicId, { target = 'inst_photo', path =
   } finally { for (const el of els) { stateOf(el).busy = false; paint(el); } }
   return out;
 }
+// The ids of the photos already sent from the fields inside `root` that were picked from the phone's gallery (the sign-off summary counts them)
+export function galleryIds(root) {
+  const out = [];
+  for (const el of root.querySelectorAll('.photo-field')) for (const it of stateOf(el).items) if (it.id && it.source === 'gallery') out.push(it.id);
+  return out;
+}
 async function sendOne(el, s, it, i, clinicId, target, path) {
   const show = (pct, note) => upShow(`Photo ${i + 1} of ${s.items.length} · ${note || pct + '%'}`, pct);
   show(0, 'Preparing…');
