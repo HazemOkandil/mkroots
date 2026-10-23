@@ -80,10 +80,9 @@ test('a CEO approval never books: the coordinator has exactly one unread urgent 
   assert.deepEqual([rows[0].entity_type, rows[0].entity_id], ['inst_book', pl]);
   assert.match(rows[0].body, /^Suggested: \w{3} \d{1,2} \w{3} 10:00–12:00 · Tarek$/);
   assert.equal(notes(d, ids.ceo, `Book the visit: J-${j3}`).length, 0, 'the CEO is never asked to book');
-  // the coordinator's "Approve and book" arrives with visits (Task 11); the CEO never books
+  // the coordinator's "Approve and book" books in the same step (Task 11, tests/api/inst-visits.test.mjs); the CEO never books
   const { j: jb } = await newJob(); const pb = await sendPlan(t1, jb);
   const book = { date: dayPlus(1), time_from: '10:00', time_to: '12:00', people: [ids.t1], note: '' };
-  assert.deepEqual([(await decide(admin, pb, { ...APPROVE, book })).status, (await decide(admin, pb, { ...APPROVE, book })).json.error], [400, 'Booking arrives with visits.']);
   assert.equal((await decide(ceo, pb, { ...APPROVE, book })).json.error, 'Only the coordinator books the visit.');
   assert.equal(plan(pb).status, 'sent');
   // the coordinator's "Approve only": Approved — to book, and nobody else is asked to book
@@ -448,14 +447,14 @@ test('fix round 1 M1: with Installation\'s Requests tool off, no order button an
   assert.equal((await t1.req('GET', `/api/inst/jobs/${j}`)).json.can.order, true);
 });
 
-test('fix round 1 M2: a newly approved version clears the "Not available" alert of a line it keeps and starts that line again', async () => {
+test('fix round 1 M2 (with Task 11 carry N1): a newly approved version clears the "Not available" alert of a line it keeps; the line stays Not available unless the version changed it', async () => {
   const { j } = await newJob({ urgency: 5 });
   const pl = await sendPlan(t1, j); await approved(admin, pl);
   const seal = lineOf(j, 'Door seal').id;
   assert.equal((await t1.req('PATCH', `/api/inst/job-lines/${seal}`, { state: 'unavailable', state_note: 'Discontinued' })).status, 200);
   assert.equal(major(ids.admin, 'inst_line', seal), 1);
   const ch = await sendPlan(t1, j, { addPart: 'Door seal (new model)' }); await approved(ceo, ch);
-  assert.deepEqual([line(seal).state, line(seal).state_note, major(ids.admin, 'inst_line', seal)], ['to_order', '', 0]);
+  assert.deepEqual([line(seal).state, line(seal).state_note, major(ids.admin, 'inst_line', seal)], ['unavailable', 'Discontinued', 0]);
 });
 
 test('fix round 1 M5: cancelling a job withdraws its waiting plan and clears its alerts', async () => {

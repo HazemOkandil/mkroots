@@ -119,3 +119,70 @@ export async function sendPlan(c, jobId, over = {}) {
 }
 // Approve, return or decline: the raw answer (tests look at its status and words)
 export const decide = (c, planId, body) => c.req('POST', `/api/inst/plans/${planId}/decide`, body);
+
+// ---- Task 11: visits. A tiny valid JPEG whose bytes differ on every call (so two photos never share a sha256 unless a test wants it).
+const seg = (marker, body) => { const b = Buffer.from(body); const h = Buffer.from([0xff, marker, 0, 0]); h.writeUInt16BE(b.length + 2, 2); return Buffer.concat([h, b]); };
+let jpegSeq = 0;
+export function jpeg() {
+  const n = ++jpegSeq, tail = Buffer.alloc(8); tail.writeUInt32BE(n, 0); tail.writeUInt32BE(Date.now() % 0xffffffff, 4);
+  const jfif = seg(0xe0, Buffer.from('4a46494600010100000100010000', 'hex'));
+  const scan = Buffer.concat([seg(0xda, Buffer.from('010100003f00', 'hex')), tail, Buffer.from([0xff, 0xd9])]);
+  return Buffer.concat([Buffer.from([0xff, 0xd8]), jfif, scan]);
+}
+// A photo the phone's way (an item key; the phone's own time now unless given); o.bytes sends exactly those bytes. Returns its id.
+export async function photo(c, clinicId, step, o = {}) {
+  const q = new URLSearchParams(Object.entries({ clinic: clinicId, step, source: o.source || 'camera', taken_at: o.taken_at === undefined ? new Date().toISOString() : o.taken_at,
+    exif_taken_at: o.exif_taken_at, w: 2, h: 2, compressed: 1 }).filter(([, v]) => v !== undefined && v !== null)).toString();
+  const r = await c.upload(`/api/inst/photos?${q}`, 'photo.jpg', o.bytes || jpeg(), { 'idempotency-key': uuid() });
+  if (r.status !== 200) throw new Error(`photo: ${r.status} ${r.text}`);
+  return r.json.id;
+}
+// Book a visit (the coordinator's sheet): today 10:00-12:00 with the approved plan's engineers unless `over` says otherwise. Returns the visit id.
+export async function book(c, jobId, over = {}) {
+  const j = (await c.req('GET', `/api/inst/jobs/${jobId}`)).json;
+  const counts = (j.plans || []).find((p) => p.id === j.plan_state.approved_plan_id);
+  const people = over.people || (counts && counts.people.length ? counts.people.map((p) => p.id) : [j.engineers[0].id]);
+  const r = await c.req('POST', `/api/inst/jobs/${jobId}/visits`, { date: dayPlus(0), time_from: '10:00', time_to: '12:00', note: '', ...over, people });
+  if (r.status !== 200) throw new Error('book: ' + r.status + ' ' + r.text);
+  return r.json.visit_id;
+}
+// A valid visit report for the job's mode, built from GET /api/inst/jobs/:id the way the report screen fills itself: a before and an after
+// photo; every device "working" (work), "installed" with its nameplate photo (install) or none (check: every checklist point OK); every
+// request Done; the outcome that finishes the job; "doctor not here" for the sign-off (Task 12 adds the signature). `over` changes it:
+//   before, after, no_before_reason, outcome, agent_ticket, client_visit_day, devices, … (any body field, sent as given)
+//   dropAsk / dropDevice (an index to leave out), nextService / nextReason (the first device's), leftOff (a device id), planPart (a plan
+//   part line id, quick-picked), outsidePart ({part, reason, warranty_months}), installNoPhoto (a device id), notInstalled (a device id, with
+//   reason / note), installed (only these installed), allNotInstalled, checks ('all_ok' or the rows), afterSameAs (the after photo's
+//   bytes), key (the item key)
+export async function report(c, visitId, over = {}) {
+  const v = (await c.req('GET', `/api/inst/visits?id=${visitId}`)).json.visits[0];
+  if (!v) throw new Error('report: no visit ' + visitId);
+  const j = (await c.req('GET', `/api/inst/jobs/${v.job_id}`)).json, f = j.report_form, clinic = j.clinic.id;
+  const { dropAsk, dropDevice, nextService, nextReason, leftOff, planPart, outsidePart, installNoPhoto, notInstalled, reason, note, installed, allNotInstalled, afterSameAs, key, checks, ...rest } = over;
+  const before = over.before !== undefined ? over.before : [await photo(c, clinic, 'before')];
+  const after = over.after !== undefined ? over.after : [await photo(c, clinic, 'after', { bytes: afterSameAs })];
+  let devices = [];
+  if (f.mode === 'work') devices = f.devices.map((dv) => ({ device_id: dv.id, result: 'working', work_note: 'Checked and cleaned', next_service_date: dv.service_months ? dv.next_default : null }));
+  if (f.mode === 'install') {
+    for (const dv of f.devices) {
+      const off = allNotInstalled || notInstalled === dv.id || (installed && !installed.includes(dv.id));
+      if (off) devices.push({ device_id: dv.id, result: 'not_installed', not_installed_reason: reason === undefined ? 'not_delivered' : reason, not_installed_note: note === undefined ? 'Not delivered yet' : note });
+      else devices.push({ device_id: dv.id, result: 'installed', next_service_date: dv.service_months ? dv.next_default : null,
+        install: { photo_id: installNoPhoto === dv.id ? null : await photo(c, clinic, 'nameplate'), serial: dv.serial || 'SN-' + dv.id, firmware: '1.0', power_protection: 'stabiliser', earthing_checked: 'yes', water_source: 'ro' } });
+    }
+  }
+  if (devices.length && nextService !== undefined) { devices[0].next_service_date = nextService; devices[0].next_service_reason = nextReason === undefined ? '' : nextReason; }
+  if (leftOff) for (const dv of devices) if (dv.device_id === leftOff) dv.left_off_unsafe = true;
+  if (dropDevice !== undefined) devices.splice(dropDevice, 1);
+  const asks = f.asks.map((a) => ({ line_id: a.id, result: 'done', note: '' }));
+  if (dropAsk !== undefined) asks.splice(dropAsk, 1);
+  const parts = [];
+  if (planPart) { const l = f.plan_parts.find((x) => x.line_id === planPart); parts.push({ job_line_id: planPart, part: l ? l.text : 'Part', qty: 1, unit: 'piece', covered: 'warranty' }); }
+  if (outsidePart) parts.push({ part: outsidePart.part, qty: 1, unit: 'piece', device_id: f.devices[0] ? f.devices[0].id : null, outside_reason: outsidePart.reason, part_warranty_months: outsidePart.warranty_months ?? null, covered: 'charged' });
+  const pointChecks = f.mode === 'check' && (checks === undefined || checks === 'all_ok') ? f.checklist.map((l) => ({ device_id: l.device_id, need: l.need, result: 'ok', note: '', location: '', responsible: 'site', photo_ids: [] }))
+    : Array.isArray(checks) ? checks : [];
+  const body = { before, no_before_reason: '', after, devices, checks: pointChecks, asks, new_asks: [], parts, tests: ['works_normally'], work_done: 'Done as planned', findings: '',
+    outcome: f.mode === 'install' ? 'installed' : f.mode === 'work' ? 'fixed' : undefined, next_steps: 'Book the next visit', agent_ticket: '', client_visit_day: dayPlus(0),
+    no_sign_reason: 'doctor_absent', no_sign_note: '', summary: '', ...rest };
+  return c.req('POST', `/api/inst/visits/${visitId}/report`, body, { headers: { 'idempotency-key': key || uuid() } });
+}
