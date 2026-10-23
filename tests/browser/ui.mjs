@@ -1,6 +1,6 @@
 // Page helpers shared by the browser checks. They rely only on markup that is the same in 1.1 and 1.2:
 // form[data-form=login] with [name=email] and [name=password], [data-act=logout], and the .shell wrapper.
-import { as, ADMIN, DEMO, DEMO_PW } from '../helpers/client.mjs';
+import { as, ADMIN, DEMO, INST_DEMO, DEMO_PW } from '../helpers/client.mjs';
 
 const FORM = 'form[data-form=login]';
 
@@ -14,6 +14,7 @@ export async function signIn(page, demo, who, { timeoutMs = 10000 } = {}) {
   let email, password;
   if (who === 'admin') { await adminReady(demo); email = ADMIN.email; password = ADMIN.pw; }
   else if (DEMO[who]) { email = DEMO[who]; password = DEMO_PW; }
+  else if (INST_DEMO[who]) { email = INST_DEMO[who]; password = DEMO_PW; } // Installation 1.6: Tarek and Hossam (--inst-demo servers only)
   else throw new Error(`Unknown demo person "${who}"`);
   await page.waitFor(`!!document.querySelector('${FORM}')`, timeoutMs);
   await page.type(`${FORM} [name=email]`, email);

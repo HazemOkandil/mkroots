@@ -160,8 +160,11 @@ test('approval card at 390 px: two taps from the banner; the second approver see
     await ceo.click('#app .inst-card [data-act=inst-approve]');
     await ceo.waitFor(`!document.querySelector('#app .inst-card')`, 10000);
     assert.equal(sql(demo, (x) => x.prepare('SELECT status FROM inst_plans WHERE id=?').get(pl).status), 'approved');
-    // the coordinator, a moment too late: calmly told who decided, nothing to do
+    // the coordinator, a moment too late: calmly told who decided, nothing to do (Task 11: the coordinator's Approve opens the short
+    // "Book now" sheet first; "Approve only" is the plain approval)
     await coord.click('#app .inst-card [data-act=inst-approve]');
+    await coord.waitFor(`!!document.querySelector('#modal-root [data-act=inst-approve-only]')`, 8000);
+    await coord.click('#modal-root [data-act=inst-approve-only]');
     await coord.waitFor(`/^Already approved by Chief Executive at \\d{2}:\\d{2} (AM|PM)$/.test(document.querySelector('#app .inst-decided')?.textContent.trim() || '')`, 10000);
     assert.equal(await coord.eval(`!!document.querySelector('#app .inst-card')`), false);
     assert.deepEqual(errors(ceo), []);
@@ -169,7 +172,7 @@ test('approval card at 390 px: two taps from the banner; the second approver see
   } finally { await ceo.close(); await coord.close(); }
 });
 
-test('a double tap on Approve sends one request', { timeout: 120000 }, async () => {
+test('a double tap on Approve sends one request (Task 11: the coordinator\'s "Approve and book" sheet, tapped twice, books once)', { timeout: 120000 }, async () => {
   const mona = await as(demo, 'ilead');
   const j = await call({ urgency: 3, asks: ['Double tap on Approve'] });
   await take(mona, j);
@@ -179,10 +182,16 @@ test('a double tap on Approve sends one request', { timeout: 120000 }, async () 
     await go(page, `#/dept/${INST}/inst_jobs?item=${j}`, `!!document.querySelector('#app .inst-card [data-act=inst-approve]')`);
     await page.eval(`(() => { window.__decides = 0; const f = window.fetch; window.fetch = (...a) => { if (/\\/decide$/.test(String(a[0]))) window.__decides++; return f(...a); }; })()`);
     await page.eval(`(() => { const b = document.querySelector('#app .inst-card [data-act=inst-approve]'); b.click(); b.click(); })()`);
-    await page.waitFor(`!document.querySelector('#app .inst-card')`, 10000);
+    await page.waitFor(`!!document.querySelector('#modal-root [data-form=inst-approve-book]')`, 8000);
+    assert.equal(await page.eval('window.__decides'), 0, 'the sheet asks first: nothing sent yet');
+    assert.match(await page.eval(`document.querySelector('#modal-root .lead').textContent`), /^Book now: /);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('#modal-root .btn.primary')].map((b) => b.textContent.trim())`), ['Approve and book']);
+    await page.eval(`(() => { const b = document.querySelector('#modal-root [data-form=inst-approve-book] [type=submit]'); b.click(); b.click(); })()`);
+    await page.waitFor(`!document.querySelector('#app .inst-card') && !document.querySelector('#modal-root [data-form]')`, 10000);
     assert.equal(await page.eval('window.__decides'), 1, 'one request');
     assert.equal(sql(demo, (x) => x.prepare(`SELECT COUNT(*) n FROM inst_job_events WHERE job_id=? AND action='plan_approved'`).get(j).n), 1);
     assert.equal(sql(demo, (x) => x.prepare('SELECT status FROM inst_plans WHERE id=?').get(pl).status), 'approved');
+    assert.deepEqual([sql(demo, (x) => x.prepare('SELECT status FROM inst_jobs WHERE id=?').get(j).status), sql(demo, (x) => x.prepare('SELECT COUNT(*) n FROM inst_visits WHERE job_id=?').get(j).n)], ['scheduled', 1]);
     assert.deepEqual(errors(page), []);
   } finally { await page.close(); }
 });

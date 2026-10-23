@@ -108,6 +108,22 @@
 .inst-line-row, .inst-plan-ask { padding: var(--sp-8) 0; border-bottom: 1px solid var(--hairline); min-width: 0; }
 .inst-plan-summary { margin: 0 0 var(--sp-8); padding-inline-start: var(--sp-16); overflow-wrap: anywhere; }
 .inst-plan-warn:empty { display: none; }
+/* Task 11: the visits of a job and the visit report (5.6). The report's sticky bar holds the one gold button and names the first missing item;
+   it sits at the end of the form, so it never covers the last field, and fields scroll clear of it (scroll-padding). */
+.inst-visit { min-width: 0; overflow-wrap: anywhere; }
+.inst-visit-report p { margin: var(--sp-4) 0 0; }
+.inst-visit .btn { min-height: 44px; }
+.inst-report { min-width: 0; overflow-wrap: anywhere; }
+.inst-report-sec { margin-top: var(--sp-16); }
+.inst-report .list > .item { display: block; }
+.inst-report .field, .inst-report fieldset { margin-top: var(--sp-8); }
+.inst-report .check { min-height: 44px; }
+.inst-report .btn { min-height: 44px; }
+.inst-report-bar { position: sticky; bottom: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-8) var(--sp-12);
+  margin-top: var(--sp-24); padding: var(--sp-12) 0; background: var(--page); border-top: 1px solid var(--hairline); }
+.inst-report-bar .form-error { flex: 1 1 180px; min-width: 0; margin: 0; }
+.inst-report-bar .form-error:empty { display: none; }
+:root:has(.inst-report-bar) { scroll-padding-bottom: 160px; }
 @media (max-width: 600px) {
   .inst-row { flex-wrap: wrap; align-items: flex-start; }
   .inst-counts { justify-content: flex-start; }

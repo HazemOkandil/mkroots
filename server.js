@@ -3938,12 +3938,18 @@ route('POST', '/api/inst/links', (ctx) => {
       AND id NOT IN (SELECT file_id FROM submissions WHERE file_id IS NOT NULL) AND id NOT IN (SELECT done_file_id FROM requests WHERE done_file_id IS NOT NULL)
       AND id NOT IN (SELECT file_id FROM inst_links WHERE unlinked_at IS NULL AND file_id IS NOT NULL)`, int(b.file_id), u.id, instHomeId());
   if (!f || (!full && f.kind !== 'submission')) bad('Attached file not found.');
+  // Task 11: line_id files a big paper for a paper line of this job (as ?line= does on /api/inst/files)
+  const lineId = b.line_id === undefined || b.line_id === null || b.line_id === '' ? null : int(b.line_id);
+  if (lineId != null && (!full || target.type !== 'job')) bad('Choose a paper line of this job.');
+  const mails = [];
   const id = tx(() => {
     const t = now(), title = f.title || f.original_name;
     const lid = Number(q.run(`INSERT INTO inst_links (file_id,file_title,entity_type,entity_id,paper_type,linked_by,linked_at) VALUES (?,?,?,?,?,?,?)`, f.id, title, target.type, target.id, paperType, u.id, t).lastInsertRowid);
     paperEvent(target, 'paper_linked', u, paperNote(title, paperType));
+    if (lineId != null) paperLineReady(paperLineFor(lineId, target.id), lid, u, mails);
     return lid;
   });
+  sendLater(mails);
   return { id };
 });
 // POST /api/inst/links/:id/unlink (Eng, Over): the row stays, with who and when. A paper of a reported visit or of an import is oversight's.

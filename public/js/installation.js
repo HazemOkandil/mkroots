@@ -13,6 +13,7 @@ import { UI, ACT, FORM, S, api, empty, modal, closeModal, confirmModal, toast, g
 import { esc, fmtDate, fmtTime, fmtDayTime, ago, icon, seenLine, phaseLabel } from './format.js';
 import { deptTabs } from './dept.js';
 import { photoField, sendPhotos, formKey, photoTile } from './photo.js';
+import { xhrUpload, uploadFile, PIECE, checkSize, dropzone, upShow, upHide } from './upload.js';
 
 // The page frame every Installation tab shares: the department's title and its tab strip, then the tab's own body.
 // dep: the department as /api/me lists it (S.allDepts), never the workspace.
@@ -28,7 +29,10 @@ const KINDS = [['repair', 'Repair — something is wrong'], ['service', 'Service
 const EVENT = { created: 'Job made', taken: 'Taken', taken_over: 'Taken over', put_back: 'Put back', ask_added: 'Request added', declined: 'Declined', cancelled: 'Cancelled',
   followed_up: 'Same problem again', paper_linked: 'Paper attached', paper_unlinked: 'Paper unlinked', plan_sent: 'Plan sent', plan_approved: 'Plan approved',
   plan_returned: 'Plan returned', plan_declined: 'Plan declined', plan_withdrawn: 'Plan withdrawn', device_added: 'Device added', device_removed: 'Device removed',
-  line_added: 'Added to the plan', line_changed: 'Plan line changed', line_state: 'Tools, parts and papers', ask_answered: 'Request answered', parts_ordered: 'Parts ordered' };
+  line_added: 'Added to the plan', line_changed: 'Plan line changed', line_state: 'Tools, parts and papers', ask_answered: 'Request answered', parts_ordered: 'Parts ordered',
+  visit_booked: 'Visit booked', visit_moved: 'Visit moved', visit_reassigned: 'Engineers changed', visit_kept: 'Visit kept', visit_move_asked: 'Asked to move the visit',
+  visit_cancelled: 'Visit cancelled', visit_started: 'Visit started', visit_reported: 'Visit report', visit_could_not: 'Could not do the visit', visit_decided: 'Report decided',
+  note_after_signoff: 'Note after the visit', closed: 'Closed — no more visits needed' };
 const MSG_WORD = { question: 'Question', answer: 'Answer', note: 'Note' };
 const FINAL_WORD = /^(Done|Closed|Declined|Cancelled)/;
 
@@ -49,13 +53,14 @@ const regBase = () => `#/dept/${instHome()}/inst_register`;
 const iAmEngineer = () => !!S.me && !isOversight() && S.me.department_id === instHome();
 
 // ---------------------------------------------------------------- the Jobs home (5.1)
-const jobCard = (j, { take = false, gold = false, why = '', extra = '' } = {}) => `<div class="item inst-job-card" data-job="${j.id}">
+const jobCard = (j, { take = false, gold = false, why = '', extra = '', start = false } = {}) => `<div class="item inst-job-card" data-job="${j.id}">
   <div class="row between wrap"><a class="inst-job-link" href="${jobsBase()}?item=${j.id}"><b>${esc(j.no)}</b> · ${esc(j.kind_word)}</a><span class="row wrap inst-tags">${why ? badge(why, why === 'Returned' ? 'st-problem' : 'st-waiting') : ''}${urgBadge(j)}</span></div>
   <div class="inst-name" dir="auto">${esc(j.clinic)}</div>
   <div class="small muted inst-meta">${j.doctor ? txt(j.doctor) + ' · ' : ''}${esc(ago(j.created_at))}${extra}</div>
   ${j.devices.length ? `<div class="small inst-meta">${j.devices.map(txt).join('<br>')}</div>` : ''}
   ${j.asks.length ? `<ul class="inst-asks-short">${j.asks.map((a) => `<li dir="auto">“${esc(a)}”</li>`).join('')}</ul>` : ''}
-  <div class="row wrap mt-8">${statusBadge(j)}${take ? `<button class="btn${gold ? ' primary' : ''}" data-act="inst-take" data-id="${j.id}">I'll take this</button>` : ''}</div></div>`;
+  <div class="row wrap mt-8">${statusBadge(j)}${take ? `<button class="btn${gold ? ' primary' : ''}" data-act="inst-take" data-id="${j.id}">I'll take this</button>` : ''}
+    ${start ? `<a class="btn${gold ? ' primary' : ''}" href="${jobsBase()}?item=${j.id}">Start visit</a>` : ''}</div></div>`;
 const group = (title, items, extra = '') => (items ? sec(title, `<div class="panel list">${items}</div>`, extra) : '');
 async function homeView(dep) {
   const h = (await api.get('/api/inst/home')).sections || {};
@@ -64,9 +69,11 @@ async function homeView(dep) {
     <input class="input" name="q" type="search" placeholder="Find a clinic, doctor, phone or serial" aria-label="Find a clinic, doctor, phone or serial" dir="auto">
     <button class="btn" type="submit">${icon('search')} Find</button></form><div class="panel list hide mb-12" data-find-results></div>`;
   const due = h.due_soon || { warranties: 0, service: 0 };
+  // the gold (5.1): Start visit on the first of today's visits when there is one, else I'll take this on the first New job
+  const today = (h.needs_you || []).filter((j) => j.why === 'Visit today' && j.status === 'scheduled');
   const body = find
-    + group('Needs you now', list(h.needs_you, (j) => jobCard(j, { why: j.why, extra: j.when ? ' · ' + esc(j.when) : '' })))
-    + group('New — to check', list(h.new_jobs, (j, i) => jobCard(j, { take: true, gold: i === 0 })), h.new_jobs && h.new_jobs.length ? `<span class="muted">${plural(h.new_jobs.length, 'job')}</span>` : '')
+    + group('Needs you now', list(h.needs_you, (j) => jobCard(j, { why: j.why, extra: j.when ? ' · ' + esc(j.when) : '', start: today.includes(j), gold: today[0] === j })))
+    + group('New — to check', list(h.new_jobs, (j, i) => jobCard(j, { take: true, gold: i === 0 && !today.length })), h.new_jobs && h.new_jobs.length ? `<span class="muted">${plural(h.new_jobs.length, 'job')}</span>` : '')
     + group('My jobs', list(h.my_jobs, (j) => jobCard(j)))
     + group('Coming up', list(h.coming_up, (j) => jobCard(j, { extra: ' · ' + esc(j.when) })))
     + group('Needs another visit', list(h.follow_up, (j) => jobCard(j)))
@@ -153,14 +160,19 @@ async function jobView(dep, id) {
   const body = back + head + approval
     + sec('The doctor\'s requests', `<div class="panel panel-body">${asks}</div>`, can.ask ? `<button class="btn sm quiet" data-act="inst-add-ask" data-id="${j.id}">${icon('plus')} Add a request</button>` : '')
     + sec('Clinic', clinic) + sec('Devices', devices) + project
-    + planSection(d)
+    + planSection(d) + visitsSection(d)
     + sec('Questions', thread) + sec('History', history)
     + (d.seen_by ? `<div class="panel panel-body mt-16">${seenLine(d, `inst_job:${j.id}`) || '<div class="small muted">Seen by: nobody yet</div>'}</div>` : '');
   // the gold button follows the step (5.2): I'll take this while New; Write the plan for the engineer checking it; nothing while it waits (the
-  // approver's one gold is Approve, on the card). Start visit and the sign-off arrive with Tasks 11-12.
-  const mine = j.taken_by === (S.me && S.me.id);
+  // approver's one gold is Approve, on the card); Book visit for the coordinator; Start visit for a booked engineer; Send report once on site.
+  // The doctor's sign-off arrives with Task 12.
+  const mine = j.taken_by === (S.me && S.me.id), vs = d.visits || [];
+  const startV = vs.find((v) => v.can.start && v.can.booked), reportV = vs.find((v) => v.can.report && v.status === 'on_site' && v.can.booked);
   const gold = can.take ? `<button class="btn primary" data-act="inst-take" data-id="${j.id}">I'll take this</button>`
-    : can.first_plan && !d.plan_state.waiting_plan_id && !d.card ? `<button class="btn${mine ? ' primary' : ''}" data-act="inst-plan-form" data-id="${j.id}">Write the plan</button>` : '';
+    : can.first_plan && !d.plan_state.waiting_plan_id && !d.card ? `<button class="btn${mine ? ' primary' : ''}" data-act="inst-plan-form" data-id="${j.id}">Write the plan</button>`
+    : can.book && !d.card ? `<button class="btn primary" data-act="inst-book" data-id="${j.id}">Book visit</button>`
+    : startV ? `<button class="btn primary" data-act="inst-visit-start" data-id="${startV.id}">Start visit</button>`
+    : reportV ? `<a class="btn primary" href="${jobsBase()}?item=${j.id}&visit=${reportV.id}">Send report</a>` : '';
   return instPage(dep, 'inst_jobs', body, gold);
 }
 const reasonForm = (form, id, { title, lead = '', label, reasonLabel = 'Why?', caller = false, cls = 'primary' }) => modal(`<h2>${title}</h2><form data-form="${form}" data-id="${id}">${lead ? `<p class="lead">${lead}</p>` : ''}
@@ -234,7 +246,8 @@ function planSection(d) {
     const row = (l) => `<div class="item inst-line row between wrap">
       <label class="inst-row-main${can.order && orderable(l) ? ' check' : ''}">${can.order && orderable(l) ? `<input type="checkbox" name="order_line" value="${l.id}">` : ''}<span><span class="small muted">${esc(KIND_NOUN[l.kind])}</span> <span dir="auto">${esc(l.text)}</span>${qtyText(l)}${l.part_no ? ` · <bdi dir="ltr">${esc(l.part_no)}</bdi>` : ''}${l.source ? ` · ${esc(SOURCE_WORD[l.source] || l.source)}` : ''}
         ${l.state_note ? `<span class="small muted"> · <span dir="auto">${esc(l.state_note)}</span></span>` : ''}${l.supplier ? `<span class="small muted"> · <bdi>${esc(l.supplier)}</bdi></span>` : ''}${l.expected_date ? `<span class="small muted"> · expected ${day(l.expected_date)}</span>` : ''}${l.request_id ? '<span class="small muted"> · in a parts request</span>' : ''}</span></label>
-      <span class="row wrap">${badge(l.state_word, STATE_TONE[l.state] || 'st-waiting')}${can.lines && l.state !== 'not_needed' && l.state !== 'used' ? `<button class="btn sm quiet" type="button" data-act="inst-line-edit" data-id="${l.id}">Update</button>` : ''}</span></div>`;
+      <span class="row wrap">${badge(l.state_word, STATE_TONE[l.state] || 'st-waiting')}${can.lines && l.state !== 'not_needed' && l.state !== 'used' ? `<button class="btn sm quiet" type="button" data-act="inst-line-edit" data-id="${l.id}">Update</button>` : ''}
+        ${can.lines && l.kind === 'paper' && !['ready', 'not_needed'].includes(l.state) ? `<button class="btn sm quiet" type="button" data-act="inst-paper-line" data-id="${l.id}">Attach paper</button>` : ''}</span></div>`;
     const anyOrder = can.order && live.some(orderable);
     html += `<form class="panel list mt-8" data-form="inst-order" data-id="${j.id}"><div class="item"><b>Tools, parts and papers</b> <span class="small muted">of the approved plan</span></div>${live.map(row).join('')}
       ${gone.length ? `<details class="item inst-more"><summary class="small">Not needed (${gone.length})</summary>${gone.map(row).join('')}</details>` : ''}
@@ -273,18 +286,40 @@ function approvalCard(d) {
 // (review M8) a refusal that carries a code (a warranty changed, the devices changed…) redraws the card too, so the tick it needs is there.
 // key: the item key of the button or form (review M6: a retried decision gets its first answer back)
 async function decidePlan(id, body, key) {
-  try { await api.post(`/api/inst/plans/${id}/decide`, body, key); }
+  let r;
+  try { r = await api.post(`/api/inst/plans/${id}/decide`, body, key); }
   catch (e) {
     if (e.status !== 409) throw e;
     closeModal(); toast(e.message, e.data && e.data.code ? 'err' : 'ok'); reload(); return false;
   }
-  return true;
+  return r || true;
 }
 ACT['inst-approve'] = async (el) => {
   const card = el.closest('.inst-card'), ack = (n) => !!card.querySelector(`[name=${n}]`)?.checked;
   const missing = [...card.querySelectorAll('.inst-tick input[type=checkbox]')].filter((x) => !x.checked);
   if (missing.length) { missing[0].focus(); throw new Error('Tick each warning first: it says you saw it.'); }
-  if (await decidePlan(el.dataset.id, { decision: 'approve', warranty_changed_ack: ack('warranty_changed_ack'), warranty_edits_ack: ack('warranty_edits_ack'), agent_only_ack: ack('agent_only_ack') }, formKey(el))) { toast('Approved'); reload(); }
+  const ticks = { warranty_changed_ack: ack('warranty_changed_ack'), warranty_edits_ack: ack('warranty_edits_ack'), agent_only_ack: ack('agent_only_ack') };
+  // the coordinator approving a first plan with a visit (5.4): a short sheet "Book now: … — Change" with Approve and book, and Approve only
+  const d = S.instJob, p = d && (d.plans || []).find((x) => x.id === Number(el.dataset.id));
+  if (S.me && S.me.role === 'admin' && p && !p.no_visit && !d.plan_state.approved_plan_id) { openApproveSheet(d, p, ticks); return; }
+  if (await decidePlan(el.dataset.id, { decision: 'approve', ...ticks }, formKey(el))) { toast('Approved'); reload(); }
+};
+function openApproveSheet(d, p, ticks) {
+  const names = p.people.map((x) => x.name.split(/\s+/)[0]).join(' + ');
+  modal(`<h2>Approve · ${esc(d.job.no)}</h2><form data-form="inst-approve-book" data-id="${p.id}" data-ticks="${esc(JSON.stringify(ticks))}" autocomplete="off">
+    <p class="lead">Book now: <b>${p.visit_date ? esc(p.when_word) : 'no date yet'}</b>${names ? ` · <bdi>${esc(names)}</bdi>` : ''}</p>
+    <details class="inst-more"${p.visit_date ? '' : ' open'}><summary>Change</summary>${bookFields(d, { date: p.visit_date, from: p.time_from, to: p.time_to, people: p.people.map((x) => x.id), hours: p.duration_hours })}</details>
+    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="inst-approve-only" data-id="${p.id}">Approve only</button><button class="btn primary" type="submit">Approve and book</button></div></form>`, true);
+  dayCounts();
+}
+FORM['inst-approve-book'] = async (f, data) => {
+  const ticks = JSON.parse(f.dataset.ticks || '{}');
+  const r = await decidePlan(f.dataset.id, { decision: 'approve', ...ticks, book: bookBody(f, data) }, formKey(f));
+  if (r) { closeModal(); toast(['Approved and booked', ...((r && r.warnings) || [])].join(' · ')); reload(); }
+};
+ACT['inst-approve-only'] = async (el) => {
+  const f = el.closest('form'), ticks = JSON.parse((f && f.dataset.ticks) || '{}');
+  if (await decidePlan(el.dataset.id, { decision: 'approve', ...ticks }, formKey(el))) { closeModal(); toast('Approved — book the visit when you are ready'); reload(); }
 };
 ACT['inst-plan-return'] = (el) => modal(`<h2>Return with a note</h2><form data-form="inst-plan-return" data-id="${el.dataset.id}"><p class="lead">The engineer revises the plan and sends it again.</p>
   <label class="field"><span>Note for the engineer</span><textarea class="textarea" name="note" required maxlength="1000" dir="auto"></textarea></label>${formActions('Return the plan')}</form>`);
@@ -424,6 +459,161 @@ FORM['inst-plan'] = async (f, data) => {
     base_plan_id: f.dataset.base ? Number(f.dataset.base) : null };
   const r = await api.post(`/api/inst/jobs/${jobId}/plans`, body, formKey(f));
   closeModal(); toast(r.status === 'approved' ? 'Plan recorded: no approval needed' : 'Plan sent for approval'); reload();
+};
+
+// ---------------------------------------------------------------- visits (5.2 item 7), Book the visit (5.5), moves, could not (6.9)
+const VISIT_TONE = { gold: 'st-progress', green: 'st-done', amber: 'st-waiting', red: 'st-problem', 'blue-grey': 'st-brief' };
+const localDay = (t = new Date()) => `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`;
+const names = (list) => list.map((p) => `<bdi>${esc(p.name)}</bdi>`).join(', ');
+function visitBlock(d, v) {
+  const c = v.can, j = d.job;
+  const report = v.reported_at ? `<div class="inst-visit-report mt-8">
+      ${v.outcome_word ? `<p><b>${esc(v.outcome_word)}</b>${v.agent_ticket ? ` · Agent ticket <bdi dir="ltr">${esc(v.agent_ticket)}</bdi>` : ''}</p>` : ''}
+      ${v.work_done ? `<p class="small" dir="auto">${esc(v.work_done)}</p>` : ''}${v.findings ? `<p class="small" dir="auto">Found: ${esc(v.findings)}</p>` : ''}
+      ${v.devices.length ? `<ul class="inst-plan-lines small">${v.devices.map((x) => `<li><span dir="auto">${esc(x.label)}</span> · <b>${esc(x.result_word)}</b>${x.next_service_date ? ` · next service ${day(x.next_service_date)}` : ''}${x.not_installed_reason ? ` · <span dir="auto">${esc(x.not_installed_reason)}</span>` : ''}${x.left_off_unsafe ? ' · ' + badge('Left switched off — not safe', 'st-problem') : ''}${x.work_note ? ` · <span dir="auto">${esc(x.work_note)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+      ${v.checks.length ? `<ul class="inst-plan-lines small">${v.checks.map((x) => `<li><span dir="auto">${esc(x.label)}</span> · <b>${esc(x.result_word)}</b>${x.note ? ` · <span dir="auto">${esc(x.note)}</span>` : ''}${x.location ? ` · <span dir="auto">${esc(x.location)}</span>` : ''}${x.result === 'needs_fix' ? ` · fixes: ${esc(x.responsible_word)}` : ''}${x.photos.length ? `<div class="photo-list photo-list-sm">${x.photos.map((p) => photoTile(p)).join('')}</div>` : ''}</li>`).join('')}</ul>` : ''}
+      ${v.parts.length ? `<ul class="inst-plan-lines small">${v.parts.map((x) => `<li>Part <span dir="auto">${esc(x.part)}</span> · ${esc(String(x.qty))} ${esc(x.unit)} · ${x.in_plan ? badge('In the plan', 'st-done') : `${badge('Not in the plan', 'st-waiting')} <span dir="auto">${esc(x.outside_reason)}</span>`}${x.part_warranty_months ? ` · ${esc(String(x.part_warranty_months))} months warranty` : ''}</li>`).join('')}</ul>` : ''}
+      ${v.asks.length ? `<ol class="inst-asks small">${v.asks.map((a) => `<li><span dir="auto">“${esc(a.text)}”</span>${a.added_word ? ` <span class="muted">— ${esc(a.added_word)}</span>` : ''} · <b>${esc(a.result_word)}</b>${a.note ? ' · ' + txt(a.note) : ''}</li>`).join('')}</ol>` : ''}
+      ${v.tests.length ? `<p class="small muted">Tests: ${v.tests.map(esc).join(', ')}</p>` : ''}${v.next_steps && !/^(fixed|installed|checked_ok)$/.test(v.outcome || '') ? `<p class="small">Next steps: <span dir="auto">${esc(v.next_steps)}</span></p>` : ''}
+      <p class="small muted">Reported by <bdi>${esc(v.reported_by_name)}</bdi> · ${esc(fmtDayTime(v.reported_at))}${v.visit_day ? ` · visit day ${day(v.visit_day)}${v.visit_day_flag ? ' (the phone\'s day was not used)' : ''}` : ''}</p></div>` : '';
+  const acts = [c.report && !(c.booked && v.status === 'on_site') ? `<a class="btn sm quiet" href="${jobsBase()}?item=${j.id}&visit=${v.id}">Write the report</a>` : '',
+    c.ask_move ? `<button class="btn sm quiet" data-act="inst-ask-move" data-id="${v.id}">Ask to move the visit</button>` : '',
+    c.could_not ? `<button class="btn sm quiet" data-act="inst-could-not" data-id="${v.id}">Could not do the visit</button>` : '',
+    c.move ? `<button class="btn sm quiet" data-act="inst-visit-move" data-id="${v.id}">Move or change engineers</button>` : '',
+    c.decide ? `<button class="btn sm quiet" data-act="inst-visit-decide" data-id="${v.id}">Accept or keep cancelled</button>` : '',
+    c.note ? `<button class="btn sm quiet" data-act="inst-visit-note" data-id="${v.id}">Note after the visit</button>` : '',
+    c.cancel ? `<span class="inst-apart"><button class="btn sm quiet danger" data-act="inst-visit-cancel" data-id="${v.id}">Cancel visit</button></span>` : ''].join('');
+  return `<div class="panel panel-body inst-visit mt-8" data-visit="${v.id}">
+    <div class="row between wrap"><b>Visit ${esc(String(v.seq))} · ${esc(v.when)}${v.time_to ? '–' + esc(v.time_to) : ''}</b><span class="row wrap">${badge(v.status_word, VISIT_TONE[v.tone] || 'st-brief')}${v.moved_word ? badge(v.moved_word, 'st-waiting') : ''}${v.sign_word ? badge(v.sign_word, 'st-waiting') : ''}</span></div>
+    <div class="small muted inst-meta">Booked: ${names(v.people) || '—'}${v.went.length ? ` · Went: ${names(v.went)}` : ''}${v.book_note ? ` · <span dir="auto">${esc(v.book_note)}</span>` : ''}</div>
+    ${v.move_reason ? `<div class="small muted">Moved: <span dir="auto">${esc(v.move_reason)}</span></div>` : ''}
+    ${v.could_not_word ? `<p class="small inst-warn-line">Could not do the visit: ${esc(v.could_not_word)}</p>` : ''}${v.cancel_reason ? `<p class="small">Cancelled: <span dir="auto">${esc(v.cancel_reason)}</span></p>` : ''}
+    ${v.decision_word ? `<p class="small inst-warn-line">${esc(v.status === 'needs_decision' ? 'Needs your decision: ' : 'Decided: ')}${esc(v.decision_word)}${v.decision_note ? ' · ' + txt(v.decision_note) : ''}</p>` : ''}
+    ${v.status === 'on_site' ? `<p class="small">On site since ${esc(fmtTime(v.started_at))} (${names([{ name: v.started_by_name }])})</p>` : ''}
+    ${report}
+    ${v.photos.length ? `<div class="photo-list photo-list-sm">${v.photos.map((p) => photoTile(p)).join('')}</div>` : ''}
+    ${v.photo_warnings.length ? `<ul class="inst-warn">${v.photo_warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+    ${v.notes.length ? `<div class="list mt-8">${v.notes.map((n) => `<div class="item small"><b>Added after the doctor signed</b> · <bdi>${esc(n.by_name)}</bdi> · ${esc(fmtDayTime(n.created_at))}<div dir="auto">${esc(n.note)}</div>${n.photos.length ? `<div class="photo-list photo-list-sm">${n.photos.map((p) => photoTile(p)).join('')}</div>` : ''}</div>`).join('')}</div>` : ''}
+    ${acts ? `<div class="row wrap mt-8">${acts}</div>` : ''}</div>`;
+}
+function visitsSection(d) {
+  const vs = d.visits || [], can = d.can;
+  if (!vs.length && !can.book && !can.close) return '';
+  const counts = (d.plans || []).find((p) => p.id === d.plan_state.approved_plan_id);
+  const head = counts && !counts.no_visit ? `<span class="small muted">Visits approved: ${esc(String(counts.visits_needed))} · left: ${esc(String(d.visits_left))}</span>` : '';
+  const close = can.close ? `<button class="btn sm quiet" data-act="inst-job-close" data-id="${d.job.id}">Close — no more visits needed</button>` : '';
+  return sec('Visits', (vs.length ? vs.map((v) => visitBlock(d, v)).join('') : `<div class="panel panel-body"><p class="small muted">No visit booked yet.</p></div>`) + (close ? `<div class="row wrap mt-8">${close}</div>` : ''), head);
+}
+const visitOf = (id) => ((S.instJob && S.instJob.visits) || []).find((v) => v.id === Number(id));
+// The fields of Book the visit (5.5), shared by the coordinator's sheet, a move and "Approve and book": engineers with their other visits that day
+function bookFields(d, o) {
+  return `<div class="two"><label class="field"><span>Date</span><input class="input" type="date" name="date" required value="${esc(o.date || localDay())}" data-book-date></label>
+      <div class="two"><label class="field"><span>From</span><input class="input" type="time" name="time_from" value="${esc(o.from || '')}"></label><label class="field"><span>To</span><input class="input" type="time" name="time_to" value="${esc(o.to || '')}"></label></div></div>
+    <label class="field"><span>Expected hours on site</span><input class="input" name="duration_hours" inputmode="decimal" dir="ltr" value="${esc(o.hours != null ? String(o.hours) : '')}"></label>
+    <fieldset class="inst-needs"><legend>Engineers</legend><div class="row wrap">${d.engineers.map((e) => `<label class="check"><input type="checkbox" name="person" value="${e.id}"${(o.people || []).includes(e.id) ? ' checked' : ''}> <bdi>${esc(e.name)}</bdi> <span class="small muted" data-day-count="${e.id}"></span></label>`).join('')}</div></fieldset>
+    <div class="inst-plan-warn" data-book-warn role="status"></div>`;
+}
+const bookBody = (f, data) => ({ date: data.date, time_from: data.time_from || null, time_to: data.time_to || null, duration_hours: data.duration_hours || null,
+  people: [...f.querySelectorAll('[name=person]:checked')].map((x) => Number(x.value)), note: data.note || '' });
+// "Tarek already has 2 visits that day", and the plan's parts not in hand: warnings only (the server says them again when it books)
+async function dayCounts() {
+  const f = $('#modal-root [data-book-date]')?.closest('form'), d = S.instJob; if (!f || !d) return;
+  const date = f.querySelector('[data-book-date]').value, skip = Number(f.dataset.visit || 0);
+  let list = [];
+  try { list = date ? (await api.get(`/api/inst/visits?from=${encodeURIComponent(date)}&to=${encodeURIComponent(date)}`)).visits.filter((v) => v.id !== skip && ['booked', 'on_site'].includes(v.status)) : []; } catch { list = []; }
+  if (!f.isConnected) return;
+  const warn = [], parts = (d.lines || []).filter((l) => l.kind === 'part' && ['to_order', 'ordered', 'unavailable'].includes(l.state));
+  for (const e of d.engineers) {
+    const n = list.filter((v) => v.people.some((p) => p.id === e.id)).length, box = f.querySelector(`[data-day-count="${e.id}"]`);
+    if (box) box.textContent = n ? `· ${n} other visit${n === 1 ? '' : 's'} that day` : '';
+    if (n && f.querySelector(`[name=person][value="${e.id}"]`)?.checked) warn.push(`${e.name.split(/\s+/)[0]} already has ${n} visit${n === 1 ? '' : 's'} that day`);
+  }
+  if (parts.length) warn.unshift(`Parts not in hand: ${parts.map((l) => `${l.text} (${l.state_word.toLowerCase()})`).join(', ')}`);
+  if (d.job.due_by && date > d.job.due_by) warn.push(d.job.due_word ? `Visit date is after ${d.job.due_word}` : 'Visit date is after the due day');
+  const box = f.querySelector('[data-book-warn]'); if (box) box.innerHTML = warn.map((w) => `<p class="inst-warn-line">${esc(w)}</p>`).join('');
+}
+document.addEventListener('change', (ev) => { if (ev.target instanceof Element && ev.target.closest('#modal-root form') && $('#modal-root [data-book-date]')) dayCounts(); });
+function openBookSheet(d, v = null) {
+  const counts = (d.plans || []).find((p) => p.id === d.plan_state.approved_plan_id) || { people: [] }, today = localDay();
+  const o = v ? { date: v.planned_date, from: v.time_from, to: v.time_to, hours: v.duration_hours, people: v.people.map((p) => p.id) }
+    : { date: counts.visit_date && counts.visit_date >= today ? counts.visit_date : today, from: counts.time_from, to: counts.time_to, hours: counts.duration_hours, people: counts.people.map((p) => p.id) };
+  modal(`<h2>${v ? `Move visit ${esc(String(v.seq))}` : 'Book the visit'} · ${esc(d.job.no)}</h2><form data-form="inst-book" data-id="${d.job.id}" data-visit="${v ? v.id : ''}" autocomplete="off">
+    ${v ? '<p class="lead">A new day or time needs a reason; the card then shows how many times it moved. Engineers can be added or swapped until the visit starts.</p>' : `<p class="lead">Filled in from the approved plan; change anything. Warnings never stop the booking.</p>`}
+    ${bookFields(d, o)}
+    <label class="field"><span>${v ? 'Why does it move? (needed for a new day or time)' : 'Note for the engineers (optional)'}</span><input class="input" name="${v ? 'reason' : 'note'}" maxlength="500" dir="auto"></label>
+    ${formActions(v ? 'Save' : 'Book visit')}</form>`, true);
+  dayCounts();
+}
+ACT['inst-book'] = () => { if (S.instJob) openBookSheet(S.instJob); };
+ACT['inst-visit-move'] = (el) => { const v = visitOf(el.dataset.id); if (v) openBookSheet(S.instJob, v); };
+FORM['inst-book'] = async (f, data) => {
+  const body = bookBody(f, data);
+  if (f.dataset.visit) { await api.patch(`/api/inst/visits/${f.dataset.visit}`, { ...body, reason: data.reason || '' }); closeModal(); toast('Visit saved'); reload(); return; }
+  const r = await api.post(`/api/inst/jobs/${f.dataset.id}/visits`, body);
+  closeModal(); toast(['Visit booked', ...(r.warnings || [])].join(' · ')); reload();
+};
+// Start visit (6.7 step 1): the before photos (or why there are none); then the report screen
+ACT['inst-visit-start'] = (el) => {
+  const v = visitOf(el.dataset.id); if (!v) return;
+  modal(`<h2>Start visit ${esc(String(v.seq))} · ${esc(S.instJob.job.no)}</h2><form data-form="inst-visit-start" data-id="${v.id}" data-job="${S.instJob.job.id}" data-clinic="${S.instJob.clinic.id}">
+    ${photoField('before', { max: 8, label: 'Before photos', hint: 'Don\'t photograph patients or patient screens.' })}
+    <label class="field"><span>No before photo? Say why</span><input class="input" name="no_before_reason" maxlength="300" dir="auto" placeholder="Device already opened by someone else"></label>
+    ${formActions('Start visit')}</form>`, true);
+};
+FORM['inst-visit-start'] = async (f, data) => {
+  const photo_ids = await sendPhotos(f, Number(f.dataset.clinic));
+  await api.post(`/api/inst/visits/${f.dataset.id}/start`, { photo_ids, no_before_reason: data.no_before_reason || '', client_created_at: new Date().toISOString() }, formKey(f));
+  closeModal(); toast('On site'); go(`${jobsBase()}?item=${f.dataset.job}&visit=${f.dataset.id}`);
+};
+ACT['inst-ask-move'] = (el) => modal(`<h2>Ask to move the visit</h2><form data-form="inst-ask-move" data-id="${el.dataset.id}"><p class="lead">The coordinator is alerted and decides.</p>
+  <label class="field"><span>Why?</span><textarea class="textarea" name="reason" required maxlength="500" dir="auto"></textarea></label>
+  <label class="field"><span>Suggested date (optional)</span><input class="input" type="date" name="suggested_date"></label>${formActions('Ask the coordinator')}</form>`);
+FORM['inst-ask-move'] = async (f, data) => { await api.post(`/api/inst/visits/${f.dataset.id}/ask-move`, { reason: data.reason, suggested_date: data.suggested_date || null }); closeModal(); toast('The coordinator was asked'); reload(); };
+const COULD_NOT = [['clinic_closed', 'Clinic closed'], ['doctor_absent', 'Doctor not available'], ['no_access', 'No access'], ['parts_missing', 'Parts missing'], ['other', 'Other']];
+ACT['inst-could-not'] = (el) => modal(`<h2>Could not do the visit</h2><form data-form="inst-could-not" data-id="${el.dataset.id}" data-clinic="${S.instJob.clinic.id}"><p class="lead">The job goes back to "Approved — to book" and the coordinator is alerted. It uses up none of the approved visits.</p>
+  <fieldset class="inst-needs"><legend>Why?</legend><div class="row wrap">${COULD_NOT.map(([k, w], i) => `<label class="check"><input type="radio" name="reason" value="${k}"${i === 0 ? ' checked' : ''}> ${esc(w)}</label>`).join('')}</div></fieldset>
+  <label class="field"><span>Note</span><textarea class="textarea" name="note" maxlength="1000" dir="auto"></textarea></label>${photoField('note', { max: 2, label: 'Photo (optional)' })}${formActions('Save')}</form>`, true);
+FORM['inst-could-not'] = async (f, data) => {
+  const photo_ids = await sendPhotos(f, Number(f.dataset.clinic));
+  await api.post(`/api/inst/visits/${f.dataset.id}/could-not`, { reason: data.reason, note: data.note || '', photo_ids, client_created_at: new Date().toISOString() }, formKey(f));
+  closeModal(); toast('Saved: could not do the visit'); reload();
+};
+ACT['inst-visit-cancel'] = (el) => reasonForm('inst-visit-cancel', el.dataset.id, { title: 'Cancel this visit', lead: 'The job goes back to "Approved — to book". The engineers and the caller are told.', label: 'Cancel the visit', cls: 'danger' });
+FORM['inst-visit-cancel'] = async (f, data) => { await api.post(`/api/inst/visits/${f.dataset.id}/cancel`, { reason: data.reason }); closeModal(); toast('Visit cancelled'); reload(); };
+ACT['inst-visit-decide'] = (el) => modal(`<h2>A report that needs your decision</h2><form data-form="inst-visit-decide" data-id="${el.dataset.id}"><p class="lead">The report stays either way. Accept it to record its work on the job and the devices.</p>
+  <fieldset class="inst-needs"><div class="row wrap"><label class="check"><input type="radio" name="decision" value="accept" checked> Accept report</label><label class="check"><input type="radio" name="decision" value="keep_cancelled"> Keep cancelled</label></div></fieldset>
+  <label class="field"><span>Note</span><textarea class="textarea" name="note" maxlength="1000" dir="auto"></textarea></label>${formActions('Save the decision')}</form>`);
+FORM['inst-visit-decide'] = async (f, data) => { await api.post(`/api/inst/visits/${f.dataset.id}/decide`, { decision: data.decision, note: data.note || '' }); closeModal(); toast('Decided'); reload(); };
+ACT['inst-visit-note'] = (el) => modal(`<h2>Note after the visit</h2><form data-form="inst-visit-note" data-id="${el.dataset.id}" data-clinic="${S.instJob.clinic.id}"><p class="lead">The report itself does not change; this note shows under it as "Added after the doctor signed".</p>
+  <label class="field"><span>Note</span><textarea class="textarea" name="note" required maxlength="2000" dir="auto"></textarea></label>${photoField('note', { max: 4, label: 'Photos (optional)' })}${formActions('Add the note')}</form>`, true);
+FORM['inst-visit-note'] = async (f, data) => {
+  const photo_ids = await sendPhotos(f, Number(f.dataset.clinic));
+  await api.post(`/api/inst/visits/${f.dataset.id}/notes`, { note: data.note, photo_ids, client_created_at: new Date().toISOString() }, formKey(f)); closeModal(); toast('Note added'); reload();
+};
+ACT['inst-job-close'] = (el) => reasonForm('inst-job-close', el.dataset.id, { title: 'Close — no more visits needed', lead: 'The job is Done when every visit is signed; otherwise it waits for the sign-off.', label: 'Close the job', reasonLabel: 'Note (for example: back from the agent, working)' });
+FORM['inst-job-close'] = async (f, data) => { await api.post(`/api/inst/jobs/${f.dataset.id}/close`, { note: data.reason }); closeModal(); toast('Closed'); reload(); };
+// "Office to prepare" papers (6.6 item 6): attach the paper to its line (a new file, or one already on the job or its clinic); the line is Ready
+ACT['inst-paper-line'] = async (el) => {
+  const d = S.instJob, l = (d.lines || []).find((x) => x.id === Number(el.dataset.id)); if (!l) return;
+  const have = (await api.get(`/api/inst/papers?entity=job&id=${d.job.id}`)).papers.filter((p) => !p.removed);
+  modal(`<h2>Attach: <span dir="auto">${esc(l.text)}</span></h2><form data-form="inst-paper-line" data-id="${l.id}" data-job="${d.job.id}">
+    ${have.length ? `<div class="list mb-12">${have.map((p) => `<div class="item row between wrap"><span class="inst-row-main"><bdi>${esc(p.title)}</bdi> <span class="small muted">${esc(p.paper_type_label)}</span></span><button class="btn sm" type="button" data-act="inst-paper-pick" data-line="${l.id}" data-link="${p.link_id}">Use this one</button></div>`).join('')}</div>` : ''}
+    ${dropzone('Drop the paper here or click to choose', true)}${formActions('Attach the paper')}</form>`);
+};
+ACT['inst-paper-pick'] = async (el) => { await api.post(`/api/inst/job-lines/${el.dataset.line}/paper`, { link_id: Number(el.dataset.link) }); closeModal(); toast('Paper attached: the line is Ready'); reload(); };
+FORM['inst-paper-line'] = async (f) => {
+  const file = f.querySelector('input[type=file]').files[0]; if (!file) throw new Error('Choose a file.');
+  checkSize(file);
+  const show = (pct, note) => upShow(`${file.name} · ${note || pct + '%'}`, pct);
+  try {
+    if (file.size <= PIECE) await xhrUpload(`/api/inst/files?${new URLSearchParams({ entity: 'job', id: f.dataset.job, paper_type: 'other', line: f.dataset.id })}`, file, show);
+    else {
+      const up = await uploadFile(file, 'file', { kind: 'submission' }, show);
+      try { await api.post('/api/inst/links', { file_id: up.id, entity_type: 'job', entity_id: Number(f.dataset.job), paper_type: 'other', line_id: Number(f.dataset.id) }); }
+      catch (e) { await api.del(`/api/files/${up.id}`).catch(() => {}); throw e; }
+    }
+  } finally { upHide(); }
+  closeModal(); toast('Paper attached: the line is Ready'); reload();
 };
 
 // ---------------------------------------------------------------- Service calls (5.9): Reception's tab
@@ -616,6 +806,7 @@ FORM['inst-plan-install'] = async (f, data) => {
 // ---------------------------------------------------------------- the tabs
 async function jobsTab(dep) {
   const qs = new URLSearchParams(S.baseQ || '');
+  if (qs.get('item') && qs.get('visit') && UI.instVisitReport) return UI.instVisitReport(dep, Number(qs.get('item')), Number(qs.get('visit'))); // the report screen (inst-visit.js)
   if (qs.get('item')) return jobView(dep, Number(qs.get('item')));
   return homeView(dep);
 }
