@@ -155,10 +155,12 @@ export async function book(c, jobId, over = {}) {
 //   reason / note), installed (only these installed), allNotInstalled, checks ('all_ok' or the rows), afterSameAs (the after photo's
 //   bytes), key (the item key)
 export async function report(c, visitId, over = {}) {
-  const v = (await c.req('GET', `/api/inst/visits?id=${visitId}`)).json.visits[0];
+  // reader: who reads the job to build the report (someone who left Installation may still send one but no longer reads the job)
+  const rd = over.reader || c;
+  const v = (await rd.req('GET', `/api/inst/visits?id=${visitId}`)).json.visits[0];
   if (!v) throw new Error('report: no visit ' + visitId);
-  const j = (await c.req('GET', `/api/inst/jobs/${v.job_id}`)).json, f = j.report_form, clinic = j.clinic.id;
-  const { dropAsk, dropDevice, nextService, nextReason, leftOff, planPart, outsidePart, installNoPhoto, notInstalled, reason, note, installed, allNotInstalled, afterSameAs, key, checks, ...rest } = over;
+  const j = (await rd.req('GET', `/api/inst/jobs/${v.job_id}`)).json, f = j.report_form, clinic = j.clinic.id;
+  const { dropAsk, dropDevice, nextService, nextReason, leftOff, planPart, outsidePart, installNoPhoto, notInstalled, reason, note, installed, allNotInstalled, afterSameAs, key, checks, reader, ...rest } = over;
   const before = over.before !== undefined ? over.before : [await photo(c, clinic, 'before')];
   const after = over.after !== undefined ? over.after : [await photo(c, clinic, 'after', { bytes: afterSameAs })];
   let devices = [];

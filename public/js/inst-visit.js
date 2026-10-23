@@ -216,7 +216,9 @@ function firstMissing(form) {
     const res = picked(form, `res_${dv.id}`);
     if (!res) return `Give a result for ${dv.no}.`;
     if (mode === 'install' && res === 'not_installed' && (!val(form, `nir_${dv.id}`) || !val(form, `nin_${dv.id}`))) return `Say why ${dv.no} was not installed.`;
+    if (mode === 'work' && res === 'removed' && !val(form, `note_${dv.id}`)) return `Say why ${dv.no} was removed.`;
     if (mode === 'install' && res === 'installed' && !photoCount(form, `nameplate-${dv.id}`)) return `Add the nameplate photo for ${dv.no}.`;
+    if (mode === 'install' && res === 'installed' && !val(form, `serial_${dv.id}`)) return `Write the serial from the nameplate for ${dv.no}.`;
     const serviced = mode === 'install' ? res === 'installed' : ['working', 'checked_ok', 'fixed', 'temporary'].includes(res);
     if (dv.service_months && serviced) {
       const next = val(form, `next_${dv.id}`);

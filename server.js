@@ -3615,12 +3615,19 @@ function instPhotoJob(r) {
     : r.attached_type === 'check' ? (q.get(`SELECT v.job_id FROM inst_visit_checks c JOIN inst_visits v ON v.id=c.visit_id WHERE c.id=?`, id) || {}).job_id : null;
   return jid ? q.get(`SELECT * FROM inst_jobs WHERE id=?`, jid) || null : null;
 }
+// A person no longer in Installation who was booked on, or went to, a visit at this clinic in the last 14 days (canSendLateReport's
+// 'left_installation'): they may add the photos of the report they are still sending (Task 11 fix round 1 M-6)
+function leftSender(u, clinicId) {
+  if (!u || !u.active || isOversight(u) || !instOn() || u.department_id === instHomeId()) return false;
+  return !!q.get(`SELECT 1 FROM inst_visit_people p JOIN inst_visits v ON v.id=p.visit_id JOIN inst_jobs j ON j.id=v.job_id WHERE p.user_id=? AND p.role IN ('booked','went')
+    AND j.clinic_id=? AND v.planned_date>=?`, u.id, clinicId, localDay(new Date(Date.now() - 14 * 864e5)));
+}
 // instPhotoView(u, row): unattached -> its uploader (while they still have an Installation tool) and oversight; on a device -> engineers and
 // oversight; on a job, visit, check, job event or message -> canSeeJobFull, and Reception only the intake photos it took on its department's
 // calls; a check photo also for canSeeTag on the project. Nobody while the tools are off.
 function instPhotoView(u, r) {
   if (!u || !instOn()) return false;
-  if (r.attached_type == null) return instAdmin(u) || (r.uploaded_by === u.id && (instPhotoPeople(u) || isRec(u)));
+  if (r.attached_type == null) return instAdmin(u) || (r.uploaded_by === u.id && (instPhotoPeople(u) || isRec(u) || leftSender(u, r.clinic_id)));
   if (r.attached_type === 'device') { // review M-1: exactly the device page's rule (Clinics & devices; a voided device for oversight only)
     const dv = q.get(`SELECT voided_at FROM inst_devices WHERE id=?`, r.attached_id);
     return dv ? regAccess(u) && (!dv.voided_at || instAdmin(u)) : instAdmin(u);
@@ -3640,6 +3647,9 @@ const INST_PHOTOS = photoStore({
   table: 'inst_photos', scopeCol: 'clinic_id', scopeParam: 'clinic', target: 'inst_photo', entity: 'inst_photo', removedAction: 'inst_photo_removed', params: INST_PHOTO_PARAMS,
   canUpload(u, clinicId, qp) {
     const full = instPhotoPeople(u);
+    // Task 11 fix round 1 M-6 (ruling): someone who left Installation may still add the photos of the visit report they are sending (the
+    // canSendLateReport 'left_installation' rule: booked on or went to a visit at this clinic in the last 14 days)
+    if (!full && clinicId != null && ['before', 'after', 'nameplate', 'check'].includes(qp.step) && leftSender(u, clinicId)) return clinicForWrite(clinicId).id;
     if (!full && !isRec(u)) forbid(INST_NO_TOOL);
     if (!INST_PHOTO_STEPS.includes(qp.step)) bad('Choose what the photo shows.');
     if (!full && qp.step !== 'intake') forbid('Reception adds photos to a call only.');
@@ -3979,7 +3989,9 @@ const JOB_MOVES = Object.freeze({
   checking: ['new', 'awaiting_approval', 'approved', 'cancelled'],
   awaiting_approval: ['approved', 'scheduled', 'done', 'returned', 'declined', 'checking', 'cancelled'],
   returned: ['awaiting_approval', 'cancelled'],
-  approved: ['scheduled', 'cancelled'],
+  // Task 11 fix round 1 M-4 (ruling): an approved job that already has a done visit (its next visit was cancelled or could not happen) may still
+  // be closed as "No more visits needed" (done when every done visit is signed, else signoff_wait)
+  approved: ['scheduled', 'cancelled', 'done', 'signoff_wait'],
   scheduled: ['scheduled', 'on_site', 'done', 'signoff_wait', 'follow_up', 'approved', 'cancelled'],
   on_site: ['done', 'signoff_wait', 'follow_up', 'approved'],
   signoff_wait: ['done', 'follow_up', 'closed_unsigned'],
@@ -4240,7 +4252,7 @@ function jobFull(u, j) {
       decline: over && j.status === 'new', again: !open, for_caller: j.from_department_id != null, oversee: over,
       plan: writesPlan, first_plan: writesPlan && !j.approved_plan_id, withdraw: !!(waitingPlan && waitingPlan.author_id === u.id),
       lines: (eng || over) && open && !!j.approved_plan_id, order: (eng || over) && open && !!j.approved_plan_id && !!instOrderDept() && deptMods(instHomeId()).includes('requests'),
-      book: over && ['approved', 'follow_up'].includes(j.status) && visitsLeft(j) > 0, close: over && j.status === 'follow_up' },
+      book: over && ['approved', 'follow_up'].includes(j.status) && visitsLeft(j) > 0, close: over && (j.status === 'follow_up' || (j.status === 'approved' && hasDoneVisit(j.id))) },
   };
 }
 // Opening the job page records "opened" for this person's unread notifications of the job and of its plans, bookings, visits and lines
@@ -5330,6 +5342,7 @@ function checklistFor(j) {
 }
 const pointLabel = (c) => `${c.need === 'other' && c.note ? c.note : NEED_WORD[c.need] || c.need}${c.device_id ? ` (${deviceNo(c.device_id)})` : ''}`;
 // A visit counts as signed (4.4: a valid signature, covered by a later one, or a confirmation Setup allows); a job is signed when every done visit is
+const hasDoneVisit = (jobId) => !!q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status='done'`, jobId);
 const jobAllSigned = (jobId) => { const done = q.all(`SELECT id FROM inst_visits WHERE job_id=? AND status='done'`, jobId); return done.length > 0 && done.every((x) => instVisitSignedHere(x.id)); };
 // Requests of the doctor still needing a result: every ask line of the job with no Done result on an earlier done visit (6.7 step 2)
 function asksOpen(j) {
@@ -5337,7 +5350,8 @@ function asksOpen(j) {
   return q.all(`SELECT * FROM inst_job_lines WHERE job_id=? AND kind='ask' ORDER BY sort, id`, j.id).filter((l) => !done.has(l.id));
 }
 // The parts of the approved plan an engineer may quick-pick (the live part lines, not removed and not used up)
-const planPartLines = (j) => q.all(`SELECT * FROM inst_job_lines WHERE job_id=? AND kind='part' AND state NOT IN ('not_needed','used') ORDER BY sort, id`, j.id);
+// (fix round 1 M-8: a line already Used can be picked again on a later visit; validateReport counts it in the plan up to the planned quantity)
+const planPartLines = (j) => q.all(`SELECT * FROM inst_job_lines WHERE job_id=? AND kind='part' AND state<>'not_needed' ORDER BY sort, id`, j.id);
 const dateIn = (v) => { const s = typeof v === 'string' ? westernDigits(v).trim() : ''; return instRealDay(s) ? s : null; };
 const msOf = (s) => { if (!s) return null; const m = /^(\d{4})[:-](\d{2})[:-](\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/.exec(s); if (m) return new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] || 0)).getTime(); const t = Date.parse(s); return Number.isFinite(t) ? t : null; };
 
@@ -5379,11 +5393,13 @@ function validateReport(j, v, b0, u) {
     for (const id of [...jobDevs, ...[...byDev.keys()].filter((x) => !jobDevs.includes(x))]) {
       const x = byDev.get(id), r = x ? x.r : null;
       if (!r || !Object.hasOwn(WORK_RESULTS, r.result)) { err(`Give a result for ${deviceNo(id)}.`); continue; }
+      // fix round 1 M-2 (6.12): Removed needs a reason, and a removed device is never "left switched off" (Removed wins)
+      if (r.result === 'removed' && !str(r.work_note, 1000)) { err(`Say why ${deviceNo(id)} was removed.`); continue; }
       const ns = SERVICED_RESULTS.includes(r.result) ? nextOf(id, x.dv, r) : { next: null, why: '' }; if (!ns) continue;
       let counter = null;
       if (r.counter_value !== undefined && r.counter_value !== null && r.counter_value !== '') { counter = Number(westernDigits(String(r.counter_value))); if (!Number.isFinite(counter) || counter < 0 || counter > 1e9) bad('The counter reading is a number.'); }
       devices.push({ device_id: id, result: r.result, work_note: str(r.work_note, 1000), counter_value: counter, counter_unit: x.dv.counter_kind || null, next_service_date: ns.next,
-        next_service_reason: ns.why, verified_on_site: flag(r.verified_on_site), firmware_after: str(r.firmware_after, 80), left_off_unsafe: flag(r.left_off_unsafe), install_detail: null, not_installed_reason: '', not_installed_note: '' });
+        next_service_reason: ns.why, verified_on_site: flag(r.verified_on_site), firmware_after: str(r.firmware_after, 80), left_off_unsafe: r.result === 'removed' ? 0 : flag(r.left_off_unsafe), install_detail: null, not_installed_reason: '', not_installed_note: '' });
     }
   } else {
     for (const id of jobDevs) {
@@ -5399,6 +5415,7 @@ function validateReport(j, v, b0, u) {
       const inst = r.install && typeof r.install === 'object' ? r.install : {}, pid = int(inst.photo_id);
       if (!pid) { err(`Add the nameplate photo for ${deviceNo(id)}.`); continue; }
       const detail = { photo_id: pid, serial: westernDigits(str(inst.serial, 120)), firmware: str(inst.firmware, 80) };
+      if (!detail.serial) { err(`Write the serial from the nameplate for ${deviceNo(id)}.`); continue; } // fix round 1 M-3 (14.6.7 "the serial as read")
       for (const k of ['power_protection', 'earthing_checked', 'water_source']) {
         const val = inst[k] === undefined || inst[k] === null || inst[k] === '' ? 'unknown' : inst[k];
         if (!DEVICE_ENUMS[k].includes(val)) bad('Choose from the list for ' + k.replace(/_/g, ' ') + '.');
@@ -5486,9 +5503,19 @@ function validateReport(j, v, b0, u) {
     const outside = str(p.outside_reason, 300);
     if (!lineRow && !outside) { err(`Say why this part was not in the plan: ${text}`); continue; }
     if (months && !dev) { err(`Choose the device for the part with a warranty: ${text}`); continue; }
-    parts.push({ job_line_id: lineRow ? lineRow.id : null, part: text, part_no: westernDigits(str(p.part_no, 80)) || (lineRow ? lineRow.part_no : ''), qty, unit, device_id: dev,
-      new_serial: westernDigits(str(p.new_serial, 120)), old_serial: westernDigits(str(p.old_serial, 120)), old_part: oldPart, covered, part_warranty_months: months,
-      in_plan: lineRow ? 1 : 0, outside_reason: lineRow ? '' : outside, note: str(p.note, 500) });
+    // fix round 1 M-8 (ruling): a planned line counts "in the plan" only up to its planned quantity, across every done visit and this report;
+    // beyond that the rest is "not in the plan" (and needs why)
+    let inPlanQty = 0;
+    if (lineRow) {
+      const before = q.get(`SELECT COALESCE(SUM(p.qty),0) n FROM inst_visit_parts p JOIN inst_visits w ON w.id=p.visit_id WHERE p.job_line_id=? AND p.in_plan=1 AND w.status='done' AND w.id<>?`, lineRow.id, v.id).n;
+      const here = parts.filter((x) => x.job_line_id === lineRow.id && x.in_plan).reduce((s, x) => s + x.qty, 0);
+      inPlanQty = Math.max(0, Math.min(qty, (lineRow.qty ?? qty) - before - here));
+      if (inPlanQty < qty && !outside) { err(`Say why this part was not in the plan: ${text} (more than planned)`); continue; }
+    }
+    const row = { part: text, part_no: westernDigits(str(p.part_no, 80)) || (lineRow ? lineRow.part_no : ''), unit, device_id: dev, new_serial: westernDigits(str(p.new_serial, 120)),
+      old_serial: westernDigits(str(p.old_serial, 120)), old_part: oldPart, covered, part_warranty_months: months, note: str(p.note, 500) };
+    if (inPlanQty > 0) parts.push({ ...row, job_line_id: lineRow.id, qty: inPlanQty, in_plan: 1, outside_reason: '' });
+    if (qty - inPlanQty > 0) parts.push({ ...row, job_line_id: null, qty: Math.round((qty - inPlanQty) * 1000) / 1000, in_plan: 0, outside_reason: outside, part_warranty_months: inPlanQty > 0 ? null : months });
   }
   // the outcome: one allowed for the mode (a check visit's is worked out from its checklist), the agent's ticket, the next steps
   let outcome = b.outcome;
@@ -5499,7 +5526,8 @@ function validateReport(j, v, b0, u) {
   if (outcome === 'to_agent' && !ticket) err("Write the agent's ticket number.");
   if (NEXT_STEPS_OUTCOMES.includes(outcome) && !nextSteps) err('Write the next steps.');
   // the sign-off (Task 12) or why the doctor could not sign
-  const signoff = b.signoff && typeof b.signoff === 'object' && !Array.isArray(b.signoff) ? b.signoff : null;
+  // fix round 1 M-1 (ruling): until Task 12 brings the real sign-off, a `signoff` in the body is treated as absent
+  const signoff = null;
   const noSign = Object.hasOwn(NO_SIGN, b.no_sign_reason) ? b.no_sign_reason : '', noSignNote = str(b.no_sign_note, 500);
   if (!signoff && !noSign) err("Get the doctor's sign-off, or say why the doctor could not sign.");
   else if (!signoff && noSign === 'other' && !noSignNote) err('Say why the doctor could not sign.');
@@ -5568,6 +5596,22 @@ function storeReport(j, v, c, u, { status, reason = '', late = 0 }) {
   q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
   return { before_ids: beforeIds, after_ids: afterIds };
 }
+// A report that waits for the coordinator (late, not booked, no longer in Installation; 6.13) is kept as ONE job event 'report_kept' holding
+// the checked report and its sender, with its photos attached to that event. Nothing of it reaches the visit's rows until it is accepted
+// (then storeReport writes it as the sender's), so a booked engineer's own report can still be the visit's report (fix round 1 I-3), and
+// nothing is ever deleted.
+function keepReport(j, v, c, u, { reason, late }) {
+  const t = now();
+  if (!Number(q.run(`UPDATE inst_visits SET status='needs_decision', decision_reason=?, late=?, updated_at=? WHERE id=? AND status=?`, reason, late, t, v.id, v.status).changes)) throw new HttpError(409, 'This visit changed; reload.');
+  const eid = jobEvent(j.id, 'report_kept', { user: u, visit_id: v.id, client_created_at: c.client_reported_at, note: `Visit ${v.seq}: report from ${u.name} kept for the coordinator (${(DECISION_WORD[reason] || reason).toLowerCase()})`,
+    detail: { reporter: u.id, reason, clean: c } });
+  const beforeIds = attachStep(c.before, u, j, 'job_event', eid, 'before'), afterIds = attachStep(c.after, u, j, 'job_event', eid, 'after');
+  for (const r of c.devices) if (r.install_detail) attachStep([r.install_detail.photo_id], u, j, 'job_event', eid, 'nameplate');
+  for (const ch of c.checks) attachStep(ch.photo_ids, u, j, 'job_event', eid, 'check');
+  q.run(`UPDATE inst_jobs SET updated_at=? WHERE id=?`, t, j.id);
+  return { before_ids: beforeIds, after_ids: afterIds };
+}
+const keptReport = (vid) => { const e = q.get(`SELECT * FROM inst_job_events WHERE visit_id=? AND action='report_kept' ORDER BY id DESC LIMIT 1`, vid); if (!e) return null; try { return { id: e.id, created_at: e.created_at, detail: JSON.parse(e.detail) }; } catch { return null; } };
 // applyReport(job, visit, clean, user, mails): every effect of 14.6.7 in the caller's transaction, read from the stored report rows (so the
 // coordinator's later "Accept" applies exactly what was sent). user: the one whose action this is (the reporter, or the coordinator accepting).
 // The sign-off part is Task 12's: no visit is signed here, so a finished job waits for sign-off.
@@ -5586,7 +5630,8 @@ function applyReport(j0, v, _clean, user, mails) {
       if (r.counter_value != null) upd.last_counter = r.counter_value;
       if (r.firmware_after) upd.firmware = r.firmware_after;
       if (r.verified_on_site) Object.assign(upd, { verified_by: reporter.id, verified_at: t, verified_how: 'visit', verified_visit_id: v.id });
-      if (r.result === 'removed') Object.assign(upd, { status: 'removed', status_note: `Removed on ${tag}` });
+      // fix round 1 M-2 (6.12): Removed, with its reason; its open device alert stops (as the status route clears it)
+      if (r.result === 'removed') { Object.assign(upd, { status: 'removed', status_note: `Removed on ${tag}: ${r.work_note}` }); clearMajor('inst_device', dv.id); }
       action = r.result === 'fixed' || r.result === 'temporary' ? 'repaired' : r.result === 'removed' ? 'status' : j.kind === 'service' && SERVICED_RESULTS.includes(r.result) ? 'serviced' : 'checked';
       note = `${WORK_RESULTS[r.result]} on ${tag}${r.work_note ? ': ' + r.work_note : ''}`;
     } else if (mode === 'install' && r.result === 'installed') {
@@ -5863,33 +5908,39 @@ route('POST', '/api/inst/visits/:id/cancel', (ctx) => {
 });
 
 // POST /api/inst/visits/:id/start (canWorkVisit; Idem): {photo_ids (before), no_before_reason, client_created_at}. booked -> on_site, "went".
-// Online, an engineer not booked gets 409 NOT_BOOKED; an offline start from one ({offline:true}, the outbox) is kept for the coordinator.
+// Online, an engineer not booked gets 409 NOT_BOOKED. Fix round 1 I-1 (ruling): an unbooked Start never changes the visit. An offline one
+// (offline:true, the outbox) is honoured only when its sender was booked on this visit at the phone's time (client_created_at) and taken off
+// later (6.13 "re-booked to someone else"): it is kept as a needs-decision arrival (a job event with its photos; the coordinator is told) and
+// the visit stays as it is, so the booked engineer's Start still works.
 route('POST', '/api/inst/visits/:id/start', (ctx) => {
   const u = ctx.user; if (!jobsAccess(u)) forbid(INST_NO_TOOL);
   return idem(ctx, 'inst_visit', () => {
     const v = instVisit(int(ctx.params.id)), j = instJob(v.job_id), b = ctx.body || {}, t = now();
-    const allowed = canWorkVisit(u, v);
-    if (!allowed && !flag(b.offline)) throw new HttpError(409, NOT_BOOKED);
-    if (JOB_FINAL.includes(j.status) && allowed) throw new HttpError(409, 'This job is finished.');
+    const allowed = canWorkVisit(u, v), client = str(b.client_created_at, 40) || null, mails = [];
+    if (!allowed) {
+      const removedAt = (q.get(`SELECT removed_at FROM inst_visit_people WHERE visit_id=? AND user_id=? AND role='booked' AND removed_at IS NOT NULL`, v.id, u.id) || {}).removed_at;
+      const phoneMs = msOf(client);
+      if (!flag(b.offline) || !removedAt || phoneMs == null || phoneMs >= Date.parse(removedAt)) throw new HttpError(409, NOT_BOOKED);
+      photoIdsAtMost(b.photo_ids, 8);
+      const eid = jobEvent(j.id, 'visit_start_kept', { user: u, visit_id: v.id, client_created_at: client, note: `Visit ${v.seq}: started offline by ${u.name}, who had been taken off it — kept for the coordinator` });
+      attachStep((b.photo_ids || []).map(int), u, j, 'job_event', eid, 'before');
+      keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Report needs your decision: ${jobNo(j.id)} visit ${v.seq}`, `${u.name} started it offline after being taken off the visit`, instLink.job(j.id), u.id,
+        { major: true, deferEmail: true, entity: ['inst_visit', v.id] }));
+      return { body: { id: v.id, ok: true, status: v.status, message: KEPT }, after: () => sendLater(mails) };
+    }
+    if (JOB_FINAL.includes(j.status)) throw new HttpError(409, 'This job is finished.');
     if (j.kind === 'site_visit' && j.project_id) liveProject(j.project_id);
     photoIdsAtMost(b.photo_ids, 8);
     const ids = (b.photo_ids || []).map(int), reason = str(b.no_before_reason, 300), minB = Number(instSetting('inst_photo_min_before')) || 1;
     if (ids.length < minB && !reason && !(v.status === 'on_site')) bad(`Add at least ${minB} before photo${minB === 1 ? '' : 's'}, or say why there is none.`);
-    const client = str(b.client_created_at, 40) || null, mails = [];
-    if (!allowed) {
-      // an offline start from someone not booked: kept, and the coordinator decides (6.13)
-      if (!['booked', 'on_site'].includes(v.status)) throw new HttpError(409, `This visit is ${VISIT_WORD[v.status].toLowerCase()}.`);
-      q.run(`UPDATE inst_visits SET status='needs_decision', decision_reason='not_booked', started_by=COALESCE(started_by, ?), started_at=COALESCE(started_at, ?), client_started_at=COALESCE(client_started_at, ?), no_before_reason=?, updated_at=? WHERE id=?`, u.id, t, client, reason, t, v.id);
-    } else if (v.status === 'booked') {
+    if (v.status === 'booked') {
       if (!Number(q.run(`UPDATE inst_visits SET status='on_site', started_by=?, started_at=?, client_started_at=?, no_before_reason=?, updated_at=? WHERE id=? AND status='booked'`, u.id, t, client, reason, t, v.id).changes)) throw new HttpError(409, 'This visit changed; reload.');
       if (j.status === 'scheduled' && !moveJob(j, 'on_site')) throw new HttpError(409, 'This job changed; reload.');
     } else if (v.status !== 'on_site') throw new HttpError(409, `This visit is ${VISIT_WORD[v.status].toLowerCase()}.`);
     q.run(`INSERT OR IGNORE INTO inst_visit_people (visit_id,user_id,role,added_by,added_at) VALUES (?,?,'went',?,?)`, v.id, u.id, u.id, t);
     attachStep(ids, u, j, 'visit', v.id, 'before');
-    jobEvent(j.id, 'visit_started', { user: u, visit_id: v.id, client_created_at: client, note: `Visit ${v.seq}${allowed ? '' : ' — not booked, kept for the coordinator'}` });
-    if (!allowed) keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Report needs your decision: ${jobNo(j.id)} visit ${v.seq}`, DECISION_WORD.not_booked, instLink.job(j.id), u.id,
-      { major: true, deferEmail: true, entity: ['inst_visit', v.id] }));
-    return { body: { id: v.id, ok: true, status: instVisit(v.id).status, ...(allowed ? {} : { message: KEPT }) }, after: () => sendLater(mails) };
+    jobEvent(j.id, 'visit_started', { user: u, visit_id: v.id, client_created_at: client, note: `Visit ${v.seq}` });
+    return { body: { id: v.id, ok: true, status: instVisit(v.id).status }, after: () => sendLater(mails) };
   });
 });
 
@@ -5905,8 +5956,14 @@ route('POST', '/api/inst/visits/:id/report', (ctx) => {
       if (!reason || reason === 'tools_off') forbid(INST_NO_TOOL);
     }
     const mails = [];
+    // M-9 (ruling): a site visit of an archived project, or a voided clinic, takes no report (6.13); a merged clinic gives way to the kept one
+    clinicForWrite(j.clinic_id);
+    if (j.kind === 'site_visit' && j.project_id) liveProject(j.project_id);
+    // a report kept for the coordinator from someone not booked (or no longer in Installation) gives way to the booked engineer's own (I-3)
+    const kept = v.status === 'needs_decision' ? keptReport(v.id) : null;
+    const replaces = !!kept && !reason && !JOB_FINAL.includes(j.status) && ['not_booked', 'left_installation'].includes(v.decision_reason);
     // two reports for one visit: the first counts; this one is kept as a note after signature, with its photos (6.13)
-    if (v.status === 'done' || (v.status === 'needs_decision' && v.reported_at)) {
+    if (v.status === 'done' || (v.status === 'needs_decision' && !replaces)) {
       photoIdsAtMost(b.before, 8); photoIdsAtMost(b.after, 8);
       const eid = jobEvent(j.id, 'note_after_signoff', { user: u, visit_id: v.id, client_created_at: str(b.client_reported_at, 40) || null,
         note: `A second report from ${u.name}${str(b.work_done, 2000) ? ': ' + str(b.work_done, 2000) : ''}`, detail: { second_report: true, outcome: typeof b.outcome === 'string' ? b.outcome.slice(0, 40) : null } });
@@ -5917,15 +5974,24 @@ route('POST', '/api/inst/visits/:id/report', (ctx) => {
     if (errors.length) bad(errors[0]);
     const late = JOB_FINAL.includes(j.status) || !['booked', 'on_site', 'needs_decision'].includes(v.status);
     if (late) reason = 'late';
-    if (reason || v.status === 'needs_decision') {
-      // kept as history: the coordinator accepts it (its effects run then) or keeps the visit cancelled; the report stays either way
-      const r = storeReport(j, v, clean, u, { status: 'needs_decision', reason: reason || v.decision_reason || 'not_booked', late: late ? 1 : 0 });
+    if (reason) {
+      // kept as history (one JSON job event with its photos): the coordinator accepts it (it is written and applied then) or keeps the visit
+      // cancelled; the report stays either way
+      const r = keepReport(j, v, clean, u, { reason, late: late ? 1 : 0 });
       clearMajor('inst_visit', v.id);
-      keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Report needs your decision: ${jobNo(j.id)} visit ${v.seq}`, DECISION_WORD[reason || v.decision_reason] || '', instLink.job(j.id), u.id,
+      keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Report needs your decision: ${jobNo(j.id)} visit ${v.seq}`, DECISION_WORD[reason] || '', instLink.job(j.id), u.id,
         { major: true, deferEmail: true, entity: ['inst_visit', v.id] }));
       return { body: { id: v.id, ok: true, status: 'needs_decision', message: KEPT, ...r }, after: () => sendLater(mails) };
     }
     const r = storeReport(j, v, clean, u, { status: 'done' });
+    if (replaces) {
+      // the waiting report becomes a note after signature (its photos move under the note); its own event stays as history
+      const who = userRow(kept.detail.reporter) || {};
+      const eid = jobEvent(j.id, 'note_after_signoff', { user: who.id ? who : null, visit_id: v.id, note: `The report from ${who.name || 'someone'} (${(DECISION_WORD[v.decision_reason] || '').toLowerCase()}), kept as a note: ${kept.detail.clean.work_done || OUTCOME_WORD[kept.detail.clean.outcome] || ''}`,
+        detail: { superseded_report_event: kept.id } });
+      q.run(`UPDATE inst_photos SET attached_id=? WHERE attached_type='job_event' AND attached_id=?`, eid, kept.id);
+      q.run(`UPDATE inst_visits SET decision_note=?, updated_at=? WHERE id=?`, `Replaced by the report of ${u.name}, booked on the visit`, now(), v.id);
+    }
     applyReport(j, instVisit(v.id), clean, u, mails);
     return { body: { id: v.id, ok: true, status: 'done', job_status: instJob(j.id).status, ...r }, after: () => sendLater(mails) };
   });
@@ -5941,14 +6007,20 @@ route('POST', '/api/inst/visits/:id/decide', (ctx) => {
   tx(() => {
     const v = instVisit(int(ctx.params.id));
     if (v.status !== 'needs_decision') throw new HttpError(409, 'This visit has no report waiting for a decision.');
-    const note = str(b.note, 1000), t = now(), accept = b.decision === 'accept';
-    if (accept && !v.reported_at) throw new HttpError(409, 'The report has not arrived yet.');
-    if (!Number(q.run(`UPDATE inst_visits SET status=?, decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=? AND status='needs_decision'`, accept ? 'done' : 'cancelled', note, u.id, t, t, v.id).changes))
+    const note = str(b.note, 1000), t = now(), accept = b.decision === 'accept', j = instJob(v.job_id);
+    if (accept) {
+      // the kept report (one JSON job event) is written now as the visit's report, by its sender, with its photos, then applied
+      const k = keptReport(v.id); if (!k) throw new HttpError(409, 'The report has not arrived yet.');
+      const reporter = q.get(`SELECT * FROM users WHERE id=?`, k.detail.reporter);
+      q.run(`UPDATE inst_photos SET attached_type=NULL, attached_id=NULL WHERE attached_type='job_event' AND attached_id=?`, k.id);
+      storeReport(j, v, k.detail.clean, reporter, { status: 'done', reason: v.decision_reason, late: v.late });
+      q.run(`UPDATE inst_visits SET decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=?`, note, u.id, t, t, v.id);
+    } else if (!Number(q.run(`UPDATE inst_visits SET status='cancelled', decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=? AND status='needs_decision'`, note, u.id, t, t, v.id).changes))
       throw new HttpError(409, 'This visit changed; reload.');
     clearMajor('inst_visit', v.id);
-    const j = instJob(v.job_id);
     if (accept) applyReport(j, instVisit(v.id), null, u, mails);
-    else if (j.status === 'scheduled' && !q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site')`, j.id)) moveJob(j, 'approved');
+    // I-2: kept cancelled, the job is "Approved — to book" again when no other visit of it is booked or under way (as could-not does)
+    else if (['scheduled', 'on_site'].includes(j.status) && !q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site')`, j.id)) { if (!moveJob(j, 'approved')) throw new HttpError(409, 'This job changed; reload.'); }
     jobEvent(j.id, 'visit_decided', { user: u, visit_id: v.id, note: `Visit ${v.seq}: ${accept ? 'report accepted' : 'kept cancelled'}${note ? ' · ' + note : ''}` });
     log(u, 'inst_visit_decided', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)} visit ${v.seq}: ${b.decision}` });
   });
@@ -5986,7 +6058,7 @@ route('POST', '/api/inst/visits/:id/notes', (ctx) => {
   const u = ctx.user; instJobs(u);
   return idem(ctx, 'inst_visit_note', () => {
     const v = instVisit(int(ctx.params.id)), j = instJob(v.job_id), b = ctx.body || {};
-    if (!['done', 'needs_decision'].includes(v.status) || !v.reported_at) throw new HttpError(409, 'Notes after signature are for a reported visit.');
+    if (!((v.status === 'done' && v.reported_at) || v.status === 'needs_decision')) throw new HttpError(409, 'Notes after signature are for a reported visit.');
     const note = str(b.note, 2000); if (!note) bad('Write the note.');
     photoIdsAtMost(b.photo_ids, 4);
     const eid = jobEvent(j.id, 'note_after_signoff', { user: u, visit_id: v.id, client_created_at: str(b.client_created_at, 40) || null, note });
@@ -6003,7 +6075,8 @@ route('POST', '/api/inst/jobs/:id/close', (ctx) => {
   const mails = [];
   tx(() => {
     const j = instJob(int(ctx.params.id));
-    if (j.status !== 'follow_up') throw new HttpError(409, `Only a job that needs another visit can be closed here; this one is ${JOB_BASE[j.status]}.`);
+    // fix round 1 M-4 (ruling): also an "Approved — to book" job that already has a done visit (its next visit was cancelled or could not happen)
+    if (!(j.status === 'follow_up' || (j.status === 'approved' && hasDoneVisit(j.id)))) throw new HttpError(409, `Only a job that needs another visit can be closed here; this one is ${JOB_BASE[j.status]}.`);
     if (q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site','needs_decision')`, j.id)) throw new HttpError(409, 'A visit of this job is still booked or waiting for a decision.');
     const t = now(), to = jobAllSigned(j.id) ? 'done' : 'signoff_wait';
     if (!moveJob(j, to, { set: { close_note: note, ...(to === 'done' ? { done_at: t } : {}) } })) throw new HttpError(409, 'This job changed; reload.');
@@ -6058,7 +6131,11 @@ function visitOut(u, j, v) {
       .map((e) => ({ id: e.id, note: e.note, by_name: e.by_name || '', created_at: e.created_at, photos: instPhotoList(`p.attached_type='job_event' AND p.attached_id=?`, [e.id]) })),
     can: { start: open && work && v.status === 'booked', report: work && ['booked', 'on_site'].includes(v.status) && open, ask_move: open && eng && booked && v.status === 'booked',
       could_not: open && work && ['booked', 'on_site'].includes(v.status), move: open && over && v.status === 'booked', cancel: open && over && v.status === 'booked' && !v.started_at,
-      decide: over && v.status === 'needs_decision', note: (eng || over) && !!v.reported_at && ['done', 'needs_decision'].includes(v.status), booked } };
+      decide: over && v.status === 'needs_decision', note: (eng || over) && ((v.status === 'done' && !!v.reported_at) || v.status === 'needs_decision'), booked },
+    // the report waiting for the coordinator (one job event until accepted)
+    kept: v.status === 'needs_decision' ? (() => { const k = keptReport(v.id); if (!k) return null; const c = k.detail.clean || {};
+      return { by_name: whoName(k.detail.reporter), at: k.created_at, outcome_word: OUTCOME_WORD[c.outcome] || '', work_done: c.work_done || '', devices: (c.devices || []).length, asks: (c.asks || []).length,
+        photos: instPhotoList(`p.attached_type='job_event' AND p.attached_id=?`, [k.id]) }; })() : null };
 }
 // What the report screen fills itself from (5.6): the mode, the devices with their next service date pre-filled from the interval, the requests
 // still needing a result, the plan's parts to quick-pick, the checklist, the choices and the photo minimums
