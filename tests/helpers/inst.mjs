@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { startDemo } from './demo-server.mjs';
 import { as } from './client.mjs';
 import { withDb } from './db.mjs';
+import { signoffSummary, statementText, handoverDisplay } from '../../public/js/inst-summary.js';
 
 // a 600x200 PNG: the shape of the page's typed-name signature, which is all the server accepts (moved here from tests/tools/compat-1-1.mjs)
 export const SIG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAlgAAADICAYAAAA0n5+2AAAB6ElEQVR4nO3BMQEAAADCoPVPbQhfoAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHgMVDEAAW1GqkEAAAAASUVORK5CYII=';
@@ -162,7 +163,8 @@ export async function report(c, visitId, over = {}) {
   const v = (await rd.req('GET', `/api/inst/visits?id=${visitId}`)).json.visits[0];
   if (!v) throw new Error('report: no visit ' + visitId);
   const j = (await rd.req('GET', `/api/inst/jobs/${v.job_id}`)).json, f = j.report_form, clinic = j.clinic.id;
-  const { dropAsk, dropDevice, nextService, nextReason, leftOff, planPart, outsidePart, installNoPhoto, notInstalled, reason, note, installed, allNotInstalled, afterSameAs, key, checks, reader, ...rest } = over;
+  const { dropAsk, dropDevice, nextService, nextReason, leftOff, planPart, outsidePart, installNoPhoto, notInstalled, reason, note, installed, allNotInstalled, afterSameAs, key, checks, reader,
+    sign, addDevice, askNote, ...rest } = over;
   const before = over.before !== undefined ? over.before : [await photo(c, clinic, 'before')];
   const after = over.after !== undefined ? over.after : [await photo(c, clinic, 'after', { bytes: afterSameAs })];
   let devices = [];
@@ -178,7 +180,7 @@ export async function report(c, visitId, over = {}) {
   if (devices.length && nextService !== undefined) { devices[0].next_service_date = nextService; devices[0].next_service_reason = nextReason === undefined ? '' : nextReason; }
   if (leftOff) for (const dv of devices) if (dv.device_id === leftOff) dv.left_off_unsafe = true;
   if (dropDevice !== undefined) devices.splice(dropDevice, 1);
-  const asks = f.asks.map((a) => ({ line_id: a.id, result: 'done', note: '' }));
+  const asks = f.asks.map((a) => ({ line_id: a.id, result: 'done', note: askNote === undefined ? '' : askNote }));
   if (dropAsk !== undefined) asks.splice(dropAsk, 1);
   const parts = [];
   if (planPart) { const l = f.plan_parts.find((x) => x.line_id === planPart); parts.push({ job_line_id: planPart, part: l ? l.text : 'Part', qty: 1, unit: 'piece', covered: 'warranty' }); }
@@ -188,5 +190,36 @@ export async function report(c, visitId, over = {}) {
   const body = { before, no_before_reason: '', after, devices, checks: pointChecks, asks, new_asks: [], parts, tests: ['works_normally'], work_done: 'Done as planned', findings: '',
     outcome: f.mode === 'install' ? 'installed' : f.mode === 'work' ? 'fixed' : undefined, next_steps: 'Book the next visit', agent_ticket: '', client_visit_day: dayPlus(0),
     no_sign_reason: 'doctor_absent', no_sign_note: '', summary: '', ...rest };
+  // Task 12: a device found on site (the report's "Add a device found here": added to the clinic and the job in one step)
+  if (addDevice) body.new_devices = [{ room: 'Sterilisation', result: 'working', work_note: 'Found on site', next_service_date: dayPlus(300), ...addDevice }];
+  // Task 12: the doctor's sign-off, built the way the hand-over screen builds it (inst-summary.js): the display values it used, the summary the
+  // doctor read and the statement of the visit's kind (with a line per covered earlier visit)
+  if (sign) {
+    const display = { ...handoverDisplay(j, v, body.client_visit_day), ...(sign.displayClinic !== undefined ? { clinic: sign.displayClinic } : {}) };
+    const covers = (sign.covers || []).map((id) => (f.unsigned || []).find((u) => u.id === id) || { id, seq: 0, day: '' });
+    let summary = signoffSummary(body, display);
+    if (sign.tamperSummary) summary = summary.replace('"result":"', '"result":"not ');
+    body.no_sign_reason = ''; body.display = display; body.summary = summary; body.covers = covers.map((x) => x.id);
+    body.signoff = { signer_name: sign.signer_name !== undefined ? sign.signer_name : j.clinic.doctor || 'Dr Hany Fawzy', signer_role: sign.signer_role || 'doctor', signer_reason: sign.signer_reason || '',
+      signature: sign.signature !== undefined ? sign.signature : SIG, statement: sign.statement !== undefined ? sign.statement : statementText(sign.kind || f.statement_kind, 1, covers),
+      statement_version: sign.statement_version || 1, client_signed_at: sign.client_signed_at || new Date().toISOString(), ...(sign.client_shown_at ? { client_shown_at: sign.client_shown_at } : {}) };
+  }
   return c.req('POST', `/api/inst/visits/${visitId}/report`, body, { headers: { 'idempotency-key': key || uuid() } });
+}
+// Task 12: report(c, visit, signed(over)) sends the report with the doctor's typed sign-off. The sign-off keys of `over` (signer_name, signer_role,
+// signer_reason, signature, statement, statement_version, kind: the statement's kind, tamperSummary, displayClinic, covers: earlier unsigned visit
+// ids, client_signed_at, client_shown_at) go to the sign-off; every other key is report()'s own.
+const SIGN_KEYS = ['signer_name', 'signer_role', 'signer_reason', 'signature', 'statement', 'statement_version', 'kind', 'tamperSummary', 'displayClinic', 'covers', 'client_signed_at', 'client_shown_at'];
+export function signed(over = {}) {
+  const sign = {}, rest = {};
+  for (const [k, v] of Object.entries(over)) (SIGN_KEYS.includes(k) ? sign : rest)[k] = v;
+  return { ...rest, sign };
+}
+// Task 12: Sign later (POST /api/inst/visits/:id/signoff) the way the job page sends it: the summary rebuilt from the stored report (the visit's
+// sign_later block), the statement of its kind, the clinic's doctor as the signer unless `over` says otherwise
+export async function signLater(c, visitId, over = {}) {
+  const v = (await c.req('GET', `/api/inst/visits?id=${visitId}`)).json.visits[0];
+  const j = (await c.req('GET', `/api/inst/jobs/${v.job_id}`)).json, jv = (j.visits || []).find((x) => x.id === visitId) || {}, sl = jv.sign_later || {};
+  return c.req('POST', `/api/inst/visits/${visitId}/signoff`, { signer_name: j.clinic.doctor || 'Dr Hany Fawzy', signer_role: 'doctor', signature: SIG,
+    statement: statementText(sl.kind || 'visit', 1, []), statement_version: 1, summary: sl.summary || '', client_signed_at: new Date().toISOString(), ...over }, { headers: { 'idempotency-key': uuid() } });
 }

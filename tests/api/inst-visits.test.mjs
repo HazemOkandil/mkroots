@@ -480,10 +480,11 @@ test('fix round 1 I-3: the booked engineer\'s report replaces a waiting not-book
   assert.equal((await admin.req('POST', `/api/inst/visits/${x.v}/decide`, { decision: 'accept' })).status, 409, 'nothing left to decide');
 });
 
-test('fix round 1 M-1: a `signoff` in the body counts as absent until Task 12', async () => {
+test('fix round 1 M-1 (since Task 12 a `signoff` is checked): an empty one is refused, nothing written', async () => {
   const x = await bookedJob();
   const r = await report(t1, x.v, { signoff: {}, no_sign_reason: '' });
-  assert.deepEqual([r.status, r.json.error], [400, "Get the doctor's sign-off, or say why the doctor could not sign."]);
+  assert.deepEqual([r.status, r.json.error], [400, "The signer's name must be 2 to 120 characters."]);
+  assert.equal(visit(x.v).status, 'booked');
 });
 
 test('fix round 1 M-2: Removed needs a reason, wins over "left switched off" and sends no unsafe alert', async () => {

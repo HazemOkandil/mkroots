@@ -2246,6 +2246,9 @@ CREATE TABLE IF NOT EXISTS inst_import_rows (import_id INTEGER NOT NULL REFERENC
 CREATE TABLE IF NOT EXISTS inst_import_layouts (id INTEGER PRIMARY KEY, header_key TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
   mapping TEXT NOT NULL, options TEXT, active INTEGER NOT NULL DEFAULT 1, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, used_at TEXT);
 `);
+// Task 12 (14.6.8 "the stored display values"): the display values the phone showed the doctor (clinic name, device labels and serials, D-numbers,
+// engineers, the visit's day), kept with the sign-off so Sign later rebuilds the same words. Nullable (Global Constraints).
+addCol('inst_signoffs', 'display', 'TEXT');
 
 // ---- 4.5 constants. A device category: [key, label, default service interval in months (null = none), default site needs, counter, X-ray].
 const INST_CATEGORIES = [
@@ -3639,10 +3642,9 @@ function instPhotoView(u, r) {
   if (r.attached_type === 'check') { const p = r.project_id || j.project_id ? q.get(`SELECT * FROM projects WHERE id=?`, r.project_id || j.project_id) : null; return !!p && canSeeTag(u, p); }
   return false;
 }
-// A visit that counts as signed (4.4), for the CEO's note when the coordinator removes one of its photos. Task 13 owns the full rule
-// (which ways of signing Setup allows); here any of the four marks counts.
-const instVisitSignedHere = (visitId) => !!q.get(`SELECT 1 FROM inst_signoffs WHERE visit_id=? AND ((signature IS NOT NULL AND signature<>'') OR covered_by IS NOT NULL
-  OR site_confirm_user_id IS NOT NULL OR phone_confirm_at IS NOT NULL)`, visitId);
+// Task 12 replaced Task 8's stand-in: a photo of a signed visit (visitSigned, the sign-off rule of 4.4 with Q6's doctor only), whether it is a
+// before, after or nameplate photo of the visit or the photo of one of its site points, tells the CEO when it is removed.
+const photoVisitId = (r) => (r.attached_type === 'visit' ? r.attached_id : r.attached_type === 'check' ? (q.get(`SELECT visit_id FROM inst_visit_checks WHERE id=?`, r.attached_id) || {}).visit_id : null);
 const INST_PHOTOS = photoStore({
   table: 'inst_photos', scopeCol: 'clinic_id', scopeParam: 'clinic', target: 'inst_photo', entity: 'inst_photo', removedAction: 'inst_photo_removed', params: INST_PHOTO_PARAMS,
   canUpload(u, clinicId, qp) {
@@ -3667,8 +3669,9 @@ const INST_PHOTOS = photoStore({
   }),
   // a photo of a signed visit removed: the CEO is told (spec 4.8)
   afterDelete(r, u, reason, mails) {
-    if (r.attached_type !== 'visit' || !instVisitSignedHere(r.attached_id)) return;
-    const v = q.get(`SELECT job_id FROM inst_visits WHERE id=?`, r.attached_id);
+    const vid = photoVisitId(r);
+    if (!vid || !visitSigned(vid)) return;
+    const v = q.get(`SELECT job_id FROM inst_visits WHERE id=?`, vid);
     const ceos = q.all(`SELECT id FROM users WHERE active=1 AND role='ceo'`).map((x) => x.id);
     const m = instNotify(ceos, 'inst_visit', `${u.name} removed a photo from a signed visit (${jobNo(v.job_id)})`, reason, instLink.job(v.job_id), u.id, { deferEmail: true, entity: ['inst_job', v.job_id] });
     if (typeof m === 'function') mails.push(m);
@@ -4252,7 +4255,10 @@ function jobFull(u, j) {
       decline: over && j.status === 'new', again: !open, for_caller: j.from_department_id != null, oversee: over,
       plan: writesPlan, first_plan: writesPlan && !j.approved_plan_id, withdraw: !!(waitingPlan && waitingPlan.author_id === u.id),
       lines: (eng || over) && open && !!j.approved_plan_id, order: (eng || over) && open && !!j.approved_plan_id && !!instOrderDept() && deptMods(instHomeId()).includes('requests'),
-      book: over && ['approved', 'follow_up'].includes(j.status) && visitsLeft(j) > 0, close: over && (j.status === 'follow_up' || (j.status === 'approved' && hasDoneVisit(j.id))) },
+      book: over && ['approved', 'follow_up'].includes(j.status) && visitsLeft(j) > 0, close: over && (j.status === 'follow_up' || (j.status === 'approved' && hasDoneVisit(j.id))),
+      // Task 12 (Q13 a): Close — not signed, on a job waiting for sign-off, for the coordinator or the CEO (the CEO only when Setup says so)
+      close_unsigned: over && j.status === 'signoff_wait' && (instSetting('inst_close_unsigned_by') !== 'ceo' || u.role === 'ceo') },
+    unsigned_reasons: Object.entries(UNSIGNED_WORD),
   };
 }
 // Opening the job page records "opened" for this person's unread notifications of the job and of its plans, bookings, visits and lines
@@ -5314,6 +5320,214 @@ const DECISION_WORD = { late: 'The job was finished or cancelled meanwhile', con
 const STATEMENT_KIND = { work: 'visit', check: 'site', install: 'handover' };
 const NOT_BOOKED = 'You are not booked on this visit — ask the coordinator to add you';
 const KEPT = 'Kept as history — the coordinator will look at it';
+
+// ---- Task 12: the doctor's sign-off (4.4 inst_signoffs, 4.5, 5.7, 6.8, 14.6.8). Owner's answer Q6: the doctor only. No stand-in role, no site
+// engineer's confirmation and no phone confirmation exist: signer_role is always 'doctor'. A visit counts as signed when its row holds a valid
+// typed signature, or a later visit's signature covers it.
+// INST-SUMMARY-START
+// 4.5 the sign-off statements: a versioned list, newest first; the server accepts any listed version of the right kind (an older cached app never
+// loses a doctor's signature). kind: visit (repairs, services, warranty checks, other jobs), site (a check site visit), handover (installations).
+const INST_SIGNOFF_STATEMENTS = Object.freeze([
+  { version: 1, kind: 'visit', en: 'I confirm that the work described above was carried out at my clinic today.', ar: 'أؤكد أن العمل الموضح أعلاه قد تم تنفيذه في عيادتي اليوم.' },
+  { version: 1, kind: 'site', en: 'I confirm that the checks described above were carried out at this site today.', ar: 'أؤكد أن الفحوصات الموضحة أعلاه قد تمت في هذا الموقع اليوم.' },
+  { version: 1, kind: 'handover', en: 'I confirm that the devices listed above as installed were installed and handed over to my clinic today.',
+    ar: 'أؤكد أن الأجهزة المذكورة أعلاه على أنها مركبة قد تم تركيبها وتسليمها لعيادتي اليوم.' },
+]);
+const signoffDmy = (day) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day ?? '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
+// statementText(kind, version, covers [{seq, day}]): the English line, the Arabic line, then one pair of lines per earlier visit it also confirms;
+// '' for a version or kind that is not listed
+const statementText = (kind, version, covers = []) => {
+  const s = INST_SIGNOFF_STATEMENTS.find((x) => x.kind === kind && x.version === Number(version));
+  if (!s) return '';
+  return s.en + '\n' + s.ar + (Array.isArray(covers) ? covers : []).map((c) => `\nThis also confirms visit ${c.seq} of ${signoffDmy(c.day)} shown above.\nويشمل هذا التأكيد أيضاً الزيارة ${c.seq} بتاريخ ${signoffDmy(c.day)} الموضحة أعلاه.`).join('');
+};
+// canonical JSON: keys sorted at every level, no whitespace
+const signoffCanon = (v) => (Array.isArray(v) ? `[${v.map(signoffCanon).join(',')}]`
+  : v && typeof v === 'object' ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${signoffCanon(v[k])}`).join(',')}}` : JSON.stringify(v === undefined ? null : v));
+// signoffSummary(report, display) -> the canonical JSON of 14.6.8: {v, job, visit, clinic, day, engineers, devices:[{ref, label, serial, result, note}],
+// parts:[{part, qty, unit, in_plan}], asks:[{ref, text, result, note}], checks:[{ref, need, result, note, location}], outcome,
+// next_service:[{ref, date}], photos:{before, after, gallery}}. ref: the D-number or the job-line id; the phone's client_key for what was added on site.
+const signoffSummary = (report, display) => {
+  const r = report && typeof report === 'object' ? report : {}, d = display && typeof display === 'object' ? display : {};
+  const t = (s) => cleanName(s === undefined || s === null ? '' : String(s)), list = (x) => (Array.isArray(x) ? x.filter((o) => o !== null && o !== undefined) : []);
+  const devs = d.devices && typeof d.devices === 'object' ? d.devices : {}, askText = d.asks && typeof d.asks === 'object' ? d.asks : {};
+  const refOf = (id) => t((devs[id] || {}).ref) || `D-${id}`;
+  const devices = [], next = [];
+  for (const x of list(r.devices)) {
+    if (typeof x !== 'object') continue;
+    const k = String(x.device_id), dd = devs[k] || {}, inst = x.install && typeof x.install === 'object' ? x.install : null, ref = refOf(k);
+    devices.push({ ref, label: t(dd.label), serial: t(inst && inst.serial ? inst.serial : dd.serial), result: t(x.result), note: t(x.work_note || x.not_installed_note) });
+    if (x.next_service_date) next.push({ ref, date: t(x.next_service_date) });
+  }
+  for (const x of list(r.new_devices)) {
+    if (typeof x !== 'object') continue;
+    const ref = t(x.client_key);
+    devices.push({ ref, label: t(`${x.brand || ''} ${x.model || ''}`), serial: t(x.serial), result: t(x.result), note: t(x.work_note) });
+    if (x.next_service_date) next.push({ ref, date: t(x.next_service_date) });
+  }
+  const parts = list(r.parts).filter((p) => typeof p === 'object').map((p) => {
+    const n = Number(p.qty === undefined || p.qty === null || p.qty === '' ? 1 : p.qty);
+    return { part: t(p.part), qty: Number.isFinite(n) ? n : 0, unit: t(p.unit) || 'piece', in_plan: p.job_line_id !== undefined && p.job_line_id !== null && p.job_line_id !== '' };
+  });
+  const asks = [...list(r.asks).filter((a) => typeof a === 'object').map((a) => ({ ref: String(a.line_id), text: t(askText[a.line_id]), result: t(a.result), note: t(a.note) })),
+    ...list(r.new_asks).filter((a) => typeof a === 'object').map((a, i) => ({ ref: t(a.client_key) || `new-${i + 1}`, text: t(a.text), result: t(a.result), note: t(a.note) }))];
+  const checks = list(r.checks).filter((x) => typeof x === 'object').map((x) => ({ ref: x.device_id ? refOf(String(x.device_id)) : '', need: t(x.need), result: t(x.result), note: t(x.note), location: t(x.location) }));
+  const outcome = t(r.outcome) || (checks.length ? (checks.some((x) => x.result === 'needs_fix') ? 'points_to_fix' : 'checked_ok') : '');
+  const ids = [...list(r.before), ...list(r.after)].map(String), gallery = list(d.gallery).map(String).filter((id) => ids.includes(id)).length;
+  return signoffCanon({ v: 1, job: t(d.job), visit: Number(d.visit) || 0, clinic: t(d.clinic), day: t(d.day), engineers: list(d.engineers).map(t), devices, parts, asks, checks, outcome,
+    next_service: next, photos: { before: list(r.before).length, after: list(r.after).length, gallery } });
+};
+// the soft "is this the doctor on file?" key (5.7, 14.6.8 step 5): nameKey without punctuation and without a title (Dr, Doctor, Prof, د., دكتور…)
+const DOC_TITLES = new Set(['dr', 'doctor', 'prof', 'professor', 'د', 'دكتور', 'دكتوره', 'الدكتور', 'الدكتوره', 'ا', 'ا.د']);
+const docKey = (s) => nameKey(s).replace(/[.,'"()\-–—_/]/g, ' ').split(' ').filter((w) => w && !DOC_TITLES.has(w)).join(' ');
+// INST-SUMMARY-END
+const SIGN_WORD = { name_mismatch: 'Not the doctor on file', signed_later: 'Signed later', late_report: 'Report arrived more than a day after the visit',
+  fast_report: 'Report finished within 15 minutes of the start', drift: 'Details changed since the doctor signed', same_name: 'The same signer name at three or more clinics',
+  fast_sign: 'Signed within seconds of the hand-over screen opening', summary_mismatch: 'The signed summary does not match the report', signer_is_user: 'The signer is a Roots user' };
+const FAST_REPORT_MS = 15 * 60e3, FAST_SIGN_MS = 15e3, SAME_NAME_CLINICS = 3;
+// countsAsSigned(row) (4.4, doctor only): the row holds a valid typed signature, or a later visit's signature covers it
+const countsAsSigned = (s) => !!s && ((typeof s.signature === 'string' && validSig(s.signature)) || s.covered_by != null);
+const visitSigned = (vid) => countsAsSigned(q.get(`SELECT signature, covered_by FROM inst_signoffs WHERE visit_id=?`, vid));
+// jobSignedOut(jobId): the job has done visits and every one of them counts as signed (a job is Done only then)
+const jobSignedOut = (jobId) => { const done = q.all(`SELECT id FROM inst_visits WHERE job_id=? AND status='done'`, jobId); return done.length > 0 && done.every((x) => visitSigned(x.id)); };
+const statementKind = (j) => STATEMENT_KIND[visitMode(j)];
+// The register's display values for a visit (Sign later, earlier unsigned visits): clinic, D-numbers with labels and serials, request texts,
+// the engineers who went, the visit's day, the gallery photos of its report
+function registerDisplay(j, v) {
+  const cats = instCategories(), cl = clinicById(j.clinic_id) || {};
+  const devices = {};
+  for (const r of q.all(`SELECT device_id FROM inst_visit_devices WHERE visit_id=? ORDER BY id`, v.id)) {
+    const dv = deviceById(r.device_id) || {};
+    devices[String(r.device_id)] = { ref: deviceNo(r.device_id), label: [(cats.get(dv.category) || {}).label || dv.category, `${dv.brand || ''} ${dv.model || ''}`.trim()].filter(Boolean).join(' · '), serial: dv.serial || '' };
+  }
+  const asks = Object.fromEntries(q.all(`SELECT a.line_id, l.text FROM inst_visit_asks a JOIN inst_job_lines l ON l.id=a.line_id WHERE a.visit_id=?`, v.id).map((a) => [String(a.line_id), a.text]));
+  const went = visitPeople(v.id, 'went'), people = went.length ? went : visitPeople(v.id);
+  const gallery = q.all(`SELECT id FROM inst_photos WHERE attached_type='visit' AND attached_id=? AND step IN ('before','after') AND source='gallery' AND deleted_at IS NULL`, v.id).map((p) => p.id);
+  return { job: jobNo(j.id), visit: v.seq, clinic: cl.name || '', day: v.visit_day || '', engineers: people.map((p) => p.name), devices, asks, gallery };
+}
+// the display values kept with the sign-off row (what the phone showed), over the register's for anything they did not hold
+function storedDisplay(j, v, row) {
+  const reg = registerDisplay(j, v);
+  let st = null; try { st = row && row.display ? JSON.parse(row.display) : null; } catch { st = null; }
+  if (!st || typeof st !== 'object') return reg;
+  return { ...reg, ...['clinic', 'engineers'].reduce((o, k) => (st[k] !== undefined ? { ...o, [k]: st[k] } : o), {}), devices: { ...reg.devices, ...(st.devices || {}) }, asks: { ...reg.asks, ...(st.asks || {}) } };
+}
+// The stored report of a done visit, in the shape the phone sends (so signoffSummary reads it the same way)
+function storedReport(v) {
+  const photos = (step) => q.all(`SELECT id FROM inst_photos WHERE attached_type='visit' AND attached_id=? AND step=? AND deleted_at IS NULL ORDER BY id`, v.id, step).map((p) => p.id);
+  return { before: photos('before'), after: photos('after'), outcome: v.outcome,
+    devices: q.all(`SELECT * FROM inst_visit_devices WHERE visit_id=? ORDER BY id`, v.id).map((r) => {
+      let inst = null; try { inst = r.install_detail ? JSON.parse(r.install_detail) : null; } catch { inst = null; }
+      return { device_id: r.device_id, result: r.result, work_note: r.work_note, not_installed_note: r.not_installed_reason, next_service_date: r.next_service_date, ...(inst ? { install: { serial: inst.serial } } : {}) };
+    }),
+    parts: q.all(`SELECT * FROM inst_visit_parts WHERE visit_id=? ORDER BY id`, v.id).map((p) => ({ part: p.part, qty: p.qty, unit: p.unit, job_line_id: p.in_plan ? p.job_line_id : null })),
+    asks: q.all(`SELECT a.* FROM inst_visit_asks a JOIN inst_job_lines l ON l.id=a.line_id WHERE a.visit_id=? ORDER BY l.sort, l.id`, v.id).map((a) => ({ line_id: a.line_id, result: a.result, note: a.note })),
+    checks: q.all(`SELECT * FROM inst_visit_checks WHERE visit_id=? ORDER BY id`, v.id).map((c) => ({ device_id: c.device_id, need: c.need, result: c.result, note: c.note, location: c.location })) };
+}
+// The summary of a done visit rebuilt from what Roots stored (Sign later; the earlier unsigned visits on a later hand-over screen)
+const storedSummary = (j, v) => signoffSummary(storedReport(v), storedDisplay(j, v, q.get(`SELECT display FROM inst_signoffs WHERE visit_id=?`, v.id)));
+// The earlier visits of a job still waiting for a sign-off (done, not signed, not covered), oldest first: a later hand-over screen shows each one
+const unsignedVisits = (j, beforeSeq = Infinity) => q.all(`SELECT * FROM inst_visits WHERE job_id=? AND status='done' ORDER BY seq`, j.id).filter((w) => w.seq < beforeSeq && !visitSigned(w.id));
+// The covers of a report: earlier done visits of this job, not signed, each shown on the hand-over screen -> [{id, seq, day}] by seq
+function readCovers(j, v, list) {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list) || list.length > 10) bad('An earlier visit shown to the doctor is not waiting for sign-off. Reload.');
+  const open = new Map(unsignedVisits(j, v.seq).map((w) => [w.id, w])), out = [];
+  for (const x of list) {
+    const w = open.get(int(x));
+    if (!w || out.some((o) => o.id === w.id)) bad('An earlier visit shown to the doctor is not waiting for sign-off. Reload.');
+    out.push({ id: w.id, seq: w.seq, day: w.visit_day || w.planned_date });
+  }
+  return out.sort((a, b) => a.seq - b.seq);
+}
+// The signer, the drawing and the statement (14.6.8 step 4; doctor only): a 400 for anything the phone should have caught first
+function checkSigner(s, kind, covers) {
+  const name = cleanName(typeof s.signer_name === 'string' ? s.signer_name : '');
+  if (name.length < 2 || name.length > 120) bad("The signer's name must be 2 to 120 characters.");
+  if (s.signer_role !== 'doctor') bad('Only the doctor signs (Setup).');
+  const sig = typeof s.signature === 'string' ? s.signature : '';
+  if (!typedSigOk(sig)) bad('The signature could not be read.');
+  const stmt = typeof s.statement === 'string' ? s.statement.replace(/\r\n/g, '\n') : '';
+  const mine = INST_SIGNOFF_STATEMENTS.find((x) => x.kind === kind && statementText(kind, x.version, covers) === stmt);
+  if (!mine) {
+    if (INST_SIGNOFF_STATEMENTS.some((x) => x.kind !== kind && statementText(x.kind, x.version, covers) === stmt)) bad('This statement is for another kind of visit.');
+    bad('The statement is not one Roots knows.');
+  }
+  return { name, sig, stmt, version: mine.version };
+}
+const signerIsUser = (name) => { const k = nameKey(name); return !!k && q.all(`SELECT name FROM users WHERE active=1`).some((x) => nameKey(x.name) === k); };
+// name_matches: the soft check against the clinic's and the project's doctor (null when neither has a doctor on file)
+function nameMatches(j, name) {
+  const docs = [(clinicById(j.clinic_id) || {}).doctor, j.project_id ? (q.get(`SELECT doctor FROM projects WHERE id=?`, j.project_id) || {}).doctor : ''].map(docKey).filter(Boolean);
+  if (!docs.length) return null;
+  return docs.includes(docKey(name)) ? 1 : 0;
+}
+// the second-look checks (6.8 step 5, 12.4 risk 5): never a block, a reason for the board's "Sign-offs to check"
+function signoffChecks(j, v, { name, matches, later = false, day, startedAt, reportedAt, shownAt, signedAt, drift }) {
+  const out = [];
+  if (matches === 0) out.push('name_mismatch');
+  if (later) out.push('signed_later');
+  if (day && localDay() > addDays(day, 1)) out.push('late_report');
+  const a = msOf(startedAt), b = msOf(reportedAt);
+  if (a != null && b != null && b - a < FAST_REPORT_MS) out.push('fast_report');
+  if (drift) out.push('drift');
+  const key = nameKey(name), clinics = new Set([j.clinic_id]);
+  for (const r of q.all(`SELECT s.signer_name, jj.clinic_id FROM inst_signoffs s JOIN inst_visits w ON w.id=s.visit_id JOIN inst_jobs jj ON jj.id=w.job_id
+    WHERE s.signature IS NOT NULL AND s.signature<>'' AND s.visit_id<>? AND s.signed_at>=?`, v.id, new Date(Date.now() - 365 * 864e5).toISOString())) if (nameKey(r.signer_name) === key) clinics.add(r.clinic_id);
+  if (clinics.size >= SAME_NAME_CLINICS) out.push('same_name');
+  const x = msOf(shownAt), y = msOf(signedAt);
+  if (x != null && y != null && y >= x && y - x < FAST_SIGN_MS) out.push('fast_sign');
+  return out;
+}
+// drift (14.6.8 step 3): display values that differ from the register when the report arrived; never a refusal
+function signoffDrift(j, display) {
+  const out = [], cl = clinicById(j.clinic_id) || {}, t = (s) => cleanName(s == null ? '' : String(s));
+  if (display.clinic !== undefined && t(display.clinic) !== t(cl.name)) out.push(`clinic name: ${t(display.clinic)} → ${t(cl.name)}`);
+  for (const [id, dd] of Object.entries(display.devices && typeof display.devices === 'object' ? display.devices : {})) {
+    const dv = deviceById(int(id)); if (!dv || !dd || typeof dd !== 'object') continue;
+    if (dd.serial !== undefined && t(dd.serial) !== t(dv.serial)) out.push(`serial of ${deviceNo(dv.id)}: ${t(dd.serial) || '—'} → ${t(dv.serial) || '—'}`);
+  }
+  return out.length ? out.join('; ') : null;
+}
+// checkSignoff(job, visit, body, user, {day}) -> { row, decision_reason, covers } (14.6.8 server steps 1-6). row: the inst_signoffs columns of a
+// counted signature; decision_reason: 'summary_mismatch' or 'signer_is_user' (stored, the visit goes to the coordinator, the signature does not count).
+function checkSignoff(j, v, b, u, { day } = {}) {
+  const s = b.signoff, kind = statementKind(j);
+  const covers = readCovers(j, v, b.covers);
+  const { name, sig, stmt, version } = checkSigner(s, kind, covers);
+  const display = b.display && typeof b.display === 'object' && !Array.isArray(b.display) ? b.display : {};
+  const summary = typeof b.summary === 'string' ? b.summary : '';
+  let decision = signoffSummary(b, display) === summary && summary ? null : 'summary_mismatch';
+  if (!decision && signerIsUser(name)) decision = 'signer_is_user';
+  const drift = signoffDrift(j, display), matches = nameMatches(j, name);
+  const checks = signoffChecks(j, v, { name, matches, day, startedAt: str(b.client_started_at, 40) || v.client_started_at, reportedAt: str(b.client_reported_at, 40), shownAt: str(s.client_shown_at, 40),
+    signedAt: str(s.client_signed_at, 40), drift });
+  if (decision) checks.push(decision);
+  const dj = JSON.stringify(display);
+  const row = { statement_kind: kind, statement_version: version, statement: stmt, signer_name: name, signer_role: 'doctor', signature: sig, summary: summary.slice(0, 100000),
+    summary_hash: crypto.createHash('sha256').update(summary).digest('hex'), drift, checks: JSON.stringify(checks), name_matches: matches, remark: str(s.remark, 500),
+    client_signed_at: str(s.client_signed_at, 40) || null, covers: covers.length ? JSON.stringify(covers.map((c) => c.id)) : null, display: dj.length <= 100000 ? dj : null };
+  return { row, decision_reason: decision, covers };
+}
+// startHandoverWarranties(job, visit, day, user): the hand-over was signed (on the visit, by Sign later, or covered by a later visit's sign-off):
+// each device installed on the visit gets its handover date, and its handover-based warranties start (6.7 "Installs", 7.1). Never by close-unsigned.
+function startHandoverWarranties(j, v, day, user) {
+  if (visitMode(j) !== 'install') return;
+  const tag = `${jobNo(j.id)} visit ${v.seq}`, ev = { job_id: j.id, visit_id: v.id, user, source: 'visit', event_date: day };
+  for (const r of q.all(`SELECT device_id FROM inst_visit_devices WHERE visit_id=? AND result='installed' ORDER BY id`, v.id)) {
+    const dv = deviceById(r.device_id); if (!dv || dv.voided_at) continue;
+    if (dv.handover_date !== day) {
+      updateRow('inst_devices', dv.id, { handover_date: day, updated_by: user ? user.id : null, updated_at: stampAfter(dv.updated_at) });
+      deviceEvent(dv.id, 'edited', { ...ev, note: `Handed over on ${tag} (the doctor signed)`, detail: diffOf(dv, { ...dv, handover_date: day }, ['handover_date']) });
+    }
+    for (const w of q.all(`SELECT * FROM inst_warranties WHERE device_id=? AND status='active' AND basis='handover' ORDER BY id`, dv.id)) {
+      const end = w.months ? warrantyEnd(day, w.months) : w.end_date;
+      if (w.start_date === day && w.end_date === end) continue;
+      q.run(`UPDATE inst_warranties SET start_date=?, end_date=?, updated_by=?, updated_at=? WHERE id=?`, day, end, user ? user.id : null, stampAfter(w.updated_at), w.id);
+      deviceEvent(dv.id, 'warranty_started', { ...ev, note: `Warranty started ${fmtDay(day)}${end ? `, ends ${fmtDay(end)}` : ''} (handed over on ${tag})`, detail: { warranty_id: w.id, ...diffOf(w, { start_date: day, end_date: end }, ['start_date', 'end_date']) } });
+    }
+  }
+}
 const instVisit = (id) => (id ? q.get(`SELECT * FROM inst_visits WHERE id=?`, id) : null) || notFound('Visit not found.');
 // the people of a visit: role 'booked' (the coordinator's choice) or 'went' (who arrived and reported), in the order they were added
 const visitPeople = (vid, role = 'booked') => q.all(`SELECT p.user_id AS id, u.name FROM inst_visit_people p JOIN users u ON u.id=p.user_id WHERE p.visit_id=? AND p.role=? AND p.removed_at IS NULL
@@ -5341,9 +5555,8 @@ function checklistFor(j) {
   return out;
 }
 const pointLabel = (c) => `${c.need === 'other' && c.note ? c.note : NEED_WORD[c.need] || c.need}${c.device_id ? ` (${deviceNo(c.device_id)})` : ''}`;
-// A visit counts as signed (4.4: a valid signature, covered by a later one, or a confirmation Setup allows); a job is signed when every done visit is
+// (a job is signed when every done visit is: jobSignedOut, with the sign-off code above)
 const hasDoneVisit = (jobId) => !!q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status='done'`, jobId);
-const jobAllSigned = (jobId) => { const done = q.all(`SELECT id FROM inst_visits WHERE job_id=? AND status='done'`, jobId); return done.length > 0 && done.every((x) => instVisitSignedHere(x.id)); };
 // Requests of the doctor still needing a result: every ask line of the job with no Done result on an earlier done visit (6.7 step 2)
 function asksOpen(j) {
   const done = new Set(q.all(`SELECT a.line_id FROM inst_visit_asks a JOIN inst_visits w ON w.id=a.visit_id WHERE w.job_id=? AND w.status='done' AND a.result='done'`, j.id).map((r) => r.line_id));
@@ -5401,7 +5614,36 @@ function validateReport(j, v, b0, u) {
       devices.push({ device_id: id, result: r.result, work_note: str(r.work_note, 1000), counter_value: counter, counter_unit: x.dv.counter_kind || null, next_service_date: ns.next,
         next_service_reason: ns.why, verified_on_site: flag(r.verified_on_site), firmware_after: str(r.firmware_after, 80), left_off_unsafe: r.result === 'removed' ? 0 : flag(r.left_off_unsafe), install_detail: null, not_installed_reason: '', not_installed_note: '' });
     }
-  } else {
+  }
+  // Task 12 (Task 11 carry): "Add a device found here". A device found on site goes to the clinic and to this job in one step, by the rules of
+  // Add device (validateDevice), with its result from this visit; its client_key is the summary's ref. A serial already in the register is a flag
+  // (possible duplicate), never a refusal, as for a serial read on site (14.6.7).
+  if (b.new_devices !== undefined && b.new_devices !== null && (!Array.isArray(b.new_devices) || b.new_devices.length > 10)) bad('Add at most 10 devices found on site.');
+  const newDevices = [];
+  if ((b.new_devices || []).length) {
+    if (mode !== 'work') bad('A device found on site is added on a repair, service or check visit only.');
+    if (!instAdmin(u) && !isEngineer(u, 'inst_register')) forbid('Adding a device needs Clinics & devices for your department.');
+    const cl = clinicById(j.clinic_id), keys = new Set();
+    for (const nd of b.new_devices) {
+      if (!nd || typeof nd !== 'object') bad('Fill in the device found on site.');
+      const key = str(nd.client_key, 40);
+      if (!key || keys.has(key)) bad('Each device found on site needs its own key. Reload.');
+      keys.add(key);
+      const { row } = validateDevice({ ...nd, status: 'in_use', next_service_date: undefined, last_service_date: undefined, service_months: undefined, project_id: undefined }, { mode: 'manual', clinic: cl });
+      const label = `${row.brand} ${row.model}`.trim();
+      if (!Object.hasOwn(WORK_RESULTS, nd.result)) { err(`Give a result for ${label}.`); continue; }
+      if (nd.result === 'removed' && !str(nd.work_note, 1000)) { err(`Say why ${label} was removed.`); continue; }
+      let next = null, why = '';
+      if (row.service_months && SERVICED_RESULTS.includes(nd.result)) {
+        next = dateIn(nd.next_service_date); why = str(nd.next_service_reason, 300);
+        if (!next) { err(`Set the next service date for ${label}.`); continue; }
+        if (next <= vd.day) { err(`The next service date for ${label} must be after the visit.`); continue; }
+        if (next > addMonths(today, 2 * row.service_months) && !why) { err(`Say why the next service date for ${label} is so far away.`); continue; }
+      }
+      newDevices.push({ client_key: key, row, result: nd.result, work_note: str(nd.work_note, 1000), next_service_date: next, next_service_reason: why, left_off_unsafe: nd.result === 'removed' ? 0 : flag(nd.left_off_unsafe) });
+    }
+  }
+  if (mode === 'install') {
     for (const id of jobDevs) {
       const x = byDev.get(id), r = x ? x.r : null;
       if (!r || !Object.hasOwn(INSTALL_RESULTS, r.result)) { err(`Give a result for ${deviceNo(id)}.`); continue; }
@@ -5525,20 +5767,24 @@ function validateReport(j, v, b0, u) {
   const ticket = str(b.agent_ticket, 80), nextSteps = str(b.next_steps, 2000);
   if (outcome === 'to_agent' && !ticket) err("Write the agent's ticket number.");
   if (NEXT_STEPS_OUTCOMES.includes(outcome) && !nextSteps) err('Write the next steps.');
-  // the sign-off (Task 12) or why the doctor could not sign
-  // fix round 1 M-1 (ruling): until Task 12 brings the real sign-off, a `signoff` in the body is treated as absent
-  const signoff = null;
+  // the doctor's sign-off (Task 12, 14.6.8) or why the doctor could not sign. The signature's own checks (a 400 each) run once everything
+  // else of the report is complete, so the first missing item is still named in the order of the screen.
+  const hasSign = !!b.signoff && typeof b.signoff === 'object' && !Array.isArray(b.signoff);
   const noSign = Object.hasOwn(NO_SIGN, b.no_sign_reason) ? b.no_sign_reason : '', noSignNote = str(b.no_sign_note, 500);
-  if (!signoff && !noSign) err("Get the doctor's sign-off, or say why the doctor could not sign.");
-  else if (!signoff && noSign === 'other' && !noSignNote) err('Say why the doctor could not sign.');
+  if (!hasSign && !noSign) err("Get the doctor's sign-off, or say why the doctor could not sign.");
+  else if (!hasSign && noSign === 'other' && !noSignNote) err('Say why the doctor could not sign.');
+  if (!hasSign && b.covers !== undefined && b.covers !== null && (!Array.isArray(b.covers) || b.covers.length)) bad('Only a signature covers an earlier visit.');
+  const signoff = hasSign && !errors.length ? checkSignoff(j, v, b, u, { day: vd.day }) : null;
   // the rest: tests done, who else went, the phone's own times
   if (b.tests !== undefined && b.tests !== null && (!Array.isArray(b.tests) || b.tests.some((x) => !Object.hasOwn(VISIT_TESTS, x)))) bad('Choose the tests from the list.');
   if (b.went !== undefined && b.went !== null && (!Array.isArray(b.went) || b.went.length > 6)) bad('Choose who went, at most 6.');
   const home = instHomeId(), went = [...new Set((b.went || []).map(int))];
   for (const id of went) if (!id || !q.get(`SELECT 1 FROM users WHERE id=? AND active=1 AND department_id=?`, id, home)) bad('Choose engineers of Installation.');
-  const clean = { mode, before, after, no_before_reason: noBefore, devices, checks, asks, new_asks: newAsks, parts, tests: [...new Set(b.tests || [])].join(','),
+  const display = b.display && typeof b.display === 'object' && !Array.isArray(b.display) ? JSON.stringify(b.display) : null;
+  const clean = { mode, before, after, no_before_reason: noBefore, devices, new_devices: newDevices, checks, asks, new_asks: newAsks, parts, tests: [...new Set(b.tests || [])].join(','),
     work_done: str(b.work_done, 4000), findings: str(b.findings, 4000), outcome, next_steps: nextSteps, agent_ticket: ticket, went, visit_day: vd.day, visit_day_flag: vd.flag,
-    client_reported_at: str(b.client_reported_at, 40) || null, no_sign_reason: signoff ? '' : noSign, no_sign_note: signoff ? '' : noSignNote, summary: str(b.summary, 20000), signed: false };
+    client_reported_at: str(b.client_reported_at, 40) || null, client_started_at: str(b.client_started_at, 40) || null, no_sign_reason: signoff ? '' : noSign, no_sign_note: signoff ? '' : noSignNote,
+    summary: typeof b.summary === 'string' ? b.summary.slice(0, 100000) : '', display: display && display.length <= 100000 ? display : null, signoff };
   return { clean, errors };
 }
 // Photos attached by a visit's start or report (the A7 way: the caller's own, of the job's clinic, not attached yet), each of the step it was taken for
@@ -5563,11 +5809,22 @@ function storeReport(j, v, c, u, { status, reason = '', late = 0 }) {
   const t = now(), set = { status, reported_by: u.id, reported_at: t, client_reported_at: c.client_reported_at, visit_day: c.visit_day, visit_day_flag: c.visit_day_flag,
     work_done: c.work_done, findings: c.findings, tests: c.tests, outcome: c.outcome, next_steps: c.next_steps, agent_ticket: c.agent_ticket, no_before_reason: c.no_before_reason,
     late, decision_reason: reason, updated_at: t };
-  if (!v.started_at) Object.assign(set, { started_by: u.id, started_at: t, client_started_at: c.client_reported_at });
+  if (!v.started_at) Object.assign(set, { started_by: u.id, started_at: t, client_started_at: c.client_started_at || c.client_reported_at });
   const k = Object.keys(set);
   if (!Number(q.run(`UPDATE inst_visits SET ${k.map((x) => x + '=?').join(',')} WHERE id=? AND status=?`, ...k.map((x) => set[x]), v.id, v.status).changes)) throw new HttpError(409, 'This visit changed; reload.');
   for (const id of [u.id, ...c.went]) q.run(`INSERT OR IGNORE INTO inst_visit_people (visit_id,user_id,role,added_by,added_at) VALUES (?,?,'went',?,?)`, v.id, id, u.id, t);
   const beforeIds = attachStep(c.before, u, j, 'visit', v.id, 'before'), afterIds = attachStep(c.after, u, j, 'visit', v.id, 'after');
+  // Task 12: the devices found on site: added to the clinic and to this job, then reported like the others (their client_key kept on the row)
+  for (const nd of c.new_devices || []) {
+    const twin = serialTwin(nd.row);
+    const id = insertRow('inst_devices', { ...nd.row, clinic_id: j.clinic_id, project_id: null, possible_dup_of: twin ? twin.id : null, possible_dup_reason: twin ? `Found on site on ${jobNo(j.id)} visit ${v.seq}` : '',
+      source: 'manual', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+    deviceEvent(id, 'added', { user: u, job_id: j.id, visit_id: v.id, source: 'visit', event_date: c.visit_day, client_created_at: c.client_reported_at, note: `Found on site on ${jobNo(j.id)} visit ${v.seq}` });
+    q.run(`INSERT INTO inst_job_devices (job_id, device_id, note, added_by, added_at) VALUES (?,?,?,?,?)`, j.id, id, `Found on site on visit ${v.seq}`, u.id, t);
+    jobEvent(j.id, 'device_added', { user: u, visit_id: v.id, note: `${deviceNo(id)} · found on site on visit ${v.seq}` });
+    insertRow('inst_visit_devices', { visit_id: v.id, device_id: id, client_key: nd.client_key, result: nd.result, work_note: nd.work_note, counter_value: null, counter_unit: nd.row.counter_kind || null,
+      next_service_date: nd.next_service_date, next_service_reason: nd.next_service_reason, verified_on_site: 1, firmware_after: '', left_off_unsafe: nd.left_off_unsafe, install_detail: null, not_installed_reason: '' });
+  }
   for (const r of c.devices) {
     if (r.install_detail) attachStep([r.install_detail.photo_id], u, j, 'visit', v.id, 'nameplate');
     insertRow('inst_visit_devices', { visit_id: v.id, device_id: r.device_id, result: r.result, work_note: r.work_note, counter_value: r.counter_value, counter_unit: r.counter_unit,
@@ -5588,8 +5845,28 @@ function storeReport(j, v, c, u, { status, reason = '', late = 0 }) {
     attachStep(ch.photo_ids, u, j, 'check', cid, 'check');
   }
   if (!q.get(`SELECT 1 FROM inst_signoffs WHERE visit_id=?`, v.id)) {
-    insertRow('inst_signoffs', { visit_id: v.id, statement_kind: STATEMENT_KIND[c.mode], summary: c.summary, summary_hash: crypto.createHash('sha256').update(c.summary).digest('hex'),
-      no_sign_reason: c.no_sign_reason, no_sign_note: c.no_sign_note, collected_by: u.id, created_at: t, updated_at: t });
+    const so = c.signoff;
+    if (so && !so.decision_reason) {
+      // the doctor's signature (14.6.8): the stored summary, its hash and the signer are the record; covered earlier visits point at it
+      const sid = insertRow('inst_signoffs', { visit_id: v.id, ...so.row, collected_by: u.id, signed_at: t, late, created_at: t, updated_at: t });
+      for (const cv of so.covers || []) {
+        if (Number(q.run(`UPDATE inst_signoffs SET covered_by=?, updated_at=? WHERE visit_id=? AND covered_by IS NULL AND (signature IS NULL OR signature='')`, sid, t, cv.id).changes))
+          jobEvent(j.id, 'visit_covered', { user: u, visit_id: cv.id, note: `Visit ${cv.seq} confirmed by the doctor's signature on visit ${v.seq}`, detail: { by_visit: v.id, signoff_id: sid } });
+      }
+      jobEvent(j.id, 'visit_signed', { user: u, visit_id: v.id, client_created_at: so.row.client_signed_at, note: `Visit ${v.seq}: signed by ${so.row.signer_name} (doctor)` });
+    } else if (so) {
+      // a summary that does not match, or a signer who is a Roots user: the report is kept for the coordinator and the signature does not count.
+      // Nothing is lost: the typed signature, the statement and the summary the phone showed stay on the job's history.
+      const why = DECISION_WORD[so.decision_reason] || so.decision_reason;
+      insertRow('inst_signoffs', { visit_id: v.id, statement_kind: so.row.statement_kind, statement_version: so.row.statement_version, statement: so.row.statement, signer_name: so.row.signer_name,
+        signer_role: 'doctor', summary: so.row.summary, summary_hash: so.row.summary_hash, drift: so.row.drift, checks: so.row.checks, name_matches: so.row.name_matches, display: so.row.display,
+        no_sign_reason: 'other', no_sign_note: `Not counted: ${why.toLowerCase()}`, collected_by: u.id, client_signed_at: so.row.client_signed_at, late, created_at: t, updated_at: t });
+      jobEvent(j.id, 'signoff_held', { user: u, visit_id: v.id, note: `Visit ${v.seq}: the signature of ${so.row.signer_name} is kept, not counted (${why.toLowerCase()})`,
+        detail: { reason: so.decision_reason, signer_name: so.row.signer_name, signature: so.row.signature, statement: so.row.statement, summary: so.row.summary } });
+    } else {
+      insertRow('inst_signoffs', { visit_id: v.id, statement_kind: STATEMENT_KIND[c.mode], summary: c.summary, summary_hash: crypto.createHash('sha256').update(c.summary).digest('hex'),
+        display: c.display, no_sign_reason: c.no_sign_reason, no_sign_note: c.no_sign_note, collected_by: u.id, late, created_at: t, updated_at: t });
+    }
   }
   flagVisitPhotos(v.id);
   jobEvent(j.id, 'visit_reported', { user: u, visit_id: v.id, client_created_at: c.client_reported_at, note: `Visit ${v.seq}: ${OUTCOME_WORD[c.outcome] || c.outcome}${status === 'needs_decision' ? ' — kept for the coordinator' : ''}` });
@@ -5719,15 +5996,25 @@ function applyReport(j0, v, _clean, user, mails) {
       if (Number(q.run(`UPDATE inst_alerts SET status='handled', outcome='already_done', outcome_note=?, job_id=?, handled_by=?, handled_at=? WHERE id=? AND status='open'`, `Serviced on ${tag}`, j.id, reporter.id, t, a.id).changes)) clearMajor('inst_alert', a.id);
     }
   }
+  // Task 12: a signed hand-over sets the handover date and starts handover-based warranties (on the visit's day); the earlier visits this
+  // signature covers count as signed now: their alerts clear, the coordinator is told, and a covered install visit is handed over too (today)
+  if (visitSigned(v.id)) startHandoverWarranties(j, v, day, reporter);
+  const own = q.get(`SELECT id FROM inst_signoffs WHERE visit_id=?`, v.id);
+  for (const w of own ? q.all(`SELECT w.* FROM inst_signoffs s JOIN inst_visits w ON w.id=s.visit_id WHERE s.covered_by=? ORDER BY w.seq`, own.id) : []) {
+    clearMajor('inst_visit', w.id);
+    startHandoverWarranties(j, w, day, reporter);
+    keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Covered by the sign-off of visit ${v.seq}: ${jobNo(j.id)} visit ${w.seq}`, `${(q.get(`SELECT signer_name FROM inst_signoffs WHERE visit_id=?`, v.id) || {}).signer_name || ''} (doctor)`,
+      instLink.job(j.id), user.id, { deferEmail: true, entity: ['inst_visit', w.id] }));
+  }
   // the job: Done when the work is finished and every done visit is signed; Waiting for sign-off when finished but unsigned; else Needs another visit
-  const finished = FINISHED_OUTCOMES.includes(v.outcome), signed = jobAllSigned(j.id);
+  const finished = FINISHED_OUTCOMES.includes(v.outcome), signed = jobSignedOut(j.id);
   const target = finished ? (signed ? 'done' : 'signoff_wait') : 'follow_up';
   const busy = q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND id<>? AND status IN ('booked','on_site')`, j.id, v.id);
   if (!JOB_FINAL.includes(j.status) && j.status !== target && !busy && (JOB_MOVES[j.status] || []).includes(target)) {
     if (!moveJob(j, target, { set: target === 'done' ? { done_at: t } : {} })) throw new HttpError(409, 'This job changed; reload.');
   }
   const nj = instJob(j.id), link = instLink.job(j.id), opts = { deferEmail: true, entity: ['inst_job', j.id] }, so = q.get(`SELECT * FROM inst_signoffs WHERE visit_id=?`, v.id) || {};
-  const missing = !instVisitSignedHere(v.id), why = so.no_sign_reason ? `Sign-off missing — ${NO_SIGN[so.no_sign_reason]}` : '';
+  const missing = !visitSigned(v.id), why = so.no_sign_reason ? `Sign-off missing — ${NO_SIGN[so.no_sign_reason]}` : '';
   if (nj.status === 'done') {
     const word = JOB_WORD(nj, jobExtras(nj)), title = `${jobNo(j.id)} ${word.replace(/^Done/, 'done')}`;
     keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', title, OUTCOME_WORD[v.outcome], link, user.id, opts));
@@ -5997,7 +6284,15 @@ route('POST', '/api/inst/visits/:id/report', (ctx) => {
         { major: true, deferEmail: true, entity: ['inst_visit', v.id] }));
       return { body: { id: v.id, ok: true, status: instVisit(v.id).status, message: KEPT, ...r }, after: () => sendLater(mails) };
     }
-    const r = storeReport(j, v, clean, u, { status: 'done' });
+    // Task 12 (14.6.8 steps 2 and 4): a summary that does not match the report, or a signer who is a Roots user: the report is stored and the
+    // visit goes to the coordinator to decide; the signature does not count (the job is not signed by it). Nothing is refused, nothing is lost.
+    const decision = clean.signoff ? clean.signoff.decision_reason : null;
+    const r = storeReport(j, v, clean, u, decision ? { status: 'needs_decision', reason: decision } : { status: 'done' });
+    if (decision) {
+      clearMajor('inst_visit', v.id);
+      keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Report needs your decision: ${jobNo(j.id)} visit ${v.seq}`, DECISION_WORD[decision], instLink.job(j.id), u.id,
+        { major: true, deferEmail: true, entity: ['inst_visit', v.id] }));
+    }
     if (replaces) {
       // the waiting report becomes a note after signature (its photos move under the note); its own event stays as history, closed
       const who = userRow(kept.detail.reporter) || {};
@@ -6006,6 +6301,7 @@ route('POST', '/api/inst/visits/:id/report', (ctx) => {
       q.run(`UPDATE inst_photos SET attached_id=? WHERE attached_type='job_event' AND attached_id=?`, eid, kept.id);
       closeKept(j, v, kept, u, `replaced by the report of ${u.name}, booked on the visit`);
     }
+    if (decision) return { body: { id: v.id, ok: true, status: 'needs_decision', message: KEPT, job_status: instJob(j.id).status, ...r }, after: () => sendLater(mails) };
     applyReport(j, instVisit(v.id), clean, u, mails);
     return { body: { id: v.id, ok: true, status: 'done', job_status: instJob(j.id).status, ...r }, after: () => sendLater(mails) };
   });
@@ -6024,7 +6320,12 @@ route('POST', '/api/inst/visits/:id/decide', (ctx) => {
     const arrival = !!k && ['booked', 'on_site'].includes(v.status);
     if (v.status !== 'needs_decision' && !arrival) throw new HttpError(409, 'This visit has no report waiting for a decision.');
     const note = str(b.note, 1000), t = now(), accept = b.decision === 'accept', j = instJob(v.job_id);
-    if (accept) {
+    if (accept && !k && v.status === 'needs_decision' && v.reported_at) {
+      // Task 12: a report stored at once for the coordinator (a summary that does not match, a signer who is a Roots user): accepted, it counts
+      // as the visit's report; its signature still does not count, so the job waits for a sign-off (Sign later, or the next visit covers it)
+      if (!Number(q.run(`UPDATE inst_visits SET status='done', decision_note=?, decided_by=?, decided_at=?, updated_at=? WHERE id=? AND status='needs_decision'`, note, u.id, t, t, v.id).changes))
+        throw new HttpError(409, 'This visit changed; reload.');
+    } else if (accept) {
       // the kept report (one JSON job event) is written now as the visit's report, by its sender, with its photos, then applied
       if (!k) throw new HttpError(409, 'The report has not arrived yet.');
       const reporter = q.get(`SELECT * FROM users WHERE id=?`, k.detail.reporter);
@@ -6097,7 +6398,7 @@ route('POST', '/api/inst/jobs/:id/close', (ctx) => {
     // fix round 1 M-4 (ruling): also an "Approved — to book" job that already has a done visit (its next visit was cancelled or could not happen)
     if (!(j.status === 'follow_up' || (j.status === 'approved' && hasDoneVisit(j.id)))) throw new HttpError(409, `Only a job that needs another visit can be closed here; this one is ${JOB_BASE[j.status]}.`);
     if (q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site','needs_decision')`, j.id)) throw new HttpError(409, 'A visit of this job is still booked or waiting for a decision.');
-    const t = now(), to = jobAllSigned(j.id) ? 'done' : 'signoff_wait';
+    const t = now(), to = jobSignedOut(j.id) ? 'done' : 'signoff_wait';
     if (!moveJob(j, to, { set: { close_note: note, ...(to === 'done' ? { done_at: t } : {}) } })) throw new HttpError(409, 'This job changed; reload.');
     jobEvent(j.id, 'closed', { user: u, note: `No more visits needed: ${note}${to === 'signoff_wait' ? ' — waiting for sign-off' : ''}` });
     log(u, 'inst_job_closed', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)}: ${note}` });
@@ -6107,6 +6408,95 @@ route('POST', '/api/inst/jobs/:id/close', (ctx) => {
   sendLater(mails);
   return { ok: true, status: instJob(int(ctx.params.id)).status };
 });
+
+// ---- Task 12: Sign later and Closed — not signed (4.8, 6.8 step 7, 14.6.8)
+const SIGN_LATER_DAYS = 7;
+// who may collect a signature later: an engineer recorded as "went" on the visit, or the coordinator or the CEO (4.8)
+const canSignLater = (u, v) => instAdmin(u) || (isEngineer(u, 'inst_jobs') && bookedOn(u.id, v.id, ['went']));
+const signLaterOpen = (v) => !!v.visit_day && localDay() <= addDays(v.visit_day, SIGN_LATER_DAYS);
+// POST /api/inst/visits/:id/signoff (went or Over; Idem): Sign later. The summary is rebuilt from the stored report and the stored display values;
+// signed_later=1, the reason why the doctor could not sign is kept; the coordinator is told; the job is Done when every done visit then counts as
+// signed. A signed hand-over starts its handover-based warranties today (the day the doctor signs).
+route('POST', '/api/inst/visits/:id/signoff', (ctx) => {
+  const u = ctx.user; if (!jobsAccess(u)) forbid(INST_NO_TOOL);
+  return idem(ctx, 'inst_visit', () => {
+    const v = instVisit(int(ctx.params.id)), j = instJob(v.job_id), b = ctx.body || {};
+    if (!canSignLater(u, v)) forbid('Only someone who went on this visit can collect the signature later.');
+    if (v.status !== 'done') throw new HttpError(409, 'Only a reported visit can be signed later.');
+    if (!signLaterOpen(v)) throw new HttpError(409, `Sign later closed ${SIGN_LATER_DAYS} days after the visit.`);
+    const so = q.get(`SELECT * FROM inst_signoffs WHERE visit_id=?`, v.id);
+    if (!so || countsAsSigned(so)) throw new HttpError(409, 'This visit is already signed.');
+    if (['closed_unsigned', 'declined', 'cancelled'].includes(j.status)) throw new HttpError(409, `This job is ${JOB_BASE[j.status].toLowerCase()}: it can no longer be signed.`);
+    const { name, sig, stmt, version } = checkSigner(b, statementKind(j), []);
+    if (signerIsUser(name)) bad("This is the name of an MK Roots user. The doctor or the clinic's staff must sign.");
+    const display = storedDisplay(j, v, so), summary = signoffSummary(storedReport(v), display);
+    if (typeof b.summary === 'string' && b.summary && b.summary !== summary) throw new HttpError(409, 'This visit changed; reload.');
+    const matches = nameMatches(j, name), t = now(), today = localDay();
+    const checks = signoffChecks(j, v, { name, matches, later: true, shownAt: str(b.client_shown_at, 40), signedAt: str(b.client_signed_at, 40) });
+    const set = { statement_kind: statementKind(j), statement_version: version, statement: stmt, signer_name: name, signer_role: 'doctor', signature: sig, summary,
+      summary_hash: crypto.createHash('sha256').update(summary).digest('hex'), checks: JSON.stringify(checks), name_matches: matches, remark: str(b.remark, 500), signed_later: 1,
+      collected_by: u.id, signed_at: t, client_signed_at: str(b.client_signed_at, 40) || null, display: JSON.stringify(display), updated_at: t };
+    const k = Object.keys(set);
+    // the row had no signature: what it held before (the summary the phone showed at the report) stays on the job's history
+    if (!Number(q.run(`UPDATE inst_signoffs SET ${k.map((x) => x + '=?').join(',')} WHERE id=? AND (signature IS NULL OR signature='') AND covered_by IS NULL`, ...k.map((x) => set[x]), so.id).changes))
+      throw new HttpError(409, 'This visit is already signed.');
+    const mails = [];
+    jobEvent(j.id, 'visit_signed_later', { user: u, visit_id: v.id, client_created_at: set.client_signed_at, note: `Visit ${v.seq}: signed later by ${name} (doctor), collected by ${u.name}`,
+      detail: { earlier_summary_hash: so.summary_hash, earlier_no_sign_reason: so.no_sign_reason } });
+    startHandoverWarranties(j, v, today, u);
+    clearMajor('inst_visit', v.id);
+    if (j.status === 'signoff_wait' && jobSignedOut(j.id) && !q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site','needs_decision')`, j.id)) {
+      if (!moveJob(j, 'done', { set: { done_at: t } })) throw new HttpError(409, 'This job changed; reload.');
+    }
+    const nj = instJob(j.id), link = instLink.job(j.id);
+    keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Signature collected later: ${jobNo(j.id)} visit ${v.seq}`, `${name} (doctor) · collected by ${u.name}`, link, u.id, { deferEmail: true, entity: ['inst_visit', v.id] }));
+    if (nj.status === 'done') tellSender(nj, `${jobNo(j.id)} ${JOB_WORD(nj, jobExtras(nj)).replace(/^Done/, 'done')}`, callNoteText(nj), u, mails);
+    log(u, 'inst_visit_signed_later', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)} visit ${v.seq}: ${name} (doctor)` });
+    return { body: { id: v.id, ok: true, job_status: nj.status }, after: () => sendLater(mails) };
+  });
+});
+
+// POST /api/inst/jobs/:id/close-unsigned (the coordinator or the CEO; the CEO only when inst_close_unsigned_by='ceo'; owner's answer Q13 (a)):
+// {reason, note}. Only from Waiting for sign-off. Closed — not signed is final and never Done; unsigned visits keep "Sign-off missing";
+// handover-based warranties stay "Start date missing". The other of the two is told, and the engineers who went; the sender gets the word.
+route('POST', '/api/inst/jobs/:id/close-unsigned', (ctx) => {
+  const u = ctx.user; overOnly(u);
+  if (instSetting('inst_close_unsigned_by') === 'ceo' && u.role !== 'ceo') forbid('Only the CEO can close a job without sign-off (Setup).');
+  const b = ctx.body || {};
+  if (!Object.hasOwn(UNSIGNED_WORD, b.reason)) bad('Choose why the doctor did not sign.');
+  const note = str(b.note, 1000); if (!note) bad('Write a note.');
+  const mails = [];
+  tx(() => {
+    const j = instJob(int(ctx.params.id));
+    if (j.status !== 'signoff_wait') throw new HttpError(409, 'Only a job waiting for sign-off can be closed without it.');
+    const t = now();
+    if (!moveJob(j, 'closed_unsigned', { set: { unsigned_reason: b.reason, close_note: note, closed_by: u.id, closed_at: t } })) throw new HttpError(409, 'This job changed; reload.');
+    // its sign-off reminders end (inst_visit)
+    for (const w of q.all(`SELECT id FROM inst_visits WHERE job_id=?`, j.id)) clearMajor('inst_visit', w.id);
+    jobEvent(j.id, 'closed_unsigned', { user: u, note: `Closed — not signed (${UNSIGNED_WORD[b.reason]}): ${note}` });
+    log(u, 'inst_job_closed_unsigned', { entity_type: 'inst_job', entity_id: j.id, department_id: instHomeId(), detail: `${jobNo(j.id)}: ${UNSIGNED_WORD[b.reason]} · ${note}` });
+    const nj = instJob(j.id), other = u.role === 'ceo' ? coordinatorIds() : q.all(`SELECT id FROM users WHERE active=1 AND role='ceo'`).map((r) => r.id);
+    const went = q.all(`SELECT DISTINCT p.user_id FROM inst_visit_people p JOIN inst_visits w ON w.id=p.visit_id WHERE w.job_id=? AND p.role='went'`, j.id).map((r) => r.user_id);
+    keepMail(mails, instNotify([...new Set([...other, ...went])], 'inst_job', `Closed — not signed: ${jobNo(j.id)}`, `${UNSIGNED_WORD[b.reason]} · ${note}`, instLink.job(j.id), u.id,
+      { deferEmail: true, entity: ['inst_job', j.id] }));
+    tellSender(nj, `${jobNo(j.id)}: ${JOB_WORD(nj)}`, callNoteText(nj), u, mails);
+  });
+  sendLater(mails);
+  return { ok: true, status: instJob(int(ctx.params.id)).status };
+});
+// A visit's sign-off on the job page: "Signed by Dr Hany (doctor)" with the drawing and the statement, or "Covered by Dr Hany's signature on
+// visit 2"; the second-look reasons and the details changed since the doctor signed
+function signoffOut(so) {
+  const here = typeof so.signature === 'string' && validSig(so.signature);
+  let checks = []; try { checks = JSON.parse(so.checks || '[]') || []; } catch { checks = []; }
+  let word = '';
+  if (here) word = `Signed by ${so.signer_name} (doctor)${so.signed_later ? ' · signed later' : ''}`;
+  else if (so.covered_by) { const c = q.get(`SELECT s.signer_name, w.seq FROM inst_signoffs s JOIN inst_visits w ON w.id=s.visit_id WHERE s.id=?`, so.covered_by) || {}; word = `Covered by ${c.signer_name}'s signature on visit ${c.seq}`; }
+  const words = checks.map((k) => SIGN_WORD[k] || k);
+  return { word, signer_name: here ? so.signer_name : '', role_word: here ? 'Doctor' : '', signature: here ? so.signature : '', statement: here ? so.statement : '', signed_at: here ? so.signed_at : null,
+    remark: so.remark, signed_later: !!so.signed_later, collected_by_name: whoName(so.collected_by), checks: words, checks_word: words.length ? `Sign-off to check: ${words.join(' · ')}` : '',
+    drift_word: so.drift ? `Details changed since the doctor signed: ${so.drift}` : '', no_sign_note: so.no_sign_note || '' };
+}
 
 // The job page's visits (5.2 item 7): each with its people, its report, its photos and their soft warnings (10.3), and what this person may do
 function photoWarnings(j, v) {
@@ -6123,7 +6513,8 @@ function photoWarnings(j, v) {
 }
 function visitOut(u, j, v) {
   const over = instAdmin(u), eng = isEngineer(u, 'inst_jobs'), booked = bookedOn(u.id, v.id), open = !JOB_FINAL.includes(j.status), work = canWorkVisit(u, v);
-  const so = q.get(`SELECT * FROM inst_signoffs WHERE visit_id=?`, v.id), signed = instVisitSignedHere(v.id);
+  const so = q.get(`SELECT * FROM inst_signoffs WHERE visit_id=?`, v.id), signed = visitSigned(v.id);
+  const later = v.status === 'done' && !signed && !!so && signLaterOpen(v) && canSignLater(u, v) && !['closed_unsigned', 'declined', 'cancelled'].includes(j.status);
   const kept = ['booked', 'on_site', 'needs_decision'].includes(v.status) ? keptReport(v.id) : null;
   const cats = instCategories();
   const devLabel = (id) => { const dv = deviceById(id) || {}; return [deviceNo(id), (cats.get(dv.category) || {}).label || dv.category, `${dv.brand || ''} ${dv.model || ''}`.trim()].filter(Boolean).join(' · '); };
@@ -6147,11 +6538,15 @@ function visitOut(u, j, v) {
       note: c.note, location: c.location, responsible_word: CHECK_WHO[c.responsible] || c.responsible, photos: instPhotoList(`p.attached_type='check' AND p.attached_id=?`, [c.id]) })),
     photos: instPhotoList(`p.attached_type='visit' AND p.attached_id=?`, [v.id]), photo_warnings: v.reported_at || v.started_at ? photoWarnings(j, v) : [],
     signed, sign_word: v.status === 'done' && !signed ? `Sign-off missing — ${(NO_SIGN[(so || {}).no_sign_reason] || 'not signed').toLowerCase()}` : '',
+    signoff: so ? signoffOut(so) : null,
+    // Task 12: Sign later (within 7 days, by someone who went or oversight), with the summary rebuilt from the stored report
+    sign_later: later ? { kind: statementKind(j), summary: storedSummary(j, v), until: addDays(v.visit_day, SIGN_LATER_DAYS), doctor: (clinicById(j.clinic_id) || {}).doctor || '' } : null,
     notes: q.all(`SELECT e.*, u.name AS by_name FROM inst_job_events e LEFT JOIN users u ON u.id=e.user_id WHERE e.visit_id=? AND e.action='note_after_signoff' ORDER BY e.id`, v.id)
       .map((e) => ({ id: e.id, note: e.note, by_name: e.by_name || '', created_at: e.created_at, photos: instPhotoList(`p.attached_type='job_event' AND p.attached_id=?`, [e.id]) })),
     can: { start: open && work && v.status === 'booked', report: work && ['booked', 'on_site'].includes(v.status) && open, ask_move: open && eng && booked && v.status === 'booked',
       could_not: open && work && ['booked', 'on_site'].includes(v.status), move: open && over && v.status === 'booked', cancel: open && over && v.status === 'booked' && !v.started_at,
-      decide: over && (v.status === 'needs_decision' || (['booked', 'on_site'].includes(v.status) && !!kept)), note: (eng || over) && ((v.status === 'done' && !!v.reported_at) || v.status === 'needs_decision'), booked },
+      decide: over && (v.status === 'needs_decision' || (['booked', 'on_site'].includes(v.status) && !!kept)), note: (eng || over) && ((v.status === 'done' && !!v.reported_at) || v.status === 'needs_decision'), booked,
+      sign_later: later },
     // the report waiting for the coordinator (one job event until accepted), beside a live visit (N-1) or on a late one
     kept: kept ? (() => { const c = kept.detail.clean || {};
       return { by_name: whoName(kept.detail.reporter), at: kept.created_at, reason_word: DECISION_WORD[kept.detail.reason] || '', outcome_word: OUTCOME_WORD[c.outcome] || '', work_done: c.work_done || '',
@@ -6173,13 +6568,38 @@ function reportForm(j) {
     asks: asksOpen(j).map((a) => ({ id: a.id, text: a.text, added_word: ASK_HOW[a.added_how] || '', plan_answer: a.plan_answer, plan_note: a.plan_note, start: a.plan_answer === 'cannot' ? 'not_done' : '' })),
     plan_parts: planPartLines(j).map((l) => ({ line_id: l.id, text: l.text, qty: l.qty, unit: l.unit, part_no: l.part_no, device_id: l.device_id, state_word: STATE_WORD[l.state] || l.state })),
     checklist: checklistFor(j).map((l) => ({ ...l, need_word: NEED_WORD[l.need], device_no: deviceNo(l.device_id) })), needs: Object.entries(NEED_WORD),
-    min_before: Number(instSetting('inst_photo_min_before')) || 1, min_after: Number(instSetting('inst_photo_min_after')) || 1, today };
+    min_before: Number(instSetting('inst_photo_min_before')) || 1, min_after: Number(instSetting('inst_photo_min_after')) || 1, today,
+    // Task 12, the hand-over screen (5.7): the statement's kind, the earlier visits still waiting for a sign-off (each with its own summary, so the
+    // doctor's signature can cover it), the doctor on file (the soft name check) and the name keys of Roots' people (a Roots user cannot sign)
+    statement_kind: STATEMENT_KIND[mode], doctor: (clinicById(j.clinic_id) || {}).doctor || '',
+    // "Add a device found here" (work visits): the device categories with their service interval
+    categories: mode === 'work' ? [...cats.values()].filter((c) => c.active).map((c) => [c.key, c.label, c.service_months]) : [],
+    project_doctor: j.project_id ? (q.get(`SELECT doctor FROM projects WHERE id=?`, j.project_id) || {}).doctor || '' : '',
+    unsigned: unsignedVisits(j).map((w) => ({ id: w.id, seq: w.seq, day: w.visit_day || w.planned_date, summary: storedSummary(j, w) })),
+    user_keys: [...new Set(q.all(`SELECT name FROM users WHERE active=1`).map((r) => nameKey(r.name)).filter(Boolean))] };
 }
 
 // ---- the Installation demo (spec 12.2 T3, R-5, R-13): only with `--demo --inst-demo`, once (inst_demo_v1). Plain --demo and every 1.2 test see none
 // of it. Order matters (Task 4 rules): Jobs goes on for Installation first, then Clinics & devices, then Service calls for Reception.
 // Later tasks append their rows below, each under a comment "// Task N demo rows".
 const instDemoNewProjects = []; // ids made by the demo seed; the Marketing section (defined further down) gives them their capture plans
+// Task 12 demo rows: a 600x200 PNG holding only the signature line (the size typedSigOk accepts), made with zlib, for the demo's signed visits
+function demoSignaturePng() {
+  const zlib = require('zlib'), W = 600, H = 200, rows = [];
+  for (let y = 0; y < H; y++) {
+    const r = Buffer.alloc(1 + W * 4);
+    if (y === 140) for (let x = 24; x < W - 24; x++) { r[1 + x * 4] = 163; r[2 + x * 4] = 154; r[3 + x * 4] = 140; r[4 + x * 4] = 255; }
+    rows.push(r);
+  }
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4), crc = Buffer.alloc(4), td = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    len.writeUInt32BE(data.length); crc.writeUInt32BE(zlib.crc32(td) >>> 0);
+    return Buffer.concat([len, td, crc]);
+  };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(W, 0); ihdr.writeUInt32BE(H, 4); ihdr[8] = 8; ihdr[9] = 6; // 8-bit RGBA
+  const png = Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', ihdr), chunk('IDAT', zlib.deflateSync(Buffer.concat(rows))), chunk('IEND', Buffer.alloc(0))]);
+  return 'data:image/png;base64,' + png.toString('base64');
+}
 function seedInstDemo() {
   const dep = Object.fromEntries(q.all(`SELECT key, id FROM departments`).map((r) => [r.key, r.id]));
   if (!dep.installation || !dep.site || !dep.reception || !q.get(`SELECT id FROM users WHERE department_id=? AND role='lead'`, dep.installation)) return; // no 1.2 demo people to build on (Mona stays the lead)
@@ -6266,6 +6686,34 @@ function seedInstDemo() {
       const card = Number(q.run(`INSERT INTO files (original_name,stored_name,mime,size,kind,title,department_id,project_id,uploaded_by,created_at) VALUES (?,?,?,?,?,?,?,NULL,?,?)`,
         'compressor-warranty.pdf', pdf('Compressor warranty card'), 'application/pdf', 40, 'paper', 'Compressor warranty card', dep.installation, admin, t).lastInsertRowid);
       q.run(`INSERT INTO inst_links (file_id,file_title,entity_type,entity_id,paper_type,linked_by,linked_at) VALUES (?,?,?,?,?,?,?)`, card, 'Compressor warranty card', 'device', comp, 'warranty_card', admin, t);
+      // Task 12 demo rows (pre-flight F13): one past service visit on Capital Dental signed by Dr Hany Fawzy (doctor), which Task 16's print view
+      // reads, and an Arabic doctor's sign-off on the old clinic's autoclave service (spec 12.2 T3). Real statements, summaries and second-look
+      // checks; the drawings are plain signature lines (the server has no handwriting font).
+      {
+        // Tarek: the first Installation member the demo made (above)
+        const tarek = (q.get(`SELECT id FROM users WHERE department_id=? AND role='member' ORDER BY id LIMIT 1`, dep.installation) || {}).id || admin, sig = demoSignaturePng(), catsNow = instCategories();
+        const past = (clinicId, deviceId, daysAgo, signer, title) => {
+          const day = ago(daysAgo), at = new Date(Date.now() - daysAgo * 864e5).toISOString(), cl0 = clinicById(clinicId), dv = deviceById(deviceId);
+          const jid = insertRow('inst_jobs', { kind: 'service', origin: 'call', clinic_id: clinicId, title, status: 'done', status_at: at, urgency: 1, taken_by: tarek, taken_at: at, created_by: admin,
+            created_at: at, updated_at: at, done_at: at });
+          q.run(`INSERT INTO inst_job_devices (job_id, device_id, added_by, added_at) VALUES (?,?,?,?)`, jid, deviceId, admin, at);
+          const vid = insertRow('inst_visits', { job_id: jid, seq: 1, status: 'done', planned_date: day, time_from: '10:00', booked_by: admin, booked_at: at, started_by: tarek, started_at: at,
+            reported_by: tarek, reported_at: at, visit_day: day, outcome: 'fixed', work_done: 'Yearly service', created_at: at, updated_at: at });
+          for (const role of ['booked', 'went']) q.run(`INSERT INTO inst_visit_people (visit_id,user_id,role,added_by,added_at) VALUES (?,?,?,?,?)`, vid, tarek, role, admin, at);
+          insertRow('inst_visit_devices', { visit_id: vid, device_id: deviceId, result: 'working', work_note: 'Serviced' });
+          const display = { job: jobNo(jid), visit: 1, clinic: cl0.name, day, engineers: [whoName(tarek)], gallery: [], asks: {},
+            devices: { [String(deviceId)]: { ref: deviceNo(deviceId), label: [(catsNow.get(dv.category) || {}).label || dv.category, `${dv.brand} ${dv.model}`].join(' · '), serial: dv.serial } } };
+          const summary = signoffSummary({ before: [], after: [], outcome: 'fixed', devices: [{ device_id: deviceId, result: 'working', work_note: 'Serviced' }] }, display);
+          const matches = docKey(signer) === docKey(cl0.doctor) ? 1 : 0;
+          insertRow('inst_signoffs', { visit_id: vid, statement_kind: 'visit', statement_version: 1, statement: statementText('visit', 1, []), signer_name: signer, signer_role: 'doctor', signature: sig,
+            summary, summary_hash: crypto.createHash('sha256').update(summary).digest('hex'), checks: JSON.stringify(matches ? [] : ['name_mismatch']), name_matches: matches, collected_by: tarek,
+            signed_at: at, client_signed_at: at, display: JSON.stringify(display), created_at: at, updated_at: at });
+          jobEvent(jid, 'created', { note: 'Demo job' });
+          jobEvent(jid, 'visit_signed', { visit_id: vid, note: `Visit 1: signed by ${signer} (doctor)` });
+        };
+        past(capital, comp, 200, 'Dr Hany Fawzy', 'Service — Capital Dental');
+        past(oldc, auto, 380, 'د. عادل منصور', 'Service — Old Clinic — Dr Adel');
+      }
     }
     putSet('inst_demo_v1', now());
   });
