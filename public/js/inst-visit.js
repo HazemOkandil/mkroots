@@ -17,7 +17,7 @@
    tap or a retry is one report and one sign-off. The same screen collects a signature later (Sign later, from the job page).
      #/dept/<inst>/inst_jobs?item=<job>&visit=<visit>   gold: Next: doctor's sign-off; then Sign; then Save visit */
 import { UI, ACT, FORM, S, api, toast, go } from './core.js';
-import { esc, fmtDate, icon, cleanName, nameKey } from './format.js';
+import { esc, fmtDate, fmtTime, icon, cleanName, nameKey, hasArabic } from './format.js';
 import { instPage, instHome } from './installation.js';
 import { photoField, sendPhotos, formKey, galleryIds } from './photo.js';
 import { drawSignature } from './sign-pad.js';
@@ -344,11 +344,11 @@ FORM['inst-report'] = async (form) => {
 
 // ---------------------------------------------------------------- the hand-over screen (5.7, 6.8)
 const dmy = (day) => { const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(day || '')); return m ? `${m[3]}/${m[2]}/${m[1]}` : ''; };
-const hhmm = (t = new Date()) => `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}`;
 const uuid = () => { const b = crypto.getRandomValues(new Uint8Array(16)); b[6] = (b[6] & 0x0f) | 0x40; b[8] = (b[8] & 0x3f) | 0x80; const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join(''); return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`; };
 const hoBox = () => document.querySelector('body > .inst-handover');
-// the stamp line under the drawn name: "<name> (doctor) · <clinic> · <dd/mm/yyyy> <HH:MM> · collected by <engineer>"
-const stampFor = (st, name) => `${name} (doctor) · ${st.clinic} · ${dmy(localDay())} ${hhmm()} · collected by ${(S.me && S.me.name) || ''}`;
+// the stamp line under the drawn name: "<name> (doctor) · <clinic> · <date> <time> · collected by <engineer>". Fix round 1 M-4 (ruling): the
+// date and time as Roots 1.2's own signature stamp writes them (fmtDate + fmtTime: "24 Oct 2026 09:05 PM", Western digits)
+const stampFor = (st, name) => { const now = new Date(); return `${name} (doctor) · ${st.clinic} · ${fmtDate(now.toISOString())} ${fmtTime(now)} · collected by ${(S.me && S.me.name) || ''}`; };
 // the summary as the doctor reads it: large type, plain words
 function summaryHtml(summary, { short = false } = {}) {
   const w = summaryView(summary); if (!w) return '<p>The summary could not be shown.</p>';
@@ -420,8 +420,10 @@ const inkOf = (form) => ({ ink: getComputedStyle(form.querySelector('[data-ho-in
 function nameCheck(st, name) {
   if (!name) return { refuse: '', note: '' };
   if (st.userKeys.includes(nameKey(name))) return { refuse: "This is the name of an MK Roots user. The doctor or the clinic's staff must sign.", note: '' };
-  const on = st.doctors.filter(Boolean);
-  if (on.length && !on.some((x) => docKey(x) === docKey(name))) return { refuse: '', note: `Not the doctor on file (${on[0]}) — please check the spelling.` };
+  // fix round 1 M-1a: "check the spelling" only against a name on file in the same script (an Arabic name never matches a Latin one letter by
+  // letter; the server still lists it for a second look)
+  const on = st.doctors.filter(Boolean), same = on.filter((x) => hasArabic(x) === hasArabic(name));
+  if (same.length && !on.some((x) => docKey(x) === docKey(name))) return { refuse: '', note: `Not the doctor on file (${same[0]}) — please check the spelling.` };
   return { refuse: '', note: '' };
 }
 async function preview(form) {

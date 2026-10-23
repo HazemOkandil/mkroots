@@ -598,9 +598,13 @@ FORM['inst-could-not'] = async (f, data) => {
 };
 ACT['inst-visit-cancel'] = (el) => reasonForm('inst-visit-cancel', el.dataset.id, { title: 'Cancel this visit', lead: 'The job goes back to "Approved — to book". The engineers and the caller are told.', label: 'Cancel the visit', cls: 'danger' });
 FORM['inst-visit-cancel'] = async (f, data) => { await api.post(`/api/inst/visits/${f.dataset.id}/cancel`, { reason: data.reason }); closeModal(); toast('Visit cancelled'); reload(); };
-ACT['inst-visit-decide'] = (el) => modal(`<h2>A report that needs your decision</h2><form data-form="inst-visit-decide" data-id="${el.dataset.id}"><p class="lead">The report stays either way. Accept it to record its work on the job and the devices.</p>
-  <fieldset class="inst-needs"><div class="row wrap"><label class="check"><input type="radio" name="decision" value="accept" checked> Accept report</label><label class="check"><input type="radio" name="decision" value="keep_cancelled"> Keep cancelled</label></div></fieldset>
-  <label class="field"><span>Note</span><textarea class="textarea" name="note" maxlength="1000" dir="auto"></textarea></label>${formActions('Save the decision')}</form>`);
+// Task 12 fix round 1 (M-9): a report already recorded (its signed summary did not match, or a Roots user signed) is accepted, or the job needs
+// another visit; it is never cancelled
+ACT['inst-visit-decide'] = (el) => { const v = visitOf(el.dataset.id) || {}; modal(`<h2>A report that needs your decision</h2><form data-form="inst-visit-decide" data-id="${el.dataset.id}">
+  <p class="lead">${v.held ? 'The report is already recorded, and the doctor\'s signature on it does not count. Accept it (the job then waits for a sign-off), or say the job needs another visit, whose sign-off can confirm this one.' : 'The report stays either way. Accept it to record its work on the job and the devices.'}</p>
+  <fieldset class="inst-needs"><div class="row wrap"><label class="check"><input type="radio" name="decision" value="accept" checked> Accept report</label>${v.held
+    ? '<label class="check"><input type="radio" name="decision" value="needs_visit"> Needs another visit</label>' : '<label class="check"><input type="radio" name="decision" value="keep_cancelled"> Keep cancelled</label>'}</div></fieldset>
+  <label class="field"><span>Note</span><textarea class="textarea" name="note" maxlength="1000" dir="auto"></textarea></label>${formActions('Save the decision')}</form>`); };
 FORM['inst-visit-decide'] = async (f, data) => { await api.post(`/api/inst/visits/${f.dataset.id}/decide`, { decision: data.decision, note: data.note || '' }); closeModal(); toast('Decided'); reload(); };
 ACT['inst-visit-note'] = (el) => modal(`<h2>Note after the visit</h2><form data-form="inst-visit-note" data-id="${el.dataset.id}" data-clinic="${S.instJob.clinic.id}"><p class="lead">The report itself does not change; this note shows under it as "Added after the doctor signed".</p>
   <label class="field"><span>Note</span><textarea class="textarea" name="note" required maxlength="2000" dir="auto"></textarea></label>${photoField('note', { max: 4, label: 'Photos (optional)' })}${formActions('Add the note')}</form>`, true);

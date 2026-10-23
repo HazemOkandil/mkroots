@@ -183,11 +183,15 @@ test('the hand-over screen at 360×640: full screen, no menu, large type, one go
     await page.click(`${HO} [data-act=inst-ho-sign]`);
     await page.waitFor(`/MK Roots user/.test(document.querySelector('${HO} .form-error').textContent)`, 5000);
     assert.equal(await page.eval(`document.querySelector('${HO} [data-ho-img]').classList.contains('hide')`), true, 'a Roots user\'s name is not drawn');
-    // an Arabic name: drawn in handwriting with the stamp line; a soft note, never a block (not the doctor on file)
-    await page.type(`${HO} [name=signer_name]`, 'د. هاني فوزي');
-    await page.waitFor(`!document.querySelector('${HO} [data-ho-img]').classList.contains('hide') && /^Not the doctor/.test(document.querySelector('${HO} [data-ho-note]').textContent)`, 15000);
+    // a Latin name that is not the doctor on file: a soft note, never a block
+    await page.type(`${HO} [name=signer_name]`, 'Dr Someone Else');
+    await page.waitFor(`/^Not the doctor/.test(document.querySelector('${HO} [data-ho-note]').textContent)`, 15000);
     assert.equal(await page.eval(`document.querySelector('${HO} [data-ho-note]').textContent`), 'Not the doctor on file (Dr. Yara Fathy) — please check the spelling.');
-    assert.match(await page.eval(`document.querySelector('${HO} [data-ho-stamp]').textContent`), /^د\. هاني فوزي \(doctor\) · Capital Dental · \d{2}\/\d{2}\/\d{4} \d{2}:\d{2} · collected by Tarek \(Installation\)$/);
+    // an Arabic name: drawn in handwriting with the stamp line (fmtDate + fmtTime, M-4); no spelling note against a Latin name on file (M-1a)
+    await page.type(`${HO} [name=signer_name]`, 'د. هاني فوزي');
+    await page.waitFor(`!document.querySelector('${HO} [data-ho-img]').classList.contains('hide') && /^د\\./.test(document.querySelector('${HO} [data-ho-stamp]').textContent)`, 15000);
+    assert.equal(await page.eval(`document.querySelector('${HO} [data-ho-note]').textContent`), '');
+    assert.match(await page.eval(`document.querySelector('${HO} [data-ho-stamp]').textContent`), /^د\. هاني فوزي \(doctor\) · Capital Dental · \d{1,2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2} [AP]M · collected by Tarek \(Installation\)$/);
     await page.click(`${HO} [data-act=inst-ho-sign]`);
     await page.waitFor(`/Thank you\\. Please hand the phone back\\./.test(document.querySelector('${HO} h1')?.textContent || '')`, 15000);
     assert.deepEqual(await hoGold(page), ['Save visit']);
