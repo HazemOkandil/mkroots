@@ -899,6 +899,7 @@ route('GET', '/api/me', (ctx) => {
     test: TEST_COPY,
     version: APP_VERSION, // a page left open through an update compares this with its own APP_VERSION (the "New updates" note)
     features: instOn() ? ['inst'] : [], // Installation 1.6: 'inst' while Jobs is on in a department (the app and the offline re-queue read it)
+    inst_visit_depts: instOn() ? instVisitDepts() : [], // Task 13: the departments whose projects carry the site-visit tag (the Levels tab asks only for those)
   };
 });
 
@@ -1428,6 +1429,10 @@ if (QA) { // ruling F27: the recording hook exists only on a QA server
   PROGRESS_HOOKS.push(function qaHookLog(l, p, prev, next) { qaHooks.calls.push({ hook: 'progress', prev, next, project_id: p.id, level_id: l.id }); qaWrite(p, 'progress'); if (qaHooks.fail) throw new Error('QA hook made to fail'); });
   START_HOOKS.push(function qaHookLog(p, user, how) { qaHooks.calls.push({ hook: 'start', how, project_id: p.id }); qaWrite(p, 'start'); if (qaHooks.fail) throw new Error('QA hook made to fail'); });
 }
+// Installation 1.6 Task 13 (spec 14.6.11): the two project site visits. Function declarations of the INSTALLATION section (hoisted); each runs
+// only while Installation is on, and its name is the one runHook logs and the QA switch fail_hook names.
+START_HOOKS.push(instOnProjectStart);
+PROGRESS_HOOKS.push(instOnProgress);
 
 route('GET', '/api/stage-templates', (ctx) => {
   const did = int(new URL(ctx.req.url, 'http://x').searchParams.get('department')) || ctx.user.department_id;
@@ -2039,6 +2044,20 @@ function phoneKey(s) {
 }
 const serialKey = (s) => westernDigits(s).toUpperCase().replace(/[\s\-./]/g, '');
 const clinicNo = (id) => 'C-' + id, deviceNo = (id) => 'D-' + id, jobNo = (id) => 'J-' + id;
+// Task 13 (spec 6.11 step 4, Q14): the site visits' days. `days` are the working days as JavaScript day numbers (Site's settings, Saturday to
+// Thursday by default); a list with no valid day counts every day, so the loop always ends.
+const laterDay = (a, b) => (!a ? b || null : !b ? a : a > b ? a : b);
+function workDaysAhead(day, n, days) {
+  if (!instRealDay(day) || !Number.isInteger(n) || n < 0) return null;
+  const wd = (Array.isArray(days) ? days : []).filter((x) => Number.isInteger(x) && x >= 0 && x <= 6), ok = (d) => !wd.length || wd.includes(new Date(instDayMs(d)).getUTCDay());
+  let d = day;
+  for (let i = 0; i < n; i++) { do d = addDays(d, 1); while (!ok(d)); }
+  return d;
+}
+// Visit 1's "Visit by": n working days after the later of the project's start and the day the visit stages were chosen
+const visitByDay = (startDay, chosenDay, n, days) => workDaysAhead(laterDay(startDay, chosenDay), n, days);
+// "Site visits coming up" (6.11 step 5): a stage not done that has reached the Coming up % or ends within 7 days (or has passed its end)
+const comingUpDue = (progress, pct, endDate, today) => progress < 100 && (progress >= pct || (!!endDate && instRealDay(endDate) && endDate <= addDays(today, 7)));
 // <<< inst-schedule
 
 // ---- 4.3 the tables, in dependency order. Deltas of the plan: no inst_shared_files (R-6); inst_project_links has no visit1_level_id and gains
@@ -2482,9 +2501,12 @@ route('PUT', '/api/inst/settings', (ctx) => {
   tx(() => {
     for (const k of changed) {
       const spec = INST_SETTINGS[k], show = spec.show || ((x) => x), was = instSetting(k);
-      putSet(k, next[k]);
       const stages = k === 'inst_visit_stages';
-      if (stages) putSet('inst_visit_stages_set_at', now());
+      // Task 13 (6.11 "no bursts"): projects already started get their start first, and the stages count from strictly after it, so those
+      // projects are listed for oversight, never given a visit by Roots
+      const started = stages ? stampStarts() : null;
+      putSet(k, next[k]);
+      if (stages) putSet('inst_visit_stages_set_at', stampAfter(started));
       // the log keeps the real old and new values (for the stages their JSON); the note says it in plain words
       log(user, 'inst_settings', { detail: stages ? `${k}: ${was || '(not chosen yet)'} → ${next[k] || '(cleared)'}${cleared ? ' (visit departments changed)' : ''}` : `${k}: ${show(was)} → ${show(next[k])}` });
       const line = stages ? (cleared ? 'visit stages cleared because the visit departments changed' : (was && next[k] ? 'visit stages changed' : `visit stages ${show(was)} → ${show(next[k])}`)) : `${spec.note} ${show(was)} → ${show(next[k])}`;
@@ -3750,12 +3772,33 @@ function instLinkAll() {
   }
   return mails;
 }
-// The two site visits as the summary shows them until Task 13 builds them: on or off (with the reason), "Not needed" (with the reason), visit 2's
-// chosen stage.
-function visitsOf(l) {
-  const off = !l || l.visits === 'off';
-  const one = (n) => ({ on: !off, word: !l ? 'No site visits' : off ? 'Site visits switched off' : l[`visit${n}_skip`] ? 'Not needed' : 'Not started yet',
-    reason: off ? (l ? l.visits_off_reason : '') : l[`visit${n}_skip`] || '', ...(n === 2 ? { level_id: l ? l.visit2_level_id : null } : {}) });
+// The two site visits as the summary and the By project tab show them (Task 13): on or off (with the reason), "Not needed" (with the reason), the
+// job's own status word once it exists, otherwise where the visit stands; for visit 2 the stage it follows and how it was found (5.18 words),
+// level_id (the per-project choice) and choose (the per-project choice is open: only while Setup's stages find none). tone: the word's colour.
+function visitsOf(l, p) {
+  const off = !l || l.visits === 'off', cfg = visitConfig();
+  const r = p ? resolveVisit2Stage(p, cfg[2], l || null) : { how: 'no_match', level: null };
+  const HOW = { template: 'from template', name: 'matched by name', project: 'chosen for this project' };
+  const one = (n) => {
+    const c = cfg[n], j = l && p ? svJob(p.id, n) : null, skip = l ? l[`visit${n}_skip`] : '';
+    let word, tone = 'blue-grey';
+    if (!l) word = 'No site visits';
+    else if (off) { word = 'Site visits switched off'; tone = 'amber'; }
+    else if (skip && !(j && !['cancelled', 'declined'].includes(j.status))) word = 'Not needed';
+    else if (j) { word = JOB_WORD(j, jobExtras(j)); tone = JOB_TONE[j.status] || 'blue-grey'; }
+    else if (!c) word = 'Not chosen yet';
+    else if (!c.on) word = 'Switched off in Setup';
+    else if (n === 1) {
+      const started = !!l.started_at || projectStarted(p.id), setAt = getSet('inst_visit_stages_set_at', '');
+      word = !started ? 'Due when the project starts' : l.started_at && (l.started_at < setAt || l.started_at <= l.armed_at) ? 'Started before visits were switched on' : 'Not made yet';
+      if (word !== 'Due when the project starts') tone = 'amber';
+    } else if (r.how === 'none_template') word = 'Not for this template';
+    else if (r.how === 'no_match') { word = 'No stage matched — choose one'; tone = 'red'; }
+    else word = `Due after ${r.level.name} (${r.level.progress}%)`;
+    const o = { on: !off, word, tone, reason: off ? (l ? l.visits_off_reason : '') : skip || '', job: j ? { id: j.id, no: jobNo(j.id), status: j.status } : null };
+    if (n === 2) Object.assign(o, { level_id: l ? l.visit2_level_id : null, how: r.how, follows: r.level ? `${r.level.name} (${HOW[r.how]})` : '', choose: ['no_match', 'project'].includes(r.how) });
+    return o;
+  };
   return { 1: one(1), 2: one(2) };
 }
 // GET /api/inst/projects/:id (canSeeInstProject; 3.3 with R-6): the summary view only. Never the project's team, members, submissions, requests,
@@ -3773,7 +3816,7 @@ route('GET', '/api/inst/projects/:id', (ctx) => {
   return {
     id: p.id, name: p.name, doctor: p.doctor, phase: p.phase, department_name: deptName(p.department_id), job_type: p.job_type, details: instReadsAll(p) ? p.details : '',
     stages: q.all(`SELECT id, name, progress, start_date, end_date, sort FROM levels WHERE project_id=? ORDER BY sort, id`, p.id),
-    visits: visitsOf(l),
+    visits: visitsOf(l, p),
     clinic: c ? { id: c.id, name: c.name } : null,
     devices: devs.map((dv) => ({ ...deviceCard(dv, ws.get(dv.id), cats, today, alertDays), expected_delivery_date: dv.expected_delivery_date, delivery_date: dv.delivery_date,
       expected_install_date: dv.expected_install_date, install_date: dv.install_date, handover_date: dv.handover_date,
@@ -3796,9 +3839,13 @@ route('PUT', '/api/inst/projects/:id/link', (ctx) => {
   const clinicId = b.clinic_id !== undefined && b.clinic_id !== null && b.clinic_id !== '' ? clinicForWrite(int(b.clinic_id)).id : cur ? cur.clinic_id : null;
   let v2 = cur ? cur.visit2_level_id : null;
   if (b.visit2_level_id !== undefined) {
-    // "only while visit 2 shows No stage matched" (409 "Visit 2 already follows a stage of this project.") arrives with the visit resolver, Task 13
+    // Task 13 (2.2, 14.6.11): a stage is picked for one project only while Setup's stages find none in it ("No stage matched"); clearing is free
     if (b.visit2_level_id === null || b.visit2_level_id === '') v2 = null;
-    else { const lv = q.get(`SELECT id FROM levels WHERE id=? AND project_id=?`, int(b.visit2_level_id), p.id); if (!lv) bad('Choose a stage of this project.'); v2 = lv.id; }
+    else {
+      const lv = q.get(`SELECT id FROM levels WHERE id=? AND project_id=?`, int(b.visit2_level_id), p.id); if (!lv) bad('Choose a stage of this project.');
+      if (lv.id !== v2 && resolveVisit2Stage(p, visitConfig()[2], cur || null, { own: false }).how !== 'no_match') throw new HttpError(409, 'Visit 2 already follows a stage of this project.');
+      v2 = lv.id;
+    }
   }
   const before = cur || { clinic_id: null, visits: 'on', visits_off_reason: '', visit2_level_id: null };
   const next = { clinic_id: clinicId, visits, visits_off_reason: reason, visit2_level_id: v2 };
@@ -3891,6 +3938,8 @@ function instPapers(u, scope, page) {
       original_name: r.original_name ?? r.file_title, size: r.size ?? null, removed: r.original_name == null, paper_type: r.paper_type, paper_type_label: INST_PAPER_TYPES[r.paper_type] || r.paper_type,
       entity_type: r.entity_type, entity_id: r.entity_id, entity_label: instEntityLabel(r.entity_type, r.entity_id), linked_at: r.linked_at, linked_by_name: r.linked_by_name || '',
       uploaded_by: r.uploaded_by ?? null, uploaded_by_name: r.uploaded_by_name || '', department_id: r.department_id ?? null, created_at: r.created_at || r.linked_at }));
+  // Task 7 review M-2 (Task 13): can_unlink says what POST /api/inst/links/:id/unlink will allow, so the page never offers a refused Unlink
+  for (const r of rows) r.can_unlink = linkUnlinkable(u, r.entity_type, r.entity_id);
   const seen = new Map(withSeen(u, 'file', rows.filter((r) => r.id), fileSeen).map((r) => [r.link_id, r]));
   return { papers: rows.map((r) => seen.get(r.link_id) || r), total, page, pages: Math.max(1, Math.ceil(total / 50)) };
 }
@@ -3966,11 +4015,16 @@ route('POST', '/api/inst/links', (ctx) => {
   return { id };
 });
 // POST /api/inst/links/:id/unlink (Eng, Over): the row stays, with who and when. A paper of a reported visit or of an import is oversight's.
+// The one rule for the route and the papers list's can_unlink (Task 7 review M-2)
+function linkUnlinkable(u, type, id) {
+  if (instAdmin(u)) return true;
+  return !(type === 'import' || (type === 'visit' && q.get(`SELECT 1 FROM inst_visits WHERE id=? AND reported_at IS NOT NULL`, id)));
+}
 route('POST', '/api/inst/links/:id/unlink', (ctx) => {
   const u = ctx.user; if (!paperPeople(u)) forbid(INST_NO_TOOL);
   const l = q.get(`SELECT * FROM inst_links WHERE id=?`, int(ctx.params.id)) || notFound('Paper not found.');
   if (l.unlinked_at) throw new HttpError(409, 'This paper is already unlinked.');
-  if (!instAdmin(u) && (l.entity_type === 'import' || (l.entity_type === 'visit' && q.get(`SELECT 1 FROM inst_visits WHERE id=? AND reported_at IS NOT NULL`, l.entity_id)))) forbid(ONLY_OVER);
+  if (!linkUnlinkable(u, l.entity_type, l.entity_id)) forbid(ONLY_OVER);
   tx(() => {
     q.run(`UPDATE inst_links SET unlinked_by=?, unlinked_at=? WHERE id=? AND unlinked_at IS NULL`, u.id, now(), l.id);
     paperEvent({ type: l.entity_type, id: l.entity_id }, 'paper_unlinked', u, paperNote(l.file_title, l.paper_type));
@@ -4139,12 +4193,13 @@ function readJobDevices(v, clinicId) {
 }
 // The job, its devices and its requests, in the caller's transaction. Every job is made here, so the 4.4 rule (one open installation job per
 // device) is checked here once for every path (a call, Plan installation, Same problem again; Task 13's install site visit too): review I1, N1.
+// u: the person, or null for a job Roots makes by itself (a site visit, Task 13).
 function insertJob(u, row, deviceIds, asks) {
   if (row.kind === 'install' || (row.kind === 'site_visit' && row.site_mode === 'install')) assertNoInstallJob(deviceIds);
-  const t = now();
+  const t = now(), uid = u ? u.id : null;
   const id = insertRow('inst_jobs', { ...row, status_at: t, created_at: t, updated_at: t });
-  for (const d of deviceIds) q.run(`INSERT INTO inst_job_devices (job_id,device_id,added_by,added_at) VALUES (?,?,?,?)`, id, d, u.id, t);
-  asks.forEach((text, i) => q.run(`INSERT INTO inst_job_lines (job_id,kind,text,added_how,sort,created_by,created_at) VALUES (?,'ask',?,'intake',?,?,?)`, id, text, i, u.id, t));
+  for (const d of deviceIds) q.run(`INSERT INTO inst_job_devices (job_id,device_id,added_by,added_at) VALUES (?,?,?,?)`, id, d, uid, t);
+  asks.forEach((text, i) => q.run(`INSERT INTO inst_job_lines (job_id,kind,text,added_how,sort,created_by,created_at) VALUES (?,'ask',?,'intake',?,?,?)`, id, text, i, uid, t));
   return id;
 }
 
@@ -4202,7 +4257,7 @@ function jobFull(u, j) {
   if (j.project_id) {
     const p = q.get(`SELECT * FROM projects WHERE id=?`, j.project_id);
     if (p && canSeeInstProject(u, p)) project = { id: p.id, name: p.name, doctor: p.doctor, phase: p.phase, archived: !!p.archived, department_name: deptName(p.department_id),
-      stages: q.all(`SELECT id, name, progress FROM levels WHERE project_id=? ORDER BY sort, id`, p.id), visits: visitsOf(q.get(`SELECT * FROM inst_project_links WHERE project_id=?`, p.id)),
+      stages: q.all(`SELECT id, name, progress FROM levels WHERE project_id=? ORDER BY sort, id`, p.id), visits: visitsOf(q.get(`SELECT * FROM inst_project_links WHERE project_id=?`, p.id), p),
       papers: instReadsAll(p) ? q.all(`SELECT id, title, original_name, created_at FROM files WHERE kind='paper' AND project_id=? ORDER BY created_at DESC, id DESC LIMIT 50`, p.id) : [] };
   }
   // the plan (Task 10): every version, newest first; the live tools, parts and papers (the approved plan's); the approval card for an approver
@@ -4452,6 +4507,366 @@ route('POST', '/api/inst/projects/:id/plan-installation', (ctx) => {
     return { body: { id, no: jobNo(id), status: eng ? 'checking' : 'new' }, after: () => sendLater(mails) };
   });
 });
+
+// ---- the two project site visits (Task 13; spec R-2, R-3, 2.2 site-visit rows, 2.3 owner answers Q1 and Q14, 3.3, 4.4 inst_project_links, 4.8 Site
+// visits, 5.18, 6.11 as rewritten by R-2, 9.2, 12.4 risk 2, 14.6.11). Owner's Q1: visit 1 is the site handover (as-is survey, planning the device
+// points), made when the project STARTS (ruling F20: it leaves brief, or a first stage goes above 0%); visit 2 follows the stage that completes the
+// services connections ("MEP rough-in"), made when that stage first reaches 100%. Q14: a "Visit by" date and a warning on Site's later stages,
+// never a hold; the early-plan switch stays off. Nothing happens while Setup says "Not chosen yet". Nothing is retroactive: a project that started
+// (or finished the stage) before the visits were switched on for it is listed for oversight to decide, and the 07:00 safety net creates only what
+// a failed hook missed after the project was armed and the stages chosen. A cancelled or declined visit is never made again by Roots (a job of ANY
+// status for (project, n) stops it); oversight can still plan one by hand. The hooks may run again (Task 1 M3: back to brief and started again,
+// two people saving at once): every path checks first and the partial unique index ux_inst_site_visit makes a second live job impossible.
+const SV_LIVE = `status NOT IN ('cancelled','declined')`;
+const linkRow = (pid) => q.get(`SELECT * FROM inst_project_links WHERE project_id=?`, pid);
+const svJob = (pid, n) => q.get(`SELECT * FROM inst_jobs WHERE project_id=? AND site_visit_no=? ORDER BY (${SV_LIVE}) DESC, id DESC LIMIT 1`, pid, n) || null;
+const laterOf = (a, b) => ((a || '') > (b || '') ? a : b) || '';
+// visitConfig(): Setup's choice per visit, or null = "Not chosen yet" (5.17). Task 3 carry: with no live visit department the choice is not set;
+// a chosen template stage of a department that is no longer a visit department is left out; a chosen stage whose template line is gone keeps
+// matching by its stored name (14.6.11).
+function visitConfig() {
+  const none = { 1: null, 2: null }, raw = instSetting('inst_visit_stages');
+  if (!raw) return none;
+  let o; try { o = JSON.parse(raw); } catch { return none; }
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return none;
+  const depts = instVisitDepts().filter((id) => activeDept(id));
+  if (!depts.length) return none;
+  const tplOk = (tid) => { const t = q.get(`SELECT department_id FROM stage_templates WHERE id=?`, tid); return !!t && depts.includes(t.department_id); };
+  const out = { 1: null, 2: null };
+  for (const n of [1, 2]) {
+    const s = o[n]; if (!s || typeof s !== 'object') continue;
+    const base = { on: s.on !== false && s.on !== 0, label: typeof s.label === 'string' ? s.label : '', mode: s.mode === 'install' || s.mode === 'check' ? s.mode : n === 1 ? 'check' : 'install' };
+    if (n === 1) { out[1] = base; continue; }
+    const items = (Array.isArray(s.items) ? s.items : []).filter((it) => it && typeof it === 'object' && Number.isInteger(it.id))
+      .filter((it) => { const i = q.get(`SELECT template_id FROM stage_template_items WHERE id=?`, it.id); return !i || tplOk(i.template_id); })
+      .map((it) => ({ id: it.id, name: String(it.name || '') }));
+    out[2] = { ...base, items, names: (Array.isArray(s.names) ? s.names : []).map(String), none: (Array.isArray(s.none) ? s.none : []).filter((t) => Number.isInteger(t) && tplOk(t)) };
+  }
+  return out;
+}
+// resolveVisit2Stage(p, cfg, link) -> { level_id, how, level } (14.6.11, first match wins). none_template: every stage made from a template comes
+// from a template ticked "No visit 2" (checked first, so a short job's "MEP rough-in" is not matched by name); 1 'template': a stage made from a
+// chosen template line; 2 'name': a stage whose nameKey equals a chosen line's stored name or an extra name (the first by sort, then id); 3
+// 'project': oversight's choice for this project, while that stage exists (own: false leaves rule 3 out, for the "only while No stage matched"
+// guard); else 'no_match'. Without a choice in Setup only rule 3 can answer.
+function resolveVisit2Stage(p, cfg = visitConfig()[2], link = undefined, { own = true } = {}) {
+  const levels = q.all(`SELECT l.id, l.name, l.sort, l.progress, l.start_date, l.end_date, l.template_item_id, l.completed_at, l.updated_at, i.template_id
+    FROM levels l LEFT JOIN stage_template_items i ON i.id=l.template_item_id WHERE l.project_id=? ORDER BY l.sort, l.id`, p.id);
+  const hit = (lv, how) => ({ level_id: lv.id, how, level: lv });
+  if (cfg) {
+    const made = levels.filter((lv) => lv.template_item_id && lv.template_id != null);
+    if (made.length && made.every((lv) => cfg.none.includes(lv.template_id))) return { level_id: null, how: 'none_template', level: null };
+    const ids = new Set(cfg.items.map((i) => i.id)), byItem = levels.find((lv) => lv.template_item_id && ids.has(lv.template_item_id));
+    if (byItem) return hit(byItem, 'template');
+    const keys = new Set([...cfg.items.map((i) => nameKey(i.name)), ...cfg.names.map(nameKey)].filter(Boolean));
+    const byName = levels.find((lv) => keys.has(nameKey(lv.name)));
+    if (byName) return hit(byName, 'name');
+  }
+  if (own) {
+    const l = link === undefined ? linkRow(p.id) : link, mine = l && l.visit2_level_id ? levels.find((lv) => lv.id === l.visit2_level_id) : null;
+    if (mine) return hit(mine, 'project');
+  }
+  return { level_id: null, how: 'no_match', level: null };
+}
+const firstStage = (pid) => q.get(`SELECT id, name FROM levels WHERE project_id=? ORDER BY sort, id LIMIT 1`, pid) || null;
+// started_at (R-7): the moment the project started for Installation, written once (C14: the one place that stamps a start after the link row exists)
+const stampStart = (pid, t = now()) => q.run(`UPDATE inst_project_links SET started_at=? WHERE project_id=? AND started_at IS NULL`, t, pid);
+// Setup's save of the visit stages (14.6.11 "no bursts"): every linked project that has already started gets its start now, before the stages are
+// stored, so it counts as started before the visits were switched on (listed, never made). Returns the moment written.
+function stampStarts() {
+  const t = now();
+  for (const r of q.all(`SELECT project_id FROM inst_project_links WHERE started_at IS NULL`)) if (projectStarted(r.project_id)) stampStart(r.project_id, t);
+  return t;
+}
+// Is visit 1 still to come (5.18, Q14 a)? Setup has it on, the project's visits are on and not "Not needed", and it is not done: no job of it is
+// finished, cancelled or declined ("its job is closed") and none of its visits is reported.
+function visit1Pending(p, l = linkRow(p.id), cfg = visitConfig()[1]) {
+  if (!cfg || !cfg.on || !l || l.visits !== 'on' || l.visit1_skip) return false;
+  const j = svJob(p.id, 1);
+  if (!j) return true;
+  if (JOB_FINAL.includes(j.status)) return false;
+  return !q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status='done'`, j.id);
+}
+// createSiteVisit(p, n, {user, mode, mails, manual}) -> job id, or null when a live one exists. Inside SAVEPOINT inst_sv (inside a hook's
+// savepoint, a tx() or none); a duplicate the unique index refuses rolls back to it and tells nobody. The job: kind and origin site_visit, urgency 3,
+// created_by NULL (Roots made it), the stage it follows (visit 2) or the project's first stage (visit 1), the clinic's planned and delivered
+// devices of the project (an install visit leaves out any already on an open installation job, 4.4), and for visit 1 its Visit by. Who is told
+// (9.2): every engineer (urgent), the coordinator (normal), the project's department heads (normal, linking the project's Levels tab).
+function createSiteVisit(p, n, { user = null, mode = null, mails = [], manual = false } = {}) {
+  const cfg = visitConfig()[n], l = linkRow(p.id);
+  if (!l || !l.clinic_id) { if (manual) throw new HttpError(409, 'Link this project to a clinic first.'); return null; }
+  const m = mode || (cfg && cfg.mode) || (n === 1 ? 'check' : 'install');
+  const lv = n === 1 ? firstStage(p.id) : (resolveVisit2Stage(p, cfg, l).level || null);
+  const title = n === 1 ? `Site visit 1 — ${p.name} (site handover)` : `Site visit 2 — ${p.name}${lv ? ` (after ${lv.name})` : ''}`;
+  try {
+    return savepoint('inst_sv', () => {
+      if (q.get(`SELECT 1 FROM inst_jobs WHERE project_id=? AND site_visit_no=? AND ${SV_LIVE}`, p.id, n)) return null;
+      const devs = q.all(`SELECT id FROM inst_devices WHERE project_id=? AND clinic_id=? AND ${LIVE_DEVICE} AND status IN ('planned','delivered') ORDER BY id`, p.id, l.clinic_id)
+        .map((r) => r.id).filter((id) => m !== 'install' || !openInstallJob(id));
+      let due = null;
+      if (n === 1) {
+        const start = l.started_at ? localDay(new Date(l.started_at)) : localDay(), setAt = getSet('inst_visit_stages_set_at', '');
+        due = visitByDay(manual ? laterDay(start, localDay()) : start, setAt ? localDay(new Date(setAt)) : '', Number(instSetting('inst_visit1_by_days')) || 3, workDays());
+      }
+      const id = insertJob(null, { kind: 'site_visit', origin: 'site_visit', clinic_id: l.clinic_id, project_id: p.id, site_visit_no: n, site_mode: m, level_id: lv ? lv.id : null,
+        title, urgency: 3, created_by: null, status: 'new', due_by: due, due_reason: due ? 'visit1' : '' }, devs, []);
+      jobEvent(id, 'created', { user, note: manual ? `Site visit ${n} planned by hand` : n === 1 ? 'Made by Roots when the project started' : `Made by Roots when ${lv ? lv.name : 'its stage'} reached 100%` });
+      log(user, 'inst_site_visit_created', { entity_type: 'inst_job', entity_id: id, department_id: instHomeId(), project_id: p.id, detail: `${jobNo(id)} ${title}` });
+      const link = instLink.job(id), entity = ['inst_job', id], except = user ? user.id : undefined, what = `Site visit ${n} is due: ${p.name}`;
+      keepMail(mails, instNotify(instPeople(), 'inst_job', what, title, link, except, { major: true, deferEmail: true, entity }));
+      keepMail(mails, instNotify(coordinatorIds(), 'inst_job', what, title, link, except, { deferEmail: true, entity }));
+      keepMail(mails, instNotify(deptHeads(p.department_id), 'inst_visit', `Installation visit ${n} is due: ${p.name}`, (cfg && cfg.label) || '', instLink.stages(p.id), except, { deferEmail: true }));
+      return id;
+    });
+  } catch (e) { if (/UNIQUE constraint failed: inst_jobs/.test(String(e && e.message))) return null; throw e; }
+}
+// Visit 1 for a project whose start is recorded: only when it started after it was armed (a project already running when the tools came on is
+// listed, not made) and not before the stages were chosen, and Roots never made one for it before (any status).
+function tryVisit1(p, mails) {
+  const cfg = visitConfig()[1], l = linkRow(p.id), setAt = getSet('inst_visit_stages_set_at', '');
+  if (!cfg || !cfg.on || !l || l.visits !== 'on' || l.visit1_skip || !l.started_at) return null;
+  if (l.started_at < setAt || l.started_at <= l.armed_at) return null;
+  if (q.get(`SELECT 1 FROM inst_jobs WHERE project_id=? AND site_visit_no=1`, p.id)) return null;
+  return createSiteVisit(p, 1, { mode: cfg.mode, mails });
+}
+// The link row a hook needs: a project of a visit department made while it could not be linked gets it now, armed from its own creation (it
+// was a visit-department project all along).
+function hookLink(p, user, mails) {
+  let l = linkRow(p.id);
+  if (!l && instVisitDepts().includes(p.department_id)) {
+    instLinkProject(p, { user, mails });
+    q.run(`UPDATE inst_project_links SET armed_at=? WHERE project_id=? AND armed_at>?`, p.created_at, p.id, p.created_at);
+    l = linkRow(p.id);
+  }
+  return l;
+}
+// Visit 2 when "the" stage reached 100% (levelId: the stage that did; null: whichever it is, for the safety net)
+function tryVisit2(p, levelId, mails, user = null) {
+  const cfg = visitConfig()[2]; if (!cfg || !cfg.on) return null;
+  const l = hookLink(p, user, mails);
+  if (!l || l.visits !== 'on' || l.visit2_skip) return null;
+  const r = resolveVisit2Stage(p, cfg, l);
+  if (!r.level || (levelId != null && r.level_id !== levelId)) return null;
+  if (q.get(`SELECT 1 FROM inst_jobs WHERE project_id=? AND site_visit_no=2`, p.id)) return null;
+  return createSiteVisit(p, 2, { mode: cfg.mode, mails });
+}
+// START_HOOKS (registered with the hooks): the project started. Its start is recorded once; visit 1 is made when it may be.
+function instOnProjectStart(p0, user) {
+  if (!instOn()) return undefined;
+  const p = q.get(`SELECT * FROM projects WHERE id=?`, p0.id);
+  if (!p || p.archived || p.job_type === 'lab') return undefined;
+  const mails = [], l = hookLink(p, user, mails);
+  if (!l) return undefined;
+  stampStart(p.id);
+  tryVisit1(p, mails);
+  return mails.length ? () => sendLater(mails) : undefined;
+}
+// PROGRESS_HOOKS: visit 2 when its stage first reaches 100%; and a later stage moved off 0% while visit 1 is still to come is recorded (the board's
+// "Site stages started before Installation visit 1"; Site was asked "Save anyway?" and the save is never refused).
+function instOnProgress(l, p0, prev, next, user) {
+  if (!instOn()) return undefined;
+  const p = q.get(`SELECT * FROM projects WHERE id=?`, p0.id);
+  if (!p || p.archived || p.job_type === 'lab') return undefined;
+  const mails = [];
+  if (prev < 100 && next >= 100) tryVisit2(p, l.id, mails, user);
+  if (prev === 0 && next > 0) {
+    const f = firstStage(p.id);
+    if (f && f.id !== l.id && visit1Pending(p)) log(user, 'inst_stage_before_visit1', { entity_type: 'level', entity_id: l.id, department_id: p.department_id, project_id: p.id, detail: `${l.name} — ${p.name}` });
+  }
+  return mails.length ? () => sendLater(mails) : undefined;
+}
+// The 07:00 safety net (14.6.11, 14.7 last step): a project whose start was missed (its start hook failed, so its stamp was rolled back) gets
+// its start now and visit 1; "the" stage at 100% whose completed_at (else updated_at) is on or after the later of armed_at and the day the
+// stages were chosen gets visit 2. Each project in its own transaction and try/catch; the emails after each COMMIT.
+function instSafetyNet() {
+  if (!instOn()) return 0;
+  const cfg = visitConfig(), on1 = !!(cfg[1] && cfg[1].on), on2 = !!(cfg[2] && cfg[2].on);
+  if (!on1 && !on2) return 0;
+  const setAt = getSet('inst_visit_stages_set_at', '');
+  let made = 0;
+  for (const r of q.all(`SELECT l.project_id FROM inst_project_links l JOIN projects p ON p.id=l.project_id WHERE l.visits='on' AND p.archived=0 AND COALESCE(p.job_type,'')<>'lab' ORDER BY l.project_id`)) {
+    const mails = [];
+    try {
+      tx(() => {
+        const p = q.get(`SELECT * FROM projects WHERE id=?`, r.project_id);
+        if (on1 && !linkRow(p.id).started_at && projectStarted(p.id)) stampStart(p.id);
+        if (on1 && tryVisit1(p, mails)) made++;
+        if (on2) {
+          const l = linkRow(p.id), x = resolveVisit2Stage(p, cfg[2], l);
+          if (!l.visit2_skip && x.level && x.level.progress >= 100 && (x.level.completed_at || x.level.updated_at || '') >= laterOf(l.armed_at, setAt) && tryVisit2(p, x.level_id, mails)) made++;
+        }
+      });
+      sendLater(mails);
+    } catch (e) {
+      console.error(`  Site-visit safety net: project ${r.project_id}: ${e.message}`);
+      try { log(null, 'hook_failed', { detail: `instSafetyNet: ${e.message}`, project_id: r.project_id }); } catch { /* the console has it */ }
+    }
+  }
+  return made;
+}
+// The morning job (spec 14.7): Task 14 adds its other steps before this one, each in its own try/catch. Nothing while the tools are off.
+function instMorning(now) {
+  if (!instOn()) return;
+  try { const n = instSafetyNet(now); if (n) console.log(`  Site-visit safety net: ${n} visit(s) made.`); } catch (e) { console.error(`  Site-visit safety net failed: ${e.message}`); }
+}
+registerJob('inst_morning', { at: () => instSetting('inst_morning_time'), days: 'work', run: instMorning });
+
+// The site-visit list (4.8, 5.16): per linked project how each visit stands, and the lists the board shows.
+const SV_RESULT = (k, outcome) => (outcome === 'points_to_fix' ? (k ? `${k} point${k === 1 ? '' : 's'} to fix` : 'No points for Site') : outcome === 'checked_ok' ? 'All OK'
+  : outcome === 'installed' ? 'Installed' : outcome ? 'Needs another visit' : '');
+function siteVisitsBoard() {
+  const cfg = visitConfig(), setAt = getSet('inst_visit_stages_set_at', ''), today = localDay(), pct = Number(instSetting('inst_coming_up_pct')) || 80;
+  const on1 = !!(cfg[1] && cfg[1].on), on2 = !!(cfg[2] && cfg[2].on), week = addDays(today, 7);
+  const out = { chosen: { 1: !!cfg[1], 2: !!cfg[2] }, projects: [], coming_up: [], stage_not_found: [], started_before_on: [], finished_before_on: [], no_devices: [], visit_by_passed: [], stages_before_visit1: [] };
+  const rows = q.all(`SELECT l.*, p.name, p.doctor, p.phase, p.department_id, p.created_at AS p_created_at FROM inst_project_links l JOIN projects p ON p.id=l.project_id
+    WHERE p.archived=0 AND COALESCE(p.job_type,'')<>'lab' ORDER BY p.id DESC LIMIT 500`);
+  for (const l of rows) {
+    const p = { id: l.project_id, name: l.name, department_id: l.department_id }, on = l.visits === 'on', base = { project_id: p.id, name: l.name };
+    const j1 = svJob(p.id, 1), j2 = svJob(p.id, 2), r = resolveVisit2Stage(p, cfg[2], l), started = !!l.started_at || projectStarted(p.id);
+    const devices = q.get(`SELECT COUNT(*) n FROM inst_devices WHERE project_id=? AND ${LIVE_DEVICE}`, p.id).n;
+    const before1 = !!l.started_at && (l.started_at < setAt || l.started_at <= l.armed_at);
+    const s1 = j1 ? j1.status : !cfg[1] ? 'not_chosen' : !cfg[1].on ? 'setup_off' : !on ? 'off' : l.visit1_skip ? 'not_needed' : !started ? 'not_started' : before1 ? 'started_before_on' : 'missing';
+    out.projects.push({ ...base, doctor: l.doctor, phase: l.phase, department_name: deptName(l.department_id), clinic_id: l.clinic_id, visits: l.visits, visits_off_reason: l.visits_off_reason, devices,
+      visit1: { status: s1, job_id: j1 ? j1.id : null, job_no: j1 ? jobNo(j1.id) : '', due_by: j1 ? j1.due_by : null, skip: l.visit1_skip },
+      visit2: { how: r.how, level: r.level ? { id: r.level.id, name: r.level.name } : null, progress: r.level ? r.level.progress : null, job_id: j2 ? j2.id : null, job_no: j2 ? jobNo(j2.id) : '', skip: l.visit2_skip } });
+    if (!on) continue;
+    const live = l.phase !== 'delivered';
+    if (live && !devices) out.no_devices.push(base);
+    if (on1 && !l.visit1_skip && !j1) {
+      if (before1) out.started_before_on.push({ ...base, started_at: l.started_at });
+      const f = firstStage(p.id), fs = f ? q.get(`SELECT start_date FROM levels WHERE id=?`, f.id).start_date : null;
+      if (live && !started && fs && fs <= week) out.coming_up.push({ ...base, visit: 1, level: f, progress: 0, start_date: fs, devices, no_devices: !devices });
+    }
+    if (on2 && !l.visit2_skip && !j2) {
+      if (live && r.how === 'no_match') out.stage_not_found.push(base);
+      if (r.level && r.level.progress >= 100 && (r.level.completed_at || r.level.updated_at || '') < laterOf(l.armed_at, setAt)) out.finished_before_on.push({ ...base, level_id: r.level.id, level: r.level.name, completed_at: r.level.completed_at || r.level.updated_at });
+      if (live && r.level && comingUpDue(r.level.progress, pct, r.level.end_date, today)) out.coming_up.push({ ...base, visit: 2, level: { id: r.level.id, name: r.level.name }, progress: r.level.progress, end_date: r.level.end_date, devices, no_devices: !devices });
+    }
+    if (j1 && !JOB_FINAL.includes(j1.status) && j1.due_by && j1.due_by < today && !q.get(`SELECT 1 FROM inst_visits WHERE job_id=? AND status='done'`, j1.id)) out.visit_by_passed.push({ ...base, job_id: j1.id, no: jobNo(j1.id), due_by: j1.due_by });
+    if (visit1Pending(p, l, cfg[1])) {
+      const seen = new Set();
+      for (const a of q.all(`SELECT a.entity_id, a.created_at, u.name AS by_name, v.name AS level FROM activity a LEFT JOIN users u ON u.id=a.user_id JOIN levels v ON v.id=a.entity_id
+          WHERE a.action='inst_stage_before_visit1' AND a.project_id=? ORDER BY a.id`, p.id)) {
+        if (seen.has(a.entity_id)) continue; seen.add(a.entity_id);
+        out.stages_before_visit1.push({ ...base, level_id: a.entity_id, level: a.level, at: a.created_at, by_name: a.by_name || '' });
+      }
+    }
+  }
+  return out;
+}
+route('GET', '/api/inst/site-visits', (ctx) => {
+  const u = ctx.user; if (!jobsAccess(u) && !isEngineer(u, 'inst_register')) forbid(INST_NO_TOOL);
+  return siteVisitsBoard();
+});
+// GET /api/inst/stage-choices (Over; Setup's pickers, 5.17): the active templates of the visit departments with their lines, and the 50 most
+// used stage names (for name matching)
+route('GET', '/api/inst/stage-choices', (ctx) => {
+  instOver(ctx.user);
+  const depts = instVisitDepts().filter((id) => activeDept(id)), inList = depts.length ? depts.map(() => '?').join(',') : 'NULL';
+  const templates = q.all(`SELECT id, department_id, name, sort FROM stage_templates WHERE active=1 AND department_id IN (${inList}) ORDER BY department_id, sort, id`, ...depts);
+  return { templates: templates.map((t) => ({ ...t, department_name: deptName(t.department_id), items: q.all(`SELECT id, name, sort FROM stage_template_items WHERE template_id=? ORDER BY sort, id`, t.id) })),
+    names: q.all(`SELECT name, COUNT(*) n FROM levels GROUP BY name ORDER BY n DESC, name LIMIT 50`).map((r) => r.name) };
+});
+const visitNo = (v) => { const n = Number(v); if (n !== 1 && n !== 2) bad('Choose site visit 1 or 2.'); return n; };
+// POST /api/inst/projects/:id/site-visits/:n (Over): plan visit n by hand, {mode} (default: Setup's). The project must be live; a lab job has none.
+route('POST', '/api/inst/projects/:id/site-visits/:n', (ctx) => {
+  const u = ctx.user; instOver(u);
+  const n = visitNo(ctx.params.n), p = liveProject(int(ctx.params.id)), b = ctx.body || {};
+  if (p.job_type === 'lab') throw new HttpError(409, 'A lab job has no site visits.');
+  if (b.mode !== undefined && b.mode !== null && b.mode !== '' && b.mode !== 'check' && b.mode !== 'install') bad('Choose Check or Install for each site visit.');
+  const mails = [];
+  const id = tx(() => {
+    const live = q.get(`SELECT id FROM inst_jobs WHERE project_id=? AND site_visit_no=? AND ${SV_LIVE} ORDER BY id DESC LIMIT 1`, p.id, n);
+    if (live) throw new HttpError(409, `Site visit ${n} already exists: ${jobNo(live.id)}`);
+    if (!linkRow(p.id)) instLinkProject(p, { user: u, mails });
+    const made = createSiteVisit(p, n, { user: u, mode: b.mode || null, mails, manual: true });
+    if (!made) throw new HttpError(409, 'This project changed; reload.');
+    return made;
+  });
+  sendLater(mails);
+  return { id, no: jobNo(id) };
+});
+// POST /api/inst/projects/:id/site-visits/:n/not-needed (Over): {reason}. The visit stays listed as Not needed; the other of you is told (9.2).
+route('POST', '/api/inst/projects/:id/site-visits/:n/not-needed', (ctx) => {
+  const u = ctx.user; instOver(u);
+  const n = visitNo(ctx.params.n), p = liveProject(int(ctx.params.id)), reason = str((ctx.body || {}).reason, 300);
+  if (!reason) bad('Say why this visit is not needed.');
+  const live = q.get(`SELECT id FROM inst_jobs WHERE project_id=? AND site_visit_no=? AND ${SV_LIVE} ORDER BY id DESC LIMIT 1`, p.id, n);
+  if (live) throw new HttpError(409, `Site visit ${n} already exists: ${jobNo(live.id)}. Cancel it first.`);
+  const mails = [];
+  tx(() => {
+    const t = now();
+    if (!linkRow(p.id)) instLinkProject(p, { user: u, mails });
+    const was = linkRow(p.id)[`visit${n}_skip`];
+    q.run(`UPDATE inst_project_links SET visit${n}_skip=?, updated_by=?, updated_at=? WHERE project_id=?`, reason, u.id, t, p.id);
+    log(u, 'inst_site_visit_not_needed', { entity_type: 'project', entity_id: p.id, department_id: p.department_id, project_id: p.id, detail: `${p.name}: visit ${n} not needed ${was ? `(was: ${was}) ` : ''}— ${reason}` });
+    keepMail(mails, instNotify(oversightIds(), 'inst_device', `${u.name} marked site visit ${n} not needed: ${p.name}`, reason, instLink.register(`project=${p.id}`), u.id, { deferEmail: true }));
+  });
+  sendLater(mails);
+  return { ok: true };
+});
+// GET /api/inst/project-tags?project=ID (canSeeTag: the project's own department and oversight, projects of the visit departments; 3.3, 5.18).
+// Exactly the tag fields: per visit the stage it sits on, the visit's name, the status word, the booked day and time (or the day it was done), the
+// engineers' first names, the result word and the points to fix for Site (text, location, photos, the request that carries them). Plus
+// visit1_pending and the stages after visit 1's stage, for Site's warning. Oversight also gets visit2_choice (how visit 2's stage was found), for
+// the per-project control while "No stage matched".
+function svTag(n, j, levelId, c, skip) {
+  const t = { level_id: levelId, visit: n, label: (c && c.label) || '', status_word: '', when: '', engineers: [], result_word: '', points: [] };
+  if (!j) { t.status_word = skip ? 'Not needed' : n === 1 ? 'Not planned yet' : 'Not due yet'; return t; }
+  const done = q.get(`SELECT * FROM inst_visits WHERE job_id=? AND status='done' ORDER BY seq DESC LIMIT 1`, j.id);
+  const names = (vid, role) => q.all(`SELECT u.name FROM inst_visit_people p JOIN users u ON u.id=p.user_id WHERE p.visit_id=? AND p.role=? AND p.removed_at IS NULL ORDER BY p.added_at, u.id`, vid, role).map((r) => firstName(r.name));
+  if (done) {
+    const pts = q.all(`SELECT c.* FROM inst_visit_checks c JOIN inst_visits v ON v.id=c.visit_id WHERE v.job_id=? AND v.status='done' AND c.result='needs_fix' AND c.responsible='site' ORDER BY v.seq, c.id`, j.id);
+    t.status_word = 'Done'; t.when = visitWhen(done.visit_day || done.planned_date, ''); t.engineers = names(done.id, 'went');
+    t.result_word = SV_RESULT(pts.filter((c) => c.visit_id === done.id).length, done.outcome);
+    t.points = pts.map((c) => ({ text: pointText(c), location: c.location, photo_ids: q.all(`SELECT id FROM inst_photos WHERE attached_type='check' AND attached_id=? AND deleted_at IS NULL ORDER BY id`, c.id).map((r) => r.id), request_id: c.request_id }));
+    return t;
+  }
+  if (j.status === 'cancelled' || j.status === 'declined') { t.status_word = skip ? 'Not needed' : 'Cancelled'; return t; }
+  if (JOB_FINAL.includes(j.status)) { t.status_word = 'Closed'; return t; }
+  const v = q.get(`SELECT * FROM inst_visits WHERE job_id=? AND status IN ('booked','on_site') ORDER BY (status='on_site') DESC, planned_date, seq LIMIT 1`, j.id);
+  if (v) { t.status_word = v.status === 'on_site' ? 'On site' : 'Booked'; t.when = visitWhen(v.planned_date, v.time_from); t.engineers = names(v.id, 'booked'); return t; }
+  t.status_word = 'Being planned';
+  return t;
+}
+route('GET', '/api/inst/project-tags', (ctx) => {
+  const u = ctx.user, p = q.get(`SELECT * FROM projects WHERE id=?`, int(new URL(ctx.req.url, 'http://x').searchParams.get('project'))) || notFound('Project not found.');
+  if (!canSeeTag(u, p)) forbid();
+  const cfg = visitConfig(), l = linkRow(p.id), levels = q.all(`SELECT id FROM levels WHERE project_id=? ORDER BY sort, id`, p.id).map((r) => r.id);
+  const tags = [], r = resolveVisit2Stage(p, cfg[2], l || null);
+  if (l && l.visits === 'on' && p.job_type !== 'lab') {
+    const j1 = svJob(p.id, 1), j2 = svJob(p.id, 2);
+    if (j1 || (cfg[1] && cfg[1].on)) tags.push(svTag(1, j1, levels[0] ?? null, cfg[1], l.visit1_skip));
+    if (j2 || (cfg[2] && cfg[2].on && r.how !== 'none_template')) tags.push(svTag(2, j2, j2 && j2.level_id ? j2.level_id : r.level_id, cfg[2], l.visit2_skip));
+  }
+  const out = { tags, visit1_pending: !!l && p.job_type !== 'lab' && visit1Pending(p, l, cfg[1]), later_stage_ids: levels.slice(1) };
+  if (instAdmin(u)) out.visit2_choice = { how: r.how, level_id: r.level_id };
+  return out;
+});
+// Findings (6.11 step 8, 14.6.11; F3): the points to fix of a reported site visit. Site's points: ONE ordinary request from Installation to the
+// project's department, sent as the reporting engineer (requests.created_by is a real person) with system:true (never refused because a Requests
+// tool is off) and project_id NULL (the project's name is in the title); each point keeps the request's id. The clinic's points: the coordinator,
+// a normal note, to call the doctor. Sent once: a point that already has its request, or a visit whose clinic note was sent, is not sent again.
+const pointText = (c) => `${c.need === 'other' ? '' : (NEED_WORD[c.need] || c.need) + ': '}${c.note}`;
+const pointLine = (c, i) => `${i + 1}. ${pointText(c)}${c.location ? ' — ' + c.location : ''}`;
+function sendFindings(j, v, reporter, mails) {
+  if (j.kind !== 'site_visit' || !j.project_id) return;
+  const p = q.get(`SELECT * FROM projects WHERE id=?`, j.project_id), home = instHomeId();
+  if (!p || home == null) return;
+  const site = q.all(`SELECT * FROM inst_visit_checks WHERE visit_id=? AND result='needs_fix' AND responsible='site' AND request_id IS NULL ORDER BY id`, v.id);
+  if (site.length && p.department_id !== home && activeDept(p.department_id)) {
+    const k = site.length, title = `Installation site visit ${j.site_visit_no} at ${p.name}: ${k} point${k === 1 ? '' : 's'} to fix`;
+    const r = sendRequest({ ...reporter, department_id: home }, { from: home, to: p.department_id, title, details: site.map(pointLine).join('\n'), urgency: 4 }, { system: true, deferEmail: true });
+    keepMail(mails, r.mail);
+    q.run(`UPDATE inst_visit_checks SET request_id=? WHERE id IN (SELECT value FROM json_each(?))`, Number(r.id), JSON.stringify(site.map((c) => c.id)));
+    jobEvent(j.id, 'points_sent', { user: reporter, visit_id: v.id, note: `${title} (request ${r.id})` });
+  }
+  const clinic = q.all(`SELECT * FROM inst_visit_checks WHERE visit_id=? AND result='needs_fix' AND responsible='clinic' ORDER BY id`, v.id);
+  if (clinic.length && !q.get(`SELECT 1 FROM inst_job_events WHERE job_id=? AND visit_id=? AND action='clinic_points_sent'`, j.id, v.id)) {
+    keepMail(mails, instNotify(coordinatorIds(), 'inst_job', `Points for the clinic to fix: ${p.name}`, clinic.map(pointLine).join('\n'), instLink.job(j.id), reporter.id, { deferEmail: true, entity: ['inst_job', j.id] }));
+    jobEvent(j.id, 'clinic_points_sent', { user: reporter, visit_id: v.id, note: `${clinic.length} point${clinic.length === 1 ? '' : 's'} for the clinic, told to the coordinator` });
+  }
+}
 
 // POST /api/inst/jobs/:id/take (Eng, Over; Idem; 14.6.3): the guarded new -> checking. The first wins; the second reads who has it. Taking it
 // again (the same person) is the same answer. Then every "new job" alert of the job clears (clearMajor) and the sender is told.
@@ -5983,6 +6398,8 @@ function applyReport(j0, v, _clean, user, mails) {
     for (const g of q.all(`SELECT device_id, SUM(result='ok') ok, SUM(result='needs_fix') fix FROM inst_visit_checks WHERE visit_id=? AND device_id IS NOT NULL GROUP BY device_id ORDER BY device_id`, v.id))
       deviceEvent(g.device_id, 'site_checked', { ...ev, note: `Site points checked: ${g.ok} OK, ${g.fix} to fix` });
   }
+  // Task 13: the points to fix go back at once, signed or not (6.11 step 8): Site's as one request, the clinic's to the coordinator
+  sendFindings(j, v, reporter, mails);
   // parts: plan lines used; part warranties; parts outside the plan told to whoever approved it
   const outside = [];
   for (const p of q.all(`SELECT * FROM inst_visit_parts WHERE visit_id=? ORDER BY id`, v.id)) {
@@ -6307,6 +6724,8 @@ route('POST', '/api/inst/visits/:id/report', (ctx) => {
     const decision = clean.signoff ? clean.signoff.decision_reason : null;
     const r = storeReport(j, v, clean, u, decision ? { status: 'needs_decision', reason: decision } : { status: 'done' });
     if (decision) {
+      // Task 13: a site visit's points to fix never wait for the coordinator's decision about the sign-off (6.11 step 8)
+      sendFindings(j, instVisit(v.id), u, mails);
       clearMajor('inst_visit', v.id);
       keepMail(mails, instNotify(coordinatorIds(), 'inst_visit', `Report needs your decision: ${jobNo(j.id)} visit ${v.seq}`, DECISION_WORD[decision], instLink.job(j.id), u.id,
         { major: true, deferEmail: true, entity: ['inst_visit', v.id] }));

@@ -10,7 +10,7 @@ import vm from 'node:vm';
 import { REPO_ROOT } from '../helpers/demo-server.mjs';
 
 const NAMES = ['addMonths', 'warrantyEnd', 'serviceNext', 'addDays', 'daysBetween', 'monthsLeft', 'fmtDay', 'fmtDmy', 'warrantyWord', 'deviceWarrantyWord',
-  'inWarranty', 'westernDigits', 'phoneKey', 'serialKey', 'clinicNo', 'deviceNo', 'jobNo'];
+  'inWarranty', 'westernDigits', 'phoneKey', 'serialKey', 'clinicNo', 'deviceNo', 'jobNo', 'laterDay', 'workDaysAhead', 'visitByDay', 'comingUpDue'];
 function load() {
   const src = fs.readFileSync(path.join(REPO_ROOT, 'server.js'), 'utf8');
   const start = src.indexOf('// >>> inst-schedule'), end = src.indexOf('// <<< inst-schedule');
@@ -150,4 +150,41 @@ test('serialKey: Western digits, upper case, no spaces, dashes, dots or slashes'
 test('clinicNo, deviceNo, jobNo: short numbers from the row id', () => {
   const { clinicNo, deviceNo, jobNo } = load();
   assert.deepEqual([clinicNo(12), deviceNo(1043), jobNo(87)], ['C-12', 'D-1043', 'J-87']);
+});
+
+// Task 13 (spec 6.11 step 4, Q14; the working days of Site's settings, Saturday to Thursday by default)
+const SAT_TO_THU = [6, 0, 1, 2, 3, 4];
+test('workDaysAhead: the n-th working day after a day, skipping the days off', () => {
+  const { workDaysAhead } = load();
+  assert.equal(workDaysAhead('2026-10-20', 3, SAT_TO_THU), '2026-10-24', 'Tue + 3: Wed, Thu, (Fri off) Sat');
+  assert.equal(workDaysAhead('2026-10-22', 1, SAT_TO_THU), '2026-10-24', 'Thursday + 1 is Saturday');
+  assert.equal(workDaysAhead('2026-10-23', 1, SAT_TO_THU), '2026-10-24', 'from the Friday itself');
+  assert.equal(workDaysAhead('2026-10-23', 3, SAT_TO_THU), '2026-10-26');
+  assert.equal(workDaysAhead('2026-12-30', 3, SAT_TO_THU), '2027-01-03', 'across a year end, past New Year\'s Friday');
+  assert.equal(workDaysAhead('2028-02-27', 3, SAT_TO_THU), '2028-03-01', 'through a leap day');
+  assert.equal(workDaysAhead('2026-10-20', 0, SAT_TO_THU), '2026-10-20');
+  assert.equal(workDaysAhead('2026-10-20', 3, [0, 1, 2, 3, 4]), '2026-10-25', 'a five-day week: Fri and Sat off');
+  assert.equal(workDaysAhead('2026-10-20', 2, []), '2026-10-22', 'no valid day kept: every day counts (never loops)');
+  assert.equal(workDaysAhead('2026-10-20', 2, [9, 'x']), '2026-10-22');
+  assert.equal(workDaysAhead('2026-02-30', 3, SAT_TO_THU), null);
+  assert.equal(workDaysAhead('2026-10-20', -1, SAT_TO_THU), null);
+  assert.equal(workDaysAhead('2026-10-20', 1.5, SAT_TO_THU), null);
+});
+test('laterDay and visitByDay: Visit by counts from the later of the start and the day the stages were chosen', () => {
+  const { laterDay, visitByDay } = load();
+  assert.equal(laterDay('2026-10-20', '2026-10-22'), '2026-10-22');
+  assert.equal(laterDay('2026-10-22', '2026-10-20'), '2026-10-22');
+  assert.equal(laterDay('', '2026-10-20'), '2026-10-20'); assert.equal(laterDay('2026-10-20', null), '2026-10-20');
+  assert.equal(visitByDay('2026-10-20', '2026-10-15', 3, SAT_TO_THU), '2026-10-24');
+  assert.equal(visitByDay('2026-10-15', '2026-10-20', 3, SAT_TO_THU), '2026-10-24', 'chosen later: from that day');
+  assert.equal(visitByDay('2026-10-22', '', 1, SAT_TO_THU), '2026-10-24');
+});
+test('comingUpDue: from the Coming up % below 100, or when the stage ends within 7 days', () => {
+  const { comingUpDue } = load();
+  assert.equal(comingUpDue(80, 80, null, '2026-10-20'), true);
+  assert.equal(comingUpDue(79, 80, null, '2026-10-20'), false);
+  assert.equal(comingUpDue(100, 80, '2026-10-21', '2026-10-20'), false, 'done is not coming up');
+  assert.equal(comingUpDue(0, 80, '2026-10-27', '2026-10-20'), true, 'ends in 7 days');
+  assert.equal(comingUpDue(0, 80, '2026-10-28', '2026-10-20'), false);
+  assert.equal(comingUpDue(10, 80, '2026-10-01', '2026-10-20'), true, 'end date passed and not done');
 });

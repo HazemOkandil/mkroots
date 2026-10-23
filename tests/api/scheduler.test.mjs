@@ -21,7 +21,7 @@ test('QA mode: the scheduler is off and the test route runs one job', async () =
   try {
     const admin = await as(d, 'admin');
     assert.ok(await logged(d, '  Scheduler: off (QA mode)'), d.logs.join('\n'));
-    assert.ok(await logged(d, '  Scheduler jobs: cleanup'), d.logs.join('\n'));
+    assert.ok(await logged(d, '  Scheduler jobs: cleanup, inst_morning'), d.logs.join('\n')); // Task 13 registers the Installation morning job
     assert.ok(!d.logs.includes('  Scheduler: on (every 60 s)'));
     // F1: no start-up tick in QA mode, so no job has a "last ran" day yet
     assert.equal(setting(d, 'site_job_cleanup_last'), undefined);
@@ -72,7 +72,7 @@ test('a test copy without QA: the scheduler runs and the test route answers 404'
   const d = await startDemo(); // DENTFLOW_TEST=1 only
   try {
     assert.ok(await logged(d, '  Scheduler: on (every 60 s)'), d.logs.join('\n'));
-    assert.ok(await logged(d, '  Scheduler jobs: cleanup'), d.logs.join('\n'));
+    assert.ok(await logged(d, '  Scheduler jobs: cleanup, inst_morning'), d.logs.join('\n'));
     assert.ok(!d.logs.includes('  Scheduler: off (QA mode)'));
     const admin = await as(d, 'admin');
     assert.equal((await admin.req('POST', '/api/test/site-jobs', { job: 'cleanup' })).status, 404);
