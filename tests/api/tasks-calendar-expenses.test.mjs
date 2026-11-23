@@ -75,7 +75,7 @@ test('only the lead sends, changes and removes a task; the assigned person only 
 test('the clock: start and stop, one clock per person, and submit stops it', async () => {
   const nour = (await tasks(dlead, DESIGN)).json.members.find((m) => m.name.startsWith('Nour')).id;
   const a = (await send(dlead, { title: 'Clock A', assigned_to: nour })).json.id;
-  const b = (await send(dlead, { title: 'Clock B', assigned_to: nour })).json.id;
+  const b = (await send(dlead, { title: 'Clock B', assigned_to: nour, details: 'Keep this brief.' })).json.id;
   // a task not sent to a person cannot be started by that person
   const c = (await send(dlead, { title: 'Nobody’s clock' })).json.id;
   assert.deepEqual([(await dmem.req('POST', `/api/tasks/${c}/start`, {})).status], [403]);
@@ -113,6 +113,8 @@ test('the clock: start and stop, one clock per person, and submit stops it', asy
   assert.equal(sub.status, 200, sub.text);
   const submitted = await task(dmem, DESIGN, b);
   assert.equal(submitted.status, 'submitted');
+  assert.equal(submitted.details, 'Keep this brief.', 'the note never replaces the lead\'s brief');
+  assert.equal(submitted.submitted_note, 'Done, in the shared folder.');
   assert.equal(submitted.running_since, null, 'the clock stopped on submit');
   assert.ok(submitted.seconds >= closed + 1);
   assert.ok(submitted.submitted_at);

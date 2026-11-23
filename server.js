@@ -9148,7 +9148,7 @@ CREATE TABLE IF NOT EXISTS team_tasks (
   est_minutes INTEGER NOT NULL DEFAULT 0, due_date TEXT,
   seconds INTEGER NOT NULL DEFAULT 0, running_since TEXT,
   created_at TEXT NOT NULL, updated_at TEXT, submitted_at TEXT, completed_at TEXT,
-  reviewed_by INTEGER REFERENCES users(id), reviewed_at TEXT, review_note TEXT NOT NULL DEFAULT ''
+  reviewed_by INTEGER REFERENCES users(id), reviewed_at TEXT, review_note TEXT NOT NULL DEFAULT '', submitted_note TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_task_dept ON team_tasks(department_id, status);
 CREATE INDEX IF NOT EXISTS idx_task_project ON team_tasks(project_id);
@@ -9170,6 +9170,7 @@ CREATE TABLE IF NOT EXISTS dept_expenses (
 );
 CREATE INDEX IF NOT EXISTS idx_expense_dept ON dept_expenses(department_id, spent_on);
 `);
+addCol('team_tasks', 'submitted_note', "TEXT NOT NULL DEFAULT ''"); // a task database from before this column
 // Existing databases: switch the board on wherever Projects is on. The coordinator can switch it off again in Setup → Departments & tools.
 for (const d of q.all(`SELECT id, modules FROM departments`)) {
   const mods = (d.modules || '').split(',').filter(Boolean);
@@ -9177,7 +9178,6 @@ for (const d of q.all(`SELECT id, modules FROM departments`)) {
 }
 
 const canManageTasks = (u, deptId) => isOversight(u) || (u.role === 'lead' && u.department_id === deptId);
-const TASK_STATUSES = ['assigned', 'in_progress', 'submitted', 'done', 'returned'];
 const taskRows = (where, ...params) => q.all(`SELECT t.*, a.name AS assigned_name, c.name AS created_name, r.name AS reviewer_name, p.name AS project_name,
   CAST(ROUND(t.seconds + (CASE WHEN t.running_since IS NOT NULL THEN MAX(0, (julianday('now') - julianday(t.running_since)) * 86400) ELSE 0 END)) AS INTEGER) AS seconds_live
   FROM team_tasks t LEFT JOIN users a ON a.id=t.assigned_to LEFT JOIN users c ON c.id=t.created_by LEFT JOIN users r ON r.id=t.reviewed_by
@@ -9186,10 +9186,9 @@ const taskRows = (where, ...params) => q.all(`SELECT t.*, a.name AS assigned_nam
 const taskById = (id) => q.get(`SELECT * FROM team_tasks WHERE id=?`, id) || notFound('Task not found.');
 // The clock: seconds only counts finished stretches; running_since is the one open stretch. Stopping folds it in.
 function closeTaskTimer(t) {
-  if (!t.running_since) return 0;
+  if (!t.running_since) return;
   const secs = Math.max(0, Math.round((Date.now() - Date.parse(t.running_since)) / 1000));
   q.run(`UPDATE team_tasks SET seconds=seconds+?, running_since=NULL, updated_at=?, status=CASE WHEN status='assigned' THEN 'in_progress' ELSE status END WHERE id=?`, secs, now(), t.id);
-  return secs;
 }
 // One clock per person: starting another task stops the one that was running.
 const stopOtherTimers = (uid, exceptId) => { if (uid == null) return; for (const t of q.all(`SELECT * FROM team_tasks WHERE assigned_to=? AND running_since IS NOT NULL AND id<>?`, uid, exceptId || 0)) closeTaskTimer(t); };
@@ -9276,14 +9275,13 @@ route('POST', '/api/tasks/:id/submit', (ctx) => {
   if (t.assigned_to !== ctx.user.id) forbid('Only the person the task was sent to can submit it.');
   if (!['assigned', 'in_progress', 'returned'].includes(t.status)) bad('This task is already submitted or done.');
   closeTaskTimer(t);
-  const note = str(ctx.body.note);
-  q.run(`UPDATE team_tasks SET status='submitted', submitted_at=?, review_note='', details=CASE WHEN ?<>'' THEN ? ELSE details END, updated_at=? WHERE id=?`, now(), note, note, now(), t.id);
+  q.run(`UPDATE team_tasks SET status='submitted', submitted_at=?, submitted_note=?, review_note='', updated_at=? WHERE id=?`, now(), str(ctx.body.note), now(), t.id); // the note never replaces the task's details
   log(ctx.user, 'task_submitted', { entity_type: 'task', entity_id: t.id, department_id: t.department_id, project_id: t.project_id, detail: t.title });
-  notify([...deptHeads(t.department_id), ...oversightIds()], 'task', `${ctx.user.name} submitted a task: ${t.title}`, pidLine(t), `#/dept/${t.department_id}/tasks_board`, ctx.user.id,
+  const where = [t.project_id ? (q.get(`SELECT name FROM projects WHERE id=?`, t.project_id) || {}).name : '', 'Waiting for the lead to check it'].filter(Boolean).join(' · ');
+  notify([...deptHeads(t.department_id), ...oversightIds()], 'task', `${ctx.user.name} submitted a task: ${t.title}`, where, `#/dept/${t.department_id}/tasks_board`, ctx.user.id,
     { major: true, entity: ['task', t.id] });
   return { ok: true };
 });
-const pidLine = (t) => [t.project_id ? (q.get(`SELECT name FROM projects WHERE id=?`, t.project_id) || {}).name : '', 'Waiting for the lead to check it'].filter(Boolean).join(' · ');
 
 route('POST', '/api/tasks/:id/verify', (ctx) => {
   const t = taskById(int(ctx.params.id)); assertDept(ctx.user, t.department_id);
@@ -9319,7 +9317,7 @@ const mktDeptFor = (u, asked) => { const ids = mktDeptIds(); if (!ids.length) ba
   return ids.includes(u.department_id) ? u.department_id : forbid('Only Marketing has a content calendar.'); };
 const canEditCal = (u, deptId) => isOversight(u) || (u.role === 'lead' && u.department_id === deptId);
 const calendarRows = (u, deptId, month) => q.all(`SELECT c.*, a.name AS created_name FROM content_items c JOIN users a ON a.id=c.created_by
-  WHERE c.department_id=? AND c.scheduled_date LIKE ? ${isOversight(u) || canEditCal(u, deptId) ? '' : 'AND c.shared=1'} ORDER BY c.scheduled_date, c.id`, deptId, month + '%');
+  WHERE c.department_id=? AND c.scheduled_date LIKE ? ${canEditCal(u, deptId) ? '' : 'AND c.shared=1'} ORDER BY c.scheduled_date, c.id`, deptId, month + '%');
 
 route('GET', '/api/marketing/calendar', (ctx) => {
   const did = mktDeptFor(ctx.user, ctx.query.department);
@@ -9375,19 +9373,18 @@ route('GET', '/api/expenses', (ctx) => {
   const asked = int(ctx.query.department);
   const did = isOversight(ctx.user) ? (asked && ids.some((d) => d.id === asked) ? asked : (ids[0] || {}).id) : ctx.user.department_id;
   if (!did) bad('Choose a department.');
+  const projects = q.all(`SELECT id, name FROM projects WHERE department_id=? AND archived=0 ORDER BY created_at DESC, id DESC`, did);
   if (!canSeeExpenses(ctx.user, did)) {
     return { department_id: did, can_manage: false, rows: q.all(`SELECT e.*, p.name AS project_name, u.name AS created_name FROM dept_expenses e
       LEFT JOIN projects p ON p.id=e.project_id JOIN users u ON u.id=e.created_by WHERE e.department_id=? AND e.created_by=? ORDER BY e.spent_on DESC, e.id DESC`, did, ctx.user.id),
-      products: [], totals: { amount: 0, count: 0 }, departments: ids, categories: EXPENSE_CATS,
-      projects: q.all(`SELECT id, name FROM projects WHERE department_id=? AND archived=0 ORDER BY created_at DESC, id DESC`, did) };
+      products: [], totals: { amount: 0, count: 0 }, departments: ids, categories: EXPENSE_CATS, projects };
   }
   const rows = q.all(`SELECT e.*, p.name AS project_name, u.name AS created_name FROM dept_expenses e
     LEFT JOIN projects p ON p.id=e.project_id JOIN users u ON u.id=e.created_by WHERE e.department_id=? ORDER BY e.spent_on DESC, e.id DESC`, did);
   const by = new Map();
   for (const r of rows) { const k = r.product.trim() || 'Unnamed'; const x = by.get(k) || { product: k, amount: 0, count: 0, last: r.spent_on }; x.amount += Number(r.amount) || 0; x.count++; if (r.spent_on > x.last) x.last = r.spent_on; by.set(k, x); }
   const products = [...by.values()].map((x) => ({ ...x, amount: Math.round(x.amount * 100) / 100 })).sort((a, b) => b.amount - a.amount);
-  return { department_id: did, can_manage: true, rows, products, departments: ids, categories: EXPENSE_CATS,
-    projects: q.all(`SELECT id, name FROM projects WHERE department_id=? AND archived=0 ORDER BY created_at DESC, id DESC`, did),
+  return { department_id: did, can_manage: true, rows, products, departments: ids, categories: EXPENSE_CATS, projects,
     currency: getSet('currency', 'EGP'), totals: { amount: Math.round(rows.reduce((a, r) => a + (Number(r.amount) || 0), 0) * 100) / 100, count: rows.length } };
 });
 route('POST', '/api/expenses', (ctx) => {

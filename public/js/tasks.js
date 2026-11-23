@@ -17,7 +17,7 @@ const EXP = { dept: '' }; // the department the coordinator is looking at on the
 document.addEventListener('change', (ev) => { const el = ev.target.closest && ev.target.closest('select[data-act]'); if (el && ACT[el.dataset.act]) ACT[el.dataset.act](el, ev); });
 
 const pad = (n) => String(n).padStart(2, '0');
-export const fmtDur = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+const fmtDur = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
   return h ? `${h}h ${pad(m)}m` : m ? `${m}m` : `${s}s`; };
 const fmtClock = (s) => { s = Math.max(0, Math.round(Number(s) || 0)); return `${pad(Math.floor(s / 3600))}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`; };
 const isLeadOf = (deptId) => !!S.me && (isOversight() || (S.me.role === 'lead' && S.me.department_id === deptId));
@@ -32,7 +32,7 @@ setInterval(() => {
 }, 1000);
 
 // ---------------------------------------------------------------- task rows
-function taskRow(t, deptId, o) {
+function taskRow(t, deptId) {
   const lead = isLeadOf(deptId);
   const mine = t.assigned_to === S.me.id;
   const running = !!t.running_since;
@@ -50,14 +50,14 @@ function taskRow(t, deptId, o) {
     if (!mine) controls.push(act('task-verify', '', 'Complete', 'primary'));
     controls.push(act('task-return', '', 'Return'));
   }
-  if (lead) controls.push(act('task-edit', '', 'Edit', 'quiet'));
-  if (lead) controls.push(act('task-del', ' aria-label="Remove"', icon('trash'), 'quiet danger'));
+  if (lead) controls.push(act('task-edit', '', 'Edit', 'quiet'), act('task-del', ' aria-label="Remove"', icon('trash'), 'quiet danger'));
   return `<div class="task-row st-${t.status}">
     <div class="task-state" aria-hidden="true"></div>
     <div class="grow">
       <div class="row wrap gap-8"><span class="task-status ${cls}">${label}</span><span class="ttl" dir="auto">${esc(t.title)}</span></div>
       <div class="muted small">${t.assigned_name ? `Sent to <bdi>${esc(t.assigned_name)}</bdi>` : 'Not sent to anyone yet'} · by <bdi>${esc(t.created_name || '')}</bdi>, ${ago(t.created_at)}${t.due_date ? ` · due ${fmtDate(t.due_date)}` : ''}${t.project_name ? ` · <bdi>${esc(t.project_name)}</bdi>` : ''}${t.est_minutes ? ` · planned ${fmtDur(t.est_minutes * 60)}` : ''}</div>
       ${t.details ? `<div class="small text-main mt-4" dir="auto">${esc(t.details)}</div>` : ''}
+      ${t.submitted_note ? `<div class="small text-main mt-4" dir="auto"><span class="muted">From ${esc(t.assigned_name || 'the person')}:</span> ${esc(t.submitted_note)}</div>` : ''}
       ${t.status === 'returned' && t.review_note ? `<div class="task-note">Returned${t.reviewer_name ? ' by ' + esc(t.reviewer_name) : ''}: ${esc(t.review_note)}</div>` : ''}
       ${t.status === 'done' ? `<div class="small positive mt-4">Completed${t.reviewer_name ? ' by ' + esc(t.reviewer_name) : ''}, ${fmtDate(t.completed_at || t.reviewed_at)}${t.review_note ? ' · ' + esc(t.review_note) : ''}</div>` : ''}
       ${t.status === 'submitted' ? `<div class="small muted mt-4">Submitted ${ago(t.submitted_at)} and waiting for a lead to check it.</div>` : ''}
@@ -178,7 +178,7 @@ export async function calendarView() {
       ${d.can_edit ? `<button class="btn primary" data-act="cal-new">Plan a post</button>` : ''}</div>
     <div class="cal-legend">${legend}<span class="cal-key"><i class="private-dot"></i>Not shared (lead only)</span></div>
     <div class="cal-grid" role="grid" aria-label="Content calendar, ${monthName}"><div class="cal-head" role="row">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((x) => `<span role="columnheader">${x}</span>`).join('')}</div>${cells.join('')}</div>
-    ${d.can_edit ? `<p class="hint mt-12">Only you (the lead) see everything here. A post is shown to the team once you press <b>Share</b> on it.</p>` : `<p class="hint mt-12">These are the posts your lead has shared with the team.</p>`}
+    ${d.can_edit ? `<p class="hint mt-12">${isOversight() ? 'You see every post here, including the ones not shared with the team.' : 'Only you (the lead) see everything here. A post is shown to the team once you press <b>Share</b> on it.'}</p>` : `<p class="hint mt-12">These are the posts your lead has shared with the team.</p>`}
     ${(d.items || []).length ? `<div class="section-title spaced"><h2>This month</h2><span class="muted">${d.items.length}</span></div><div class="panel list">${d.items.map(calRow).join('')}</div>` : ''}`;
 }
 const CAL_ITEMS = {}; // id -> item, for the dialogs
@@ -194,7 +194,7 @@ function calForm(x, canEdit) { x = x || {}; const ro = canEdit ? '' : ' disabled
     <label class="field"><span>Stage</span><select class="select" name="status"${ro}>${Object.entries(CSTAT).map(([k, l]) => `<option value="${k}" ${x.status === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="field"><span>Notes</span><textarea class="textarea" name="notes"${ro}>${esc(x.notes || '')}</textarea></label>
     ${canEdit ? `<label class="check"><input type="checkbox" name="shared" ${x.shared ? 'checked' : ''}> Share with the team</label>` : '<p class="hint">Only the lead can change this post.</p>'}
-    <div class="form-error"></div><div class="form-actions"><button class="btn" type="button" data-act="modal-close">${canEdit ? 'Cancel' : 'Close'}</button>${canEdit ? `<button class="btn primary" type="submit">${x.id ? 'Save' : 'Add to calendar'}</button>` : ''}</div></form>`; }
+    <div class="form-error"></div><div class="form-actions">${canEdit && x.id ? `<button class="btn danger" type="button" data-act="cal-del" data-id="${x.id}">Remove</button>` : ''}<button class="btn" type="button" data-act="modal-close">${canEdit ? 'Cancel' : 'Close'}</button>${canEdit ? `<button class="btn primary" type="submit">${x.id ? 'Save' : 'Add to calendar'}</button>` : ''}</div></form>`; }
 
 Object.assign(ACT, {
   'cal-month': (el) => { CAL.month = el.dataset.m; reload(); },
