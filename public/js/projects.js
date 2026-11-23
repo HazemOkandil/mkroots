@@ -7,6 +7,7 @@ import { loadFinance, finTabLoading } from './accounting.js';
 import { loadShots } from './marketing.js';
 import { dropzone, withFile } from './upload.js';
 import { drawSignature } from './sign-pad.js';
+import { projectTasksTab } from './tasks.js';
 
 // the verified counts of the open project (GET /api/projects/:id)
 function projectProgress(d) {
@@ -60,8 +61,8 @@ export async function openProject(id, tab, silent) {
   const archived = !!p.archived; // an archived project takes no new work: no Sign, Submit or phase stepper (A6)
   const progress = projectProgress(d);
   const pm = d.modules || [];
-  const tabsAll = [['overview', 'Overview'], ['tasks', 'Checklist', '', checklistBadge(d, progress)], ['levels', 'Levels', d.levels.length || ''], ['papers', 'Papers', d.papers.length || ''], ['problems', 'Problems', d.escalations.filter((e) => e.status === 'open').length || ''], ['requests', 'Requests', d.requests.filter((r) => r.status === 'open' || r.status === 'accepted').length || ''], ['shots', 'Photos'], ['finance', 'Finance']];
-  const tabs = tabsAll.filter(([k]) => k === 'overview' || pm.includes(k) || (k === 'finance' && (isOversight() || modsOf(S.me.department_id).includes('accounting'))));
+  const tabsAll = [['overview', 'Overview'], ['work', 'Tasks', (d.tasks || []).filter((t) => t.status !== 'done').length || ''], ['tasks', 'Checklist', '', checklistBadge(d, progress)], ['levels', 'Levels', d.levels.length || ''], ['papers', 'Papers', d.papers.length || ''], ['problems', 'Problems', d.escalations.filter((e) => e.status === 'open').length || ''], ['requests', 'Requests', d.requests.filter((r) => r.status === 'open' || r.status === 'accepted').length || ''], ['shots', 'Photos'], ['finance', 'Finance']];
+  const tabs = tabsAll.filter(([k]) => k === 'overview' || (k === 'work' ? pm.includes('tasks_board') : (pm.includes(k) || (k === 'finance' && (isOversight() || modsOf(S.me.department_id).includes('accounting'))))));
   if (!tabs.some((t) => t[0] === S.projTab)) S.projTab = 'overview';
   const phaseIdx = PHASES.findIndex((x) => x[0] === p.phase);
   const root = $('#drawer-root'); const prevScroll = silent && root.querySelector('.drawer-body') ? root.querySelector('.drawer-body').scrollTop : 0;
@@ -86,6 +87,7 @@ export async function openProject(id, tab, silent) {
 }
 function drawerBody(d, tab, o) {
   const p = d.project;
+  if (tab === 'work') return projectTasksTab(d, o);
   if (tab === 'overview') {
     const mine = d.members.find((m) => m.user_id === S.me.id);
     return `<div class="kv"><div><div class="n waiting">${d.submissions.filter((s) => s.status === 'submitted').length}</div><div class="l">Awaiting verification</div></div><div><div class="n">${d.submissions.filter((s) => s.status === 'verified').length}</div><div class="l">Verified submissions</div></div><div><div class="n ${d.escalations.some((e) => e.status === 'open') ? 'red' : ''}">${d.escalations.filter((e) => e.status === 'open').length}</div><div class="l">Open problems</div></div></div>
@@ -140,7 +142,9 @@ function drawerBody(d, tab, o) {
 // comes back is the tag and nothing else of Installation (C11). A refusal or an error shows no tag: the Levels tab works as before.
 async function instTagsFor(d) {
   const p = d.project;
-  if (!(S.features || []).includes('inst') || !(S.instVisitDepts || []).includes(p.department_id) || !(d.modules || []).includes('levels')) return null;
+  // oversight knows the departments whose projects may carry it; everyone else only whether their own department's do (fix round 1 M-3)
+  const may = isOversight() ? (S.instVisitDepts || []).includes(p.department_id) : !!S.instVisitOwn && p.department_id === S.me.department_id;
+  if (!(S.features || []).includes('inst') || !may || !(d.modules || []).includes('levels')) return null;
   try { return await api.get(`/api/inst/project-tags?project=${p.id}`); } catch { return null; }
 }
 // "Installation visit 1 at site handover (Site handover survey) · Booked Thu 15 Oct 10:00 (Tarek)", "… · Done Thu 15 Oct (Tarek) · 2 points to

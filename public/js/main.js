@@ -11,6 +11,7 @@ import './requests.js';
 import './accounting.js';
 import './finance.js';
 import './marketing.js';
+import './tasks.js'; // 1.3: tasks & time, the content calendar and the expenses board
 import './setup.js';
 import './installation.js'; // Installation 1.6: the Jobs and Service calls tabs (UI.instTab)
 import './inst-register.js'; // Installation 1.6: the Clinics & devices tab (UI.instRegister)

@@ -4,6 +4,7 @@ import { esc, ago, fmtDate, fmtSize, icon, progressBar } from './format.js';
 import { goAttrs, projSearch } from './dept.js'; // import cycle with dept.js, accepted: neither module uses the other's exports at load time
 import { pickFiles, makeThumb, uploadFile, upShow, upHide } from './upload.js';
 import { guardedFetch } from './access.js';
+import { calendarView } from './tasks.js';
 
 const regMedia = (list) => { S.media = S.media || {}; (list || []).forEach((m) => { S.media[m.id] = m; }); };
 const mediaCell = (m) => { regMedia([m]); return m.kind === 'audio'
@@ -16,8 +17,9 @@ const uploadBtn = (s, label) => `<button class="btn sm" data-act="mkt-upload" da
 const mktHome = () => { const dp = S.allDepts.find((x) => x.modules.includes('marketing') && (isOversight() || x.id === S.me.department_id)); return dp ? `#/dept/${dp.id}/marketing` : '#/'; };
 
 export async function marketingView(dep, sub) {
-  const subs = [['pipeline', 'Project pipeline'], ['trading', 'Trading · devices'], ['podcast', 'Podcast']];
+  const subs = [['pipeline', 'Project pipeline'], ['calendar', 'Content calendar'], ['trading', 'Trading · devices'], ['podcast', 'Podcast']];
   const nav = `<div class="tabs sub" role="group" aria-label="Content">${subs.map(([k, l]) => `<button type="button" class="tab ${sub === k ? 'active' : ''}" data-act="mkt-sub" data-sub="${k}" aria-pressed="${sub === k}">${l}</button>`).join('')}</div>`;
+  if (sub === 'calendar') return nav + await calendarView();
   if (sub === 'trading') return nav + await tradingView();
   if (sub === 'podcast') return nav + await podcastView();
   const d = await api.get('/api/mkt/pipeline'); const t = d.totals;

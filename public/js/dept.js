@@ -5,6 +5,7 @@ import { reqRow, escRow, projectOptions, seenOf } from './requests.js';
 import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
 import { dropzone, withFile } from './upload.js';
+import { tasksBoardView } from './tasks.js';
 
 export const goAttrs = (to, label) => `data-act="go" data-to="${esc(to)}" tabindex="0" role="link" aria-label="${esc(label)}"`; // clickable cards/rows: focusable, Enter/Space open them
 export const deptOptions = (selected, includeAll) => (includeAll ? `<option value="all" ${selected === 'all' ? 'selected' : ''}>All departments</option>` : '') + S.allDepts.map((d) => `<option value="${d.id}" ${String(selected) === String(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`).join('');
@@ -110,7 +111,7 @@ async function viewDept(id, tab) {
   const openProb = d.escalations.filter((e) => e.status === 'open').length;
   const mods = toolsOf(dep); // C3: the tools shown. Team only with two or more active people (dep.team_count), for everyone including the coordinator and CEO
   // M6: without the Problems tool, the open problems shown on the Requests tab count there
-  const counts = { projects: d.projects.length, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: paperTabCount(dep, d), log: d.logs.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
+  const counts = { projects: d.projects.length, tasks_board: d.tasks_to_review || 0, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: paperTabCount(dep, d), log: d.logs.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
   const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
   if (!tabs.some((t) => t[0] === tab)) { // a tab this department does not show (an old #/dept/<id>/team address, or a tool since switched off): its main tool, and the address says so
     const wanted = tab; tab = firstToolOf(dep);
@@ -122,6 +123,7 @@ async function viewDept(id, tab) {
     ? 'The Team list appears when a second person joins. ' + (isAdmin() ? 'Add people in Setup, under People.' : 'The coordinator adds people.')
     : (isAdmin() ? 'Switch tools on in Setup, under Departments & tools.' : 'The coordinator switches tools on.'))}</div>`; // also when only project-level tools (Levels, Submissions) are on: they have no tab here
   else if (tab === 'projects') body = (d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`) + archivedSection(dep.id, d.archived_projects);
+  else if (tab === 'tasks_board') body = await tasksBoardView(dep);
   else if (tab === 'requests') body = `<div class="cols half">
       <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list" data-opens>${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>
       <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>${problemsHere(dep, mods, d.escalations)}`;

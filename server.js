@@ -543,15 +543,15 @@ for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined
 // ---------------------------------------------------------------- departments and the tools each one gets
 // Installation 1.6 (spec 3.6, 14.3): Jobs, Clinics & devices and Service calls. Registered here and in the app's MODULE_INFO in the same commit
 // (a Setup save keeps only keys in both lists); switched on for no department (R-5) until the coordinator does it in Setup.
-const ALL_MODULES = ['projects', 'tasks', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots', 'inst_jobs', 'inst_register', 'inst_intake'];
-const DEFAULT_MODULES = 'projects,tasks,papers,requests,problems,documents,team';
+const ALL_MODULES = ['projects', 'tasks', 'tasks_board', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots', 'inst_jobs', 'inst_register', 'inst_intake'];
+const DEFAULT_MODULES = 'projects,tasks,tasks_board,papers,requests,problems,documents,team';
 const DEPTS = [
-  ['design', 'Design', '#D4AD78', 'projects,tasks,papers,requests,problems,documents,team,shots'],
-  ['site', 'Site Engineers', '#E0C36A', 'projects,tasks,levels,papers,requests,problems,documents,team,shots'],
-  ['installation', 'Installation Engineers', '#C98A6A', 'projects,tasks,levels,papers,requests,problems,documents,team,shots'],
-  ['marketing', 'Marketing', '#C97FA8', 'projects,tasks,requests,problems,documents,team,marketing'],
-  ['sales', 'Sales', '#7FBF8F', 'projects,tasks,papers,requests,problems,documents,team'],
-  ['accounting', 'Accounting', '#9AA0C9', 'projects,tasks,papers,requests,problems,documents,team,accounting'],
+  ['design', 'Design', '#D4AD78', 'projects,tasks,tasks_board,papers,requests,problems,documents,team,shots'],
+  ['site', 'Site Engineers', '#E0C36A', 'projects,tasks,tasks_board,levels,papers,requests,problems,documents,team,shots'],
+  ['installation', 'Installation Engineers', '#C98A6A', 'projects,tasks,tasks_board,levels,papers,requests,problems,documents,team,shots'],
+  ['marketing', 'Marketing', '#C97FA8', 'projects,tasks,tasks_board,requests,problems,documents,team,marketing'],
+  ['sales', 'Sales', '#7FBF8F', 'projects,tasks,tasks_board,papers,requests,problems,documents,team'],
+  ['accounting', 'Accounting', '#9AA0C9', 'projects,tasks,tasks_board,papers,requests,problems,documents,team,accounting'],
   ['reception', 'Admin & Reception', '#8FB3C9', 'log,papers,requests,documents,team'],
 ];
 const deptUsage = (id) => q.get(`SELECT (SELECT COUNT(*) FROM users WHERE department_id=?) + (SELECT COUNT(*) FROM projects WHERE department_id=?)
@@ -899,7 +899,9 @@ route('GET', '/api/me', (ctx) => {
     test: TEST_COPY,
     version: APP_VERSION, // a page left open through an update compares this with its own APP_VERSION (the "New updates" note)
     features: instOn() ? ['inst'] : [], // Installation 1.6: 'inst' while Jobs is on in a department (the app and the offline re-queue read it)
-    inst_visit_depts: instOn() ? instVisitDepts() : [], // Task 13: the departments whose projects carry the site-visit tag (the Levels tab asks only for those)
+    // Task 13 (fix round 1 M-3): the Levels tab asks for the site-visit tag only where there can be one. Oversight: the departments whose
+    // projects carry it; everyone else only whether their own department's do (C11: nothing about other departments)
+    ...(isOversight(u) ? { inst_visit_depts: instOn() ? instTagDepts() : [] } : { inst_visit_dept: instOn() && u.department_id != null && instTagDepts().includes(u.department_id) }),
   };
 });
 
@@ -1012,6 +1014,8 @@ route('GET', '/api/departments/:id/workspace', (ctx) => {
     department: { ...d, modules: deptMods(id), team_count: teamCount(id) },
     shots_open: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE assigned_department_id=? AND status IN ('open','reshoot')`, id).n,
     mkt_to_review: q.get(`SELECT COUNT(*) n FROM mkt_shots WHERE status='submitted'`).n,
+    tasks_open: q.get(`SELECT COUNT(*) n FROM team_tasks WHERE department_id=? AND status IN ('assigned','in_progress','submitted','returned')`, id).n,
+    tasks_to_review: q.get(`SELECT COUNT(*) n FROM team_tasks WHERE department_id=? AND status='submitted'`, id).n,
     logs: q.all(`SELECT l.*, u.name AS created_by_name, e.name AS edited_by_name FROM logs l JOIN users u ON u.id=l.created_by LEFT JOIN users e ON e.id=l.edited_by WHERE l.department_id=? ORDER BY l.created_at DESC, l.id DESC LIMIT 300`, id),
     projects: projectRows('p.department_id=?', id),
     // A6 restore: the coordinator and CEO can list this department's archived projects (Show archived) to open and restore one
@@ -1093,6 +1097,7 @@ route('GET', '/api/projects/:id', (ctx) => {
       WHERE s.project_id=? ORDER BY s.submitted_at DESC, s.id DESC`, p.id), (s) => ({ author: s.submitted_by, depts: [p.department_id], since: s.submitted_at })),
     levels: q.all(`SELECT l.*, u.name AS updated_by_name FROM levels l LEFT JOIN users u ON u.id=l.updated_by WHERE l.project_id=? ORDER BY l.sort, l.id`, p.id),
     stage_templates: q.get(`SELECT COUNT(*) n FROM stage_templates WHERE department_id=? AND active=1`, p.department_id).n, // review I-3: Set up stages only when there is one to use
+    tasks: taskRows('t.project_id=?', p.id), // 1.3: the project's own tasks and tracked time, on its Tasks tab
     papers: withSeen(ctx.user, 'file', q.all(`SELECT f.*, u.name AS uploaded_by_name FROM files f JOIN users u ON u.id=f.uploaded_by WHERE f.kind='paper' AND f.project_id=? ORDER BY f.created_at DESC`, p.id), fileSeen),
     escalations: problemRows(ctx.user, q.all(`SELECT e.*, u.name AS created_by_name, t.name AS escalated_to_name FROM escalations e JOIN users u ON u.id=e.created_by
       LEFT JOIN departments t ON t.id=e.escalated_to_department_id WHERE e.project_id=? ORDER BY (e.status='open') DESC, e.created_at DESC`, p.id)),
@@ -2584,7 +2589,13 @@ function canSeeInstProject(u, p) {
 // of the Installation home itself. A project of any other department that oversight linked for the register shows its name, doctor and phase.
 const instReadsAll = (p) => instVisitDepts().includes(p.department_id) || p.department_id === instHomeId();
 // The site-visit tag on a project's stages: the project's own department (and oversight), for projects of the visit departments; nobody while off.
-const canSeeTag = (u, p) => instOn() && canAccessDept(u, p.department_id) && instVisitDepts().includes(p.department_id);
+// Task 13 fix round 1 M-4 (deviation c, spec 3.3 "the project's own department"): also a project of another department that oversight linked
+// with its site visits on.
+const canSeeTag = (u, p) => instOn() && canAccessDept(u, p.department_id) && (instVisitDepts().includes(p.department_id)
+  || !!q.get(`SELECT 1 FROM inst_project_links WHERE project_id=? AND visits='on'`, p.id));
+// the departments whose projects may carry the tag: the visit departments, and any department with a linked project whose visits are on
+const instTagDepts = () => [...new Set([...instVisitDepts(), ...q.all(`SELECT DISTINCT p.department_id d FROM inst_project_links l JOIN projects p ON p.id=l.project_id
+  WHERE l.visits='on' AND p.archived=0`).map((r) => r.d)])];
 
 // Setup's rules for the three tools, checked on the FINAL state of a save (the departments as they will be once every entry of the batch is
 // written; a single-department save is a batch of one). entries: [[department row, its checked changes]]. Returns null, or [department id,
@@ -3661,7 +3672,12 @@ function instPhotoView(u, r) {
   if (!j) return instAdmin(u);
   if (canSeeJobFull(u, j)) return true;
   if (r.step === 'intake' && r.uploaded_by === u.id && isRec(u, j)) return true;
-  if (r.attached_type === 'check') { const p = r.project_id || j.project_id ? q.get(`SELECT * FROM projects WHERE id=?`, r.project_id || j.project_id) : null; return !!p && canSeeTag(u, p); }
+  if (r.attached_type === 'check') {
+    // Task 13 fix round 1 M-6: the project's own department sees only what its tag shows: the photos of Site's points of a done visit
+    const c = q.get(`SELECT c.responsible, v.status FROM inst_visit_checks c JOIN inst_visits v ON v.id=c.visit_id WHERE c.id=?`, r.attached_id);
+    if (!c || c.responsible !== 'site' || c.status !== 'done') return false;
+    const p = r.project_id || j.project_id ? q.get(`SELECT * FROM projects WHERE id=?`, r.project_id || j.project_id) : null; return !!p && canSeeTag(u, p);
+  }
   return false;
 }
 // Task 12 replaced Task 8's stand-in: a photo of a signed visit (visitSigned, the sign-off rule of 4.4 with Q6's doctor only), whether it is a
@@ -9118,6 +9134,288 @@ route('POST', '/api/csp-report', (ctx) => new Promise((resolve) => {
   });
 }), { public: true, raw: true });
 
+// ---------------------------------------------------------------- team tasks, content calendar and expenses (1.3)
+// Every department that runs projects also gets a Tasks & time board: the lead sends a task to one member, that member runs a clock on it and
+// submits it, and only the lead (or the coordinator and CEO) completes it as done or returns it with a note. The whole department sees the list,
+// and every task on a project sits on that project's own Tasks tab.
+db.exec(`
+CREATE TABLE IF NOT EXISTS team_tasks (
+  id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
+  assigned_to INTEGER REFERENCES users(id), created_by INTEGER NOT NULL REFERENCES users(id),
+  status TEXT NOT NULL DEFAULT 'assigned' CHECK(status IN ('assigned','in_progress','submitted','done','returned')),
+  est_minutes INTEGER NOT NULL DEFAULT 0, due_date TEXT,
+  seconds INTEGER NOT NULL DEFAULT 0, running_since TEXT,
+  created_at TEXT NOT NULL, updated_at TEXT, submitted_at TEXT, completed_at TEXT,
+  reviewed_by INTEGER REFERENCES users(id), reviewed_at TEXT, review_note TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_task_dept ON team_tasks(department_id, status);
+CREATE INDEX IF NOT EXISTS idx_task_project ON team_tasks(project_id);
+CREATE TABLE IF NOT EXISTS content_items (
+  id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  title TEXT NOT NULL, channel TEXT NOT NULL DEFAULT 'instagram', scheduled_date TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'idea' CHECK(status IN ('idea','drafting','scheduled','published')),
+  notes TEXT NOT NULL DEFAULT '', shared INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_content_date ON content_items(scheduled_date);
+CREATE TABLE IF NOT EXISTS dept_expenses (
+  id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  product TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Other',
+  amount REAL NOT NULL, currency TEXT NOT NULL DEFAULT 'EGP', spent_on TEXT NOT NULL,
+  vendor TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_expense_dept ON dept_expenses(department_id, spent_on);
+`);
+// Existing databases: switch the board on wherever Projects is on. The coordinator can switch it off again in Setup → Departments & tools.
+for (const d of q.all(`SELECT id, modules FROM departments`)) {
+  const mods = (d.modules || '').split(',').filter(Boolean);
+  if (mods.includes('projects') && !mods.includes('tasks_board')) q.run(`UPDATE departments SET modules=? WHERE id=?`, [...mods, 'tasks_board'].join(','), d.id);
+}
+
+const canManageTasks = (u, deptId) => isOversight(u) || (u.role === 'lead' && u.department_id === deptId);
+const TASK_STATUSES = ['assigned', 'in_progress', 'submitted', 'done', 'returned'];
+const taskRows = (where, ...params) => q.all(`SELECT t.*, a.name AS assigned_name, c.name AS created_name, r.name AS reviewer_name, p.name AS project_name,
+  CAST(ROUND(t.seconds + (CASE WHEN t.running_since IS NOT NULL THEN MAX(0, (julianday('now') - julianday(t.running_since)) * 86400) ELSE 0 END)) AS INTEGER) AS seconds_live
+  FROM team_tasks t LEFT JOIN users a ON a.id=t.assigned_to LEFT JOIN users c ON c.id=t.created_by LEFT JOIN users r ON r.id=t.reviewed_by
+  LEFT JOIN projects p ON p.id=t.project_id WHERE ${where}
+  ORDER BY (t.status IN ('submitted','returned','assigned','in_progress')) DESC, CASE t.status WHEN 'submitted' THEN 0 WHEN 'returned' THEN 1 ELSE 2 END, t.created_at DESC, t.id DESC`, ...params);
+const taskById = (id) => q.get(`SELECT * FROM team_tasks WHERE id=?`, id) || notFound('Task not found.');
+// The clock: seconds only counts finished stretches; running_since is the one open stretch. Stopping folds it in.
+function closeTaskTimer(t) {
+  if (!t.running_since) return 0;
+  const secs = Math.max(0, Math.round((Date.now() - Date.parse(t.running_since)) / 1000));
+  q.run(`UPDATE team_tasks SET seconds=seconds+?, running_since=NULL, updated_at=?, status=CASE WHEN status='assigned' THEN 'in_progress' ELSE status END WHERE id=?`, secs, now(), t.id);
+  return secs;
+}
+// One clock per person: starting another task stops the one that was running.
+const stopOtherTimers = (uid, exceptId) => { if (uid == null) return; for (const t of q.all(`SELECT * FROM team_tasks WHERE assigned_to=? AND running_since IS NOT NULL AND id<>?`, uid, exceptId || 0)) closeTaskTimer(t); };
+
+route('GET', '/api/departments/:id/tasks', (ctx) => {
+  const id = int(ctx.params.id); if (!activeDept(id)) notFound('Department not found.');
+  assertDept(ctx.user, id);
+  return {
+    tasks: taskRows('t.department_id=?', id),
+    members: q.all(`SELECT id, name, role FROM users WHERE active=1 AND department_id=? ORDER BY role='lead' DESC, name`, id),
+    projects: q.all(`SELECT id, name FROM projects WHERE department_id=? AND archived=0 ORDER BY created_at DESC, id DESC`, id),
+    can_manage: canManageTasks(ctx.user, id),
+  };
+});
+
+route('POST', '/api/tasks', (ctx) => {
+  const did = int(ctx.body.department_id); if (!activeDept(did)) bad('Choose a department.');
+  if (!canManageTasks(ctx.user, did)) forbid('Only the department lead can send tasks.');
+  requireModule(ctx.user, did, 'tasks_board');
+  const title = str(ctx.body.title, 200); if (!title) bad('Give the task a name.');
+  const assigned = int(ctx.body.assigned_to);
+  if (assigned && !q.get(`SELECT id FROM users WHERE id=? AND active=1 AND department_id=?`, assigned, did)) bad('Choose someone from this department.');
+  const pid = int(ctx.body.project_id) || null;
+  if (pid && project(pid).department_id !== did) bad('That project belongs to another department.');
+  const due = optDate(ctx.body.due_date, 'Due date');
+  const est = Math.min(100000, Math.max(0, int(ctx.body.est_minutes) || 0));
+  const r = q.run(`INSERT INTO team_tasks (department_id,project_id,title,details,assigned_to,created_by,est_minutes,due_date,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    did, pid, title, str(ctx.body.details), assigned || null, ctx.user.id, est, due, now());
+  const tid = r.lastInsertRowid;
+  log(ctx.user, 'task_created', { entity_type: 'task', entity_id: tid, department_id: did, project_id: pid, detail: title });
+  if (assigned) notify([assigned], 'task', `New task from ${ctx.user.name}: ${title}`, [due ? `Due ${due}` : '', pid ? project(pid).name : ''].filter(Boolean).join(' · '), `#/dept/${did}/tasks_board`, ctx.user.id, { entity: ['task', tid] });
+  return { id: tid };
+});
+
+route('PATCH', '/api/tasks/:id', (ctx) => {
+  const t = taskById(int(ctx.params.id)); assertDept(ctx.user, t.department_id);
+  if (!canManageTasks(ctx.user, t.department_id)) forbid('Only the department lead can change tasks.');
+  const b = ctx.body; let assigned = t.assigned_to;
+  if (b.assigned_to !== undefined) {
+    assigned = int(b.assigned_to) || null;
+    if (assigned && !q.get(`SELECT id FROM users WHERE id=? AND active=1 AND department_id=?`, assigned, t.department_id)) bad('Choose someone from this department.');
+  }
+  let pid = t.project_id;
+  if (b.project_id !== undefined) {
+    pid = int(b.project_id) || null;
+    if (pid && project(pid).department_id !== t.department_id) bad('That project belongs to another department.');
+  }
+  const title = b.title !== undefined ? str(b.title, 200) : t.title; if (!title) bad('Give the task a name.');
+  const due = b.due_date !== undefined ? optDate(b.due_date, 'Due date') : t.due_date;
+  const est = b.est_minutes !== undefined ? Math.min(100000, Math.max(0, int(b.est_minutes) || 0)) : t.est_minutes;
+  q.run(`UPDATE team_tasks SET title=?, details=?, assigned_to=?, project_id=?, est_minutes=?, due_date=?, updated_at=? WHERE id=?`,
+    title, b.details !== undefined ? str(b.details) : t.details, assigned, pid, est, due, now(), t.id);
+  log(ctx.user, 'task_edited', { entity_type: 'task', entity_id: t.id, department_id: t.department_id, project_id: pid, detail: title });
+  if (assigned && assigned !== t.assigned_to) notify([assigned], 'task', `Task sent to you: ${title}`, `from ${ctx.user.name}`, `#/dept/${t.department_id}/tasks_board`, ctx.user.id, { entity: ['task', t.id] });
+  return { ok: true };
+});
+
+route('DELETE', '/api/tasks/:id', (ctx) => {
+  const t = taskById(int(ctx.params.id)); assertDept(ctx.user, t.department_id);
+  if (!canManageTasks(ctx.user, t.department_id)) forbid('Only the department lead can remove tasks.');
+  q.run(`DELETE FROM team_tasks WHERE id=?`, t.id);
+  log(ctx.user, 'task_removed', { entity_type: 'task', entity_id: t.id, department_id: t.department_id, detail: t.title });
+  return { ok: true };
+});
+
+route('POST', '/api/tasks/:id/start', (ctx) => {
+  const t = taskById(int(ctx.params.id)); assertDept(ctx.user, t.department_id);
+  if (t.assigned_to !== ctx.user.id && !canManageTasks(ctx.user, t.department_id)) forbid('This task was not sent to you.');
+  if (['submitted', 'done'].includes(t.status)) bad('This task is waiting for review or already done.');
+  stopOtherTimers(t.assigned_to || ctx.user.id, t.id);
+  q.run(`UPDATE team_tasks SET running_since=?, status=CASE WHEN status='assigned' THEN 'in_progress' ELSE status END, updated_at=? WHERE id=? AND running_since IS NULL`, now(), now(), t.id);
+  return { ok: true };
+});
+
+route('POST', '/api/tasks/:id/stop', (ctx) => {
+  const t = taskById(int(ctx.params.id)); assertDept(ctx.user, t.department_id);
+  if (t.assigned_to !== ctx.user.id && !canManageTasks(ctx.user, t.department_id)) forbid('This task was not sent to you.');
+  closeTaskTimer(t);
+  return { ok: true };
+});
+
+route('POST', '/api/tasks/:id/submit', (ctx) => {
+  const t = taskById(int(ctx.params.id)); assertDept(ctx.user, t.department_id);
+  if (t.assigned_to !== ctx.user.id) forbid('Only the person the task was sent to can submit it.');
+  if (!['assigned', 'in_progress', 'returned'].includes(t.status)) bad('This task is already submitted or done.');
+  closeTaskTimer(t);
+  const note = str(ctx.body.note);
+  q.run(`UPDATE team_tasks SET status='submitted', submitted_at=?, review_note='', details=CASE WHEN ?<>'' THEN ? ELSE details END, updated_at=? WHERE id=?`, now(), note, note, now(), t.id);
+  log(ctx.user, 'task_submitted', { entity_type: 'task', entity_id: t.id, department_id: t.department_id, project_id: t.project_id, detail: t.title });
+  notify([...deptHeads(t.department_id), ...oversightIds()], 'task', `${ctx.user.name} submitted a task: ${t.title}`, pidLine(t), `#/dept/${t.department_id}/tasks_board`, ctx.user.id,
+    { major: true, entity: ['task', t.id] });
+  return { ok: true };
+});
+const pidLine = (t) => [t.project_id ? (q.get(`SELECT name FROM projects WHERE id=?`, t.project_id) || {}).name : '', 'Waiting for the lead to check it'].filter(Boolean).join(' · ');
+
+route('POST', '/api/tasks/:id/verify', (ctx) => {
+  const t = taskById(int(ctx.params.id)); assertDept(ctx.user, t.department_id);
+  if (!canManageTasks(ctx.user, t.department_id)) forbid('Only the department lead can complete a task.');
+  if (t.assigned_to === ctx.user.id) forbid('You cannot complete a task you worked on yourself.');
+  if (t.status !== 'submitted') bad('This task is not waiting for review.');
+  closeTaskTimer(t);
+  const note = str(ctx.body.note);
+  q.run(`UPDATE team_tasks SET status='done', reviewed_by=?, reviewed_at=?, review_note=?, completed_at=?, updated_at=? WHERE id=?`, ctx.user.id, now(), note, now(), now(), t.id);
+  clearMajor('task', t.id);
+  log(ctx.user, 'task_done', { entity_type: 'task', entity_id: t.id, department_id: t.department_id, project_id: t.project_id, detail: t.title });
+  if (t.assigned_to) notify([t.assigned_to], 'task_verified', `Task completed: ${t.title}`, note ? `Approved by ${ctx.user.name} · ${note}` : `Approved by ${ctx.user.name}`, `#/dept/${t.department_id}/tasks_board`, ctx.user.id);
+  return { ok: true };
+});
+
+route('POST', '/api/tasks/:id/return', (ctx) => {
+  const t = taskById(int(ctx.params.id)); assertDept(ctx.user, t.department_id);
+  if (!canManageTasks(ctx.user, t.department_id)) forbid('Only the department lead can return a task.');
+  if (t.status !== 'submitted') bad('This task is not waiting for review.');
+  const note = str(ctx.body.note); if (!note) bad('Say what needs to change.');
+  q.run(`UPDATE team_tasks SET status='returned', reviewed_by=?, reviewed_at=?, review_note=?, updated_at=? WHERE id=?`, ctx.user.id, now(), note, now(), t.id);
+  clearMajor('task', t.id);
+  log(ctx.user, 'task_returned', { entity_type: 'task', entity_id: t.id, department_id: t.department_id, project_id: t.project_id, detail: t.title });
+  if (t.assigned_to) notify([t.assigned_to], 'task_returned', `Task returned: ${t.title}`, note, `#/dept/${t.department_id}/tasks_board`, ctx.user.id, { major: true, entity: ['task', t.id] });
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- Marketing content calendar
+const CAL_CHANNELS = ['instagram', 'facebook', 'tiktok', 'linkedin', 'youtube', 'email', 'other'];
+const CAL_STATUSES = ['idea', 'drafting', 'scheduled', 'published'];
+const mktDeptFor = (u, asked) => { const ids = mktDeptIds(); if (!ids.length) bad('Marketing has no department yet.');
+  if (isOversight(u)) { const a = int(asked); return a && ids.includes(a) ? a : ids[0]; }
+  return ids.includes(u.department_id) ? u.department_id : forbid('Only Marketing has a content calendar.'); };
+const canEditCal = (u, deptId) => isOversight(u) || (u.role === 'lead' && u.department_id === deptId);
+const calendarRows = (u, deptId, month) => q.all(`SELECT c.*, a.name AS created_name FROM content_items c JOIN users a ON a.id=c.created_by
+  WHERE c.department_id=? AND c.scheduled_date LIKE ? ${isOversight(u) || canEditCal(u, deptId) ? '' : 'AND c.shared=1'} ORDER BY c.scheduled_date, c.id`, deptId, month + '%');
+
+route('GET', '/api/marketing/calendar', (ctx) => {
+  const did = mktDeptFor(ctx.user, ctx.query.department);
+  const month = /^\d{4}-\d{2}$/.test(String(ctx.query.month || '')) ? ctx.query.month : new Date().toISOString().slice(0, 7);
+  return { month, department_id: did, can_edit: canEditCal(ctx.user, did), items: calendarRows(ctx.user, did, month) };
+});
+
+route('POST', '/api/marketing/calendar', (ctx) => {
+  const did = mktDeptFor(ctx.user, ctx.body.department_id);
+  if (!canEditCal(ctx.user, did)) forbid('Only the Marketing lead can add to the calendar.');
+  const title = str(ctx.body.title, 200); if (!title) bad('Give the post a title.');
+  const date = optDate(ctx.body.scheduled_date, 'Date'); if (!date) bad('Choose a date.');
+  const channel = CAL_CHANNELS.includes(ctx.body.channel) ? ctx.body.channel : 'instagram';
+  const status = CAL_STATUSES.includes(ctx.body.status) ? ctx.body.status : 'idea';
+  const r = q.run(`INSERT INTO content_items (department_id,title,channel,scheduled_date,status,notes,shared,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+    did, title, channel, date, status, str(ctx.body.notes), ctx.body.shared ? 1 : 0, ctx.user.id, now());
+  log(ctx.user, 'content_added', { entity_type: 'content', entity_id: r.lastInsertRowid, department_id: did, detail: `${title} · ${date}` });
+  if (ctx.body.shared) notify(deptUserIds(did), 'content', 'Content calendar: ' + title, `${date} · ${channel}`, `#/dept/${did}/marketing`, ctx.user.id);
+  return { id: r.lastInsertRowid };
+});
+
+route('PATCH', '/api/marketing/calendar/:id', (ctx) => {
+  const c = q.get(`SELECT * FROM content_items WHERE id=?`, int(ctx.params.id)) || notFound('Calendar item not found.');
+  if (!canEditCal(ctx.user, c.department_id)) forbid('Only the Marketing lead can change the calendar.');
+  const b = ctx.body;
+  const title = b.title !== undefined ? str(b.title, 200) : c.title; if (!title) bad('Give the post a title.');
+  const date = b.scheduled_date !== undefined ? (optDate(b.scheduled_date, 'Date') || bad('Choose a date.')) : c.scheduled_date;
+  const channel = b.channel !== undefined ? (CAL_CHANNELS.includes(b.channel) ? b.channel : c.channel) : c.channel;
+  const status = b.status !== undefined ? (CAL_STATUSES.includes(b.status) ? b.status : c.status) : c.status;
+  const shared = b.shared !== undefined ? (b.shared ? 1 : 0) : c.shared;
+  q.run(`UPDATE content_items SET title=?, channel=?, scheduled_date=?, status=?, notes=?, shared=?, updated_at=? WHERE id=?`,
+    title, channel, date, status, b.notes !== undefined ? str(b.notes) : c.notes, shared, now(), c.id);
+  log(ctx.user, 'content_edited', { entity_type: 'content', entity_id: c.id, department_id: c.department_id, detail: title });
+  if (shared && !c.shared) notify(deptUserIds(c.department_id), 'content', 'Shared with you: ' + title, `${date} · ${channel}`, `#/dept/${c.department_id}/marketing`, ctx.user.id);
+  return { ok: true };
+});
+
+route('DELETE', '/api/marketing/calendar/:id', (ctx) => {
+  const c = q.get(`SELECT * FROM content_items WHERE id=?`, int(ctx.params.id)) || notFound('Calendar item not found.');
+  if (!canEditCal(ctx.user, c.department_id)) forbid('Only the Marketing lead can change the calendar.');
+  q.run(`DELETE FROM content_items WHERE id=?`, c.id);
+  log(ctx.user, 'content_removed', { entity_type: 'content', entity_id: c.id, department_id: c.department_id, detail: c.title });
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- expenses (the lead's spending board)
+// A member sends an expense for their department; the department lead sees every expense of the department, grouped by product. The
+// coordinator and CEO see every department. Members only ever see their own entries.
+const canSeeExpenses = (u, deptId) => isOversight(u) || (u.role === 'lead' && u.department_id === deptId);
+const EXPENSE_CATS = ['Materials', 'Devices', 'Media & ads', 'Transport', 'Labour', 'Rent', 'Software', 'Other'];
+route('GET', '/api/expenses', (ctx) => {
+  const ids = q.all(`SELECT id, name FROM departments WHERE active=1 ORDER BY sort`);
+  const asked = int(ctx.query.department);
+  const did = isOversight(ctx.user) ? (asked && ids.some((d) => d.id === asked) ? asked : (ids[0] || {}).id) : ctx.user.department_id;
+  if (!did) bad('Choose a department.');
+  if (!canSeeExpenses(ctx.user, did)) {
+    return { department_id: did, can_manage: false, rows: q.all(`SELECT e.*, p.name AS project_name, u.name AS created_name FROM dept_expenses e
+      LEFT JOIN projects p ON p.id=e.project_id JOIN users u ON u.id=e.created_by WHERE e.department_id=? AND e.created_by=? ORDER BY e.spent_on DESC, e.id DESC`, did, ctx.user.id),
+      products: [], totals: { amount: 0, count: 0 }, departments: ids, categories: EXPENSE_CATS,
+      projects: q.all(`SELECT id, name FROM projects WHERE department_id=? AND archived=0 ORDER BY created_at DESC, id DESC`, did) };
+  }
+  const rows = q.all(`SELECT e.*, p.name AS project_name, u.name AS created_name FROM dept_expenses e
+    LEFT JOIN projects p ON p.id=e.project_id JOIN users u ON u.id=e.created_by WHERE e.department_id=? ORDER BY e.spent_on DESC, e.id DESC`, did);
+  const by = new Map();
+  for (const r of rows) { const k = r.product.trim() || 'Unnamed'; const x = by.get(k) || { product: k, amount: 0, count: 0, last: r.spent_on }; x.amount += Number(r.amount) || 0; x.count++; if (r.spent_on > x.last) x.last = r.spent_on; by.set(k, x); }
+  const products = [...by.values()].map((x) => ({ ...x, amount: Math.round(x.amount * 100) / 100 })).sort((a, b) => b.amount - a.amount);
+  return { department_id: did, can_manage: true, rows, products, departments: ids, categories: EXPENSE_CATS,
+    projects: q.all(`SELECT id, name FROM projects WHERE department_id=? AND archived=0 ORDER BY created_at DESC, id DESC`, did),
+    currency: getSet('currency', 'EGP'), totals: { amount: Math.round(rows.reduce((a, r) => a + (Number(r.amount) || 0), 0) * 100) / 100, count: rows.length } };
+});
+route('POST', '/api/expenses', (ctx) => {
+  const did = isOversight(ctx.user) ? int(ctx.body.department_id) : ctx.user.department_id;
+  if (!activeDept(did)) bad('Choose a department.');
+  if (!isOversight(ctx.user) && ctx.user.department_id !== did) forbid('You can only send expenses for your own department.');
+  const product = str(ctx.body.product, 200); if (!product) bad('Say what the expense was for (the product or service).');
+  const amount = Math.round(Number(ctx.body.amount) * 100) / 100;
+  if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) bad('Enter the amount as a number above zero.');
+  const date = optDate(ctx.body.spent_on, 'Date') || new Date().toISOString().slice(0, 10);
+  const pid = int(ctx.body.project_id) || null;
+  if (pid && project(pid).department_id !== did) bad('That project belongs to another department.');
+  const cat = EXPENSE_CATS.includes(ctx.body.category) ? ctx.body.category : 'Other';
+  const r = q.run(`INSERT INTO dept_expenses (department_id,project_id,product,category,amount,currency,spent_on,vendor,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    did, pid, product, cat, amount, getSet('currency', 'EGP'), date, str(ctx.body.vendor, 200), str(ctx.body.notes), ctx.user.id, now());
+  log(ctx.user, 'expense_added', { entity_type: 'expense', entity_id: r.lastInsertRowid, department_id: did, project_id: pid, detail: `${product}: ${amount}` });
+  notify([...leadIds(did), ...oversightIds()], 'expense', `New expense sent: ${product}`, `${amount.toLocaleString('en-US')} ${getSet('currency', 'EGP')} · ${ctx.user.name}`, '#/expenses', ctx.user.id);
+  return { id: r.lastInsertRowid };
+});
+route('DELETE', '/api/expenses/:id', (ctx) => {
+  const e = q.get(`SELECT * FROM dept_expenses WHERE id=?`, int(ctx.params.id)) || notFound('Expense not found.');
+  assertDept(ctx.user, e.department_id);
+  if (e.created_by !== ctx.user.id && !canSeeExpenses(ctx.user, e.department_id)) forbid('Only the person who sent it or the lead can remove it.');
+  q.run(`DELETE FROM dept_expenses WHERE id=?`, e.id);
+  log(ctx.user, 'expense_removed', { entity_type: 'expense', entity_id: e.id, department_id: e.department_id, detail: e.product });
+  return { ok: true };
+});
+
 // ---------------------------------------------------------------- server
 function serveStatic(req, res) {
   let p; try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { return send(res, 400, 'Bad request'); }
@@ -9160,7 +9458,7 @@ const server = http.createServer(async (req, res) => {
     // ids in a route are whole positive numbers (1.5, 1e2, -1, 01 are no such record); checked after sign-in so strangers still get 401
     for (const k of ['id', 'sid']) if (k in params && !/^[1-9]\d{0,14}$/.test(params[k])) return send(res, 404, { error: 'Not found.' });
     const body = r.opts.raw ? null : (req.method === 'GET' ? {} : await readJson(req));
-    const out = await r.handler({ req, res, params, user, body, route: `${r.method} ${r.pattern}` }); // route: the pattern, for idem() (Site spec 17.9.4)
+    const out = await r.handler({ req, res, params, user, body, query: Object.fromEntries(url.searchParams), route: `${r.method} ${r.pattern}` }); // route: the pattern, for idem() (Site spec 17.9.4)
     if (out !== null) send(res, 200, out);
   } catch (e) {
     if (res.headersSent) { if (!(e instanceof HttpError)) console.error(e); return res.destroy(); }

@@ -1,6 +1,6 @@
 /* DentFlow shell: the rail, the top bar, the tab edge arrows, the brand, the TEST COPY strip, and the sign-in and
    choose-a-password pages (registered as UI.shellHtml, UI.testStripHtml, UI.signinView, UI.passwordView and UI.tabArrows). */
-import { S, UI, HOOKS, ACT, FORM, api, $, $$, render, setMe, toast, confirmModal, isOversight, seesOv, deptOf, canFinUI } from './core.js';
+import { S, UI, HOOKS, ACT, FORM, api, $, $$, render, setMe, toast, confirmModal, isOversight, seesOv, deptOf, canFinUI, canExpensesUI } from './core.js';
 import { esc, ROLE, icon, clockText, localDate } from './format.js';
 import { bellLabel } from './notifications.js';
 
@@ -19,6 +19,7 @@ export function shellHtml(out, parts) {
       links += nav('#/logins', 'Login activity', parts[0] === 'logins');
     }
     links += nav('#/papers', 'Papers', parts[0] === 'papers'); // C10: Documents and Papers are one place (every department's papers and documents)
+    links += nav('#/expenses', 'Expenses', parts[0] === 'expenses');
     links += nav('#/finance', 'Finance', parts[0] === 'finance');
     links += nav('#/setup', 'Setup', parts[0] === 'setup');
     links += `<div class="rail-group">Departments</div>` + S.depts.map((d) => nav(`#/dept/${d.id}`, esc(d.name), parts[0] === 'dept' && Number(parts[1]) === d.id, d.color, d.open_issues)).join(''); // the one number on a rail link is open problems (red); project counts live on the Overview
@@ -26,6 +27,7 @@ export function shellHtml(out, parts) {
     const d = S.depts[0] || deptOf(me.department_id);
     links += nav(`#/dept/${me.department_id}`, esc(d.name), parts[0] === 'dept', d.color);
     if (me.department_id == null) links += nav('#/papers', 'Papers', parts[0] === 'papers'); // C10: everyone else finds Papers (documents included) in their department
+    if (canExpensesUI()) links += nav('#/expenses', 'Expenses', parts[0] === 'expenses');
     if (canFinUI()) links += nav('#/finance', 'Finance', parts[0] === 'finance');
   }
   return `${testStripHtml()}<div class="shell">
