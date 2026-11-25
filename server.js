@@ -9527,7 +9527,9 @@ route('GET', '/api/sales/crm', (ctx) => {
   const leads = q.all(`SELECT l.*, a.name AS account_name, o.name AS owner_name FROM crm_leads l
       LEFT JOIN crm_accounts a ON a.id=l.account_id LEFT JOIN users o ON o.id=l.owner_id WHERE l.department_id=?
     ORDER BY CASE l.stage WHEN 'new' THEN 0 WHEN 'contacted' THEN 1 WHEN 'quoted' THEN 2 WHEN 'won' THEN 3 ELSE 4 END,
-      l.next_follow_up IS NULL, l.next_follow_up, l.id DESC`, did);
+      l.next_follow_up IS NULL, l.next_follow_up, l.id DESC`, did)
+    // a follow-up counts in days from today (negative once the day has passed), so the list can say "in 5 days" or "3 days ago"
+    .map((l) => ({ ...l, follow_up_days: instRealDay(l.next_follow_up) ? daysBetween(localDay(), l.next_follow_up) : null }));
   const devices = q.all(`SELECT d.*, a.name AS account_name, l.contact AS lead_contact FROM crm_devices d
       LEFT JOIN crm_accounts a ON a.id=d.account_id LEFT JOIN crm_leads l ON l.id=d.lead_id WHERE d.department_id=? ORDER BY d.id DESC`, did);
   const open = leads.filter((l) => !['won', 'lost'].includes(l.stage));
@@ -9615,8 +9617,9 @@ route('DELETE', '/api/sales/devices/:id', (ctx) => {
 // ---------------------------------------------------------------- the engineers' devices dashboard (Installation)
 // One short screen over the register: every installed device with its clinic, doctor, install date, warranty and next service, an Add form
 // that creates the clinic (once) and the device, and Log service. The device rows are the register's own, so Clinics & devices sees them too.
-const engDays = (from, to) => (to ? Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 864e5) : null);
-const engAddMonths = (day, months) => { const d = new Date(day + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + Number(months)); return d.toISOString().slice(0, 10); };
+// The register's own day arithmetic, so the board and Clinics & devices can never read a different date: a warranty ends the day before its
+// anniversary, and an interval that lands on a short month stops at that month's last day (31 January + 1 month = 28 February).
+const engDays = (from, to) => (instRealDay(to) ? daysBetween(from, to) : null);
 const engEnter = (u) => { requireModule(u, u.department_id, 'eng_devices'); };
 route('GET', '/api/eng/devices', (ctx) => {
   engEnter(ctx.user);
@@ -9667,7 +9670,7 @@ route('POST', '/api/eng/devices', (ctx) => {
     if (months) {
       const start = row.install_date || localDay();
       insertRow('inst_warranties', { device_id: id, kind: 'manufacturer', provider: str(b.warranty_provider, 200), basis: 'install', start_date: start,
-        months, end_date: engAddMonths(start, months), scope: 'parts_labour', terms: '', agent_only: 0, needs_activation: 0, reference: '', status: 'active',
+        months, end_date: warrantyEnd(start, months), scope: 'parts_labour', terms: '', agent_only: 0, needs_activation: 0, reference: '', status: 'active',
         created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
       deviceEvent(id, 'warranty_added', { user: u, detail: { basis: 'install', start_date: start, months } });
     }
@@ -9679,8 +9682,8 @@ route('POST', '/api/eng/devices', (ctx) => {
 route('POST', '/api/eng/devices/:id/service', (ctx) => {
   const u = ctx.user; engEnter(u);
   const dv = deviceForWrite(int(ctx.params.id));
-  const day = optDate(ctx.body.date, 'Service date') || localDay();
-  const next = dv.service_months ? engAddMonths(day, dv.service_months) : dv.next_service_date;
+  const day = instDate(ctx.body.date, 'Service date') || localDay(); // a service is something that happened: never ahead of today
+  const next = serviceNext(day, dv.service_months) || dv.next_service_date;
   const t = now();
   tx(() => {
     updateRow('inst_devices', dv.id, { last_service_date: day, next_service_date: next, updated_by: u.id, updated_at: stampAfter(dv.updated_at) });
@@ -9702,7 +9705,7 @@ route('PATCH', '/api/eng/devices/:id', (ctx) => {
     deviceEvent(dv.id, 'edited', { user: u, detail: diffOf(dv, { ...dv, ...row }, ['brand', 'model', 'serial', 'room', 'install_date', 'service_months', 'notes']) });
     const months = b.warranty_months === undefined ? null : Math.min(120, Math.max(0, int(b.warranty_months) || 0));
     if (months) {
-      const start = row.install_date || localDay(), end = engAddMonths(start, months);
+      const start = row.install_date || localDay(), end = warrantyEnd(start, months);
       const w = q.get(`SELECT * FROM inst_warranties WHERE device_id=? AND kind='manufacturer' AND status='active' ORDER BY id DESC`, dv.id);
       if (w) updateRow('inst_warranties', w.id, { start_date: start, months, end_date: end, updated_by: u.id, updated_at: t });
       else insertRow('inst_warranties', { device_id: dv.id, kind: 'manufacturer', basis: 'install', start_date: start, months, end_date: end, scope: 'parts_labour',

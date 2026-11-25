@@ -41,6 +41,19 @@ test('Sales: an account, a lead and the device it registers, with the totals fol
   assert.equal((await sales.req('PATCH', `/api/sales/leads/${lead.json.id}`, { stage: 'won' })).status, 200);
   const won = (await sales.req('GET', '/api/sales/crm')).json.totals;
   assert.deepEqual([won.open, won.pipeline, won.won], [0, 0, 1], 'a won lead leaves the pipeline');
+
+  // a follow-up reads in days from today (negative once the day has passed), the server's own local day
+  const day = (n) => { const t = new Date(); t.setDate(t.getDate() + n);
+    return `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, '0')}-${String(t.getDate()).padStart(2, '0')}`; };
+  const f1 = await admin.req('POST', '/api/sales/leads', { contact: 'Follow up today', next_follow_up: day(0) });
+  const f2 = await admin.req('POST', '/api/sales/leads', { contact: 'Follow up missed', next_follow_up: day(-3) });
+  assert.deepEqual([f1.status, f2.status], [200, 200], f1.text + f2.text);
+  const days = (await sales.req('GET', '/api/sales/crm')).json.leads;
+  assert.deepEqual([days.find((l) => l.id === f1.json.id).follow_up_days, days.find((l) => l.id === f2.json.id).follow_up_days], [0, -3],
+    'today is 0 days, a passed follow-up is negative');
+  assert.equal((await admin.req('POST', '/api/sales/leads', { contact: 'No follow up' })).status, 200);
+  assert.equal((await sales.req('GET', '/api/sales/crm')).json.leads.find((l) => l.contact === 'No follow up').follow_up_days, null,
+    'a lead with no follow-up day has no countdown');
 });
 
 test('Sales: another department cannot read it, and a member cannot remove what someone else added', async () => {
@@ -70,7 +83,7 @@ test('Installation: the dashboard adds a device, keeps one clinic, works out war
   const x = list.devices.find((y) => y.id === r.json.id);
   assert.equal(x.clinic_name, 'Eng Test Clinic');
   assert.equal(x.doctor, 'Dr Hala');
-  assert.deepEqual([x.warranty_start, x.warranty_end], ['2026-09-01', '2028-09-01'], 'twenty-four months from the install date');
+  assert.deepEqual([x.warranty_start, x.warranty_end], ['2026-09-01', '2028-08-31'], 'twenty-four months from the install date, ending the day before its anniversary');
   assert.ok(x.history.some((h) => h.action === 'added'), 'the device carries its first history line');
   assert.equal(x.next_service_date, '2027-03-01', 'six months after the install date');
   assert.equal(x.category_label, 'Dental chair unit');
@@ -80,15 +93,29 @@ test('Installation: the dashboard adds a device, keeps one clinic, works out war
   assert.equal(r2.status, 200, r2.text);
   assert.equal(r2.json.clinic_id, r.json.clinic_id, 'one clinic for one name');
 
-  const s = await ilead.req('POST', `/api/eng/devices/${r.json.id}/service`, { date: '2027-03-05', note: 'Routine service' });
+  const s = await ilead.req('POST', `/api/eng/devices/${r.json.id}/service`, { date: '2026-10-05', note: 'Routine service' });
   assert.equal(s.status, 200, s.text);
-  assert.equal(s.json.next_service_date, '2027-09-05', 'six months after the service');
+  assert.equal(s.json.next_service_date, '2027-04-05', 'six months after the service');
   list = (await ilead.req('GET', '/api/eng/devices')).json;
   const serviced = list.devices.find((y) => y.id === r.json.id);
-  assert.deepEqual([serviced.last_service_date, serviced.next_service_date], ['2027-03-05', '2027-09-05']);
-  assert.equal(serviced.history[0].action, 'serviced', 'the service is the newest history line');
+  assert.deepEqual([serviced.last_service_date, serviced.next_service_date], ['2026-10-05', '2027-04-05']);
+  assert.ok(serviced.history.some((h) => h.action === 'serviced'), 'the service is in the device history');
+  // a service is dated when it happened: a future day is refused (it would also block every later edit of the device, the register refuses it)
+  assert.equal((await ilead.req('POST', `/api/eng/devices/${r.json.id}/service`, { date: '2099-01-01' })).status, 400);
 
   assert.equal(list.devices.filter((y) => y.clinic_id === r.json.clinic_id).length, 2, 'both devices of the one clinic are on the board');
+
+  // month-end dates never spill into the next month, and the board reads exactly what the register would: 31 January + 1 month is 28 February,
+  // and a warranty of one month ends the day before that (27 February)
+  const me = await ilead.req('POST', '/api/eng/devices', { clinic_name: 'Month End Clinic', category: 'compressor', brand: 'Kaeser', model: 'SX',
+    room: 'Plant room', install_date: '2026-01-31', warranty_months: 1, service_months: 1 });
+  assert.equal(me.status, 200, me.text);
+  list = (await ilead.req('GET', '/api/eng/devices')).json;
+  const m = list.devices.find((y) => y.id === me.json.id);
+  assert.deepEqual([m.warranty_start, m.warranty_end], ['2026-01-31', '2026-02-27'], 'one month of warranty from 31 January ends on 27 February');
+  assert.equal(m.next_service_date, '2026-02-28', 'the next service stops at the shorter month\u2019s last day, not 3 March');
+  assert.equal((await ilead.req('POST', `/api/eng/devices/${me.json.id}/service`, { date: '2026-01-31' })).json.next_service_date,
+    '2026-02-28', 'a service logged on 31 January moves the next one to 28 February');
   assert.deepEqual([(await dmem.req('GET', '/api/eng/devices')).status, (await dmem.req('GET', '/api/eng/devices')).json.error],
     [403, 'This tool is not switched on for your department.']);
 });

@@ -11,6 +11,9 @@ const STAGE = {
 const SOURCE = { walk_in: 'Walk-in', call: 'Call', referral: 'Referral', social: 'Social media', website: 'Website', exhibition: 'Exhibition', other: 'Other' };
 const DSTATE = { registered: ['Registered', ''], quoted: ['Quoted', 'waiting'], won: ['Won', 'verified'], delivered: ['Delivered', 'verified'] };
 const money = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
+// The days from today to a follow-up, read the way the devices board reads a warranty: "in 4 days", "today", "3 days ago" once it has passed.
+const countdown = (days) => (days == null ? '' : days < 0 ? `<span class="red">${Math.abs(days)} days ago</span>` : days === 0 ? '<span class="waiting">today</span>'
+  : days <= 7 ? `<span class="waiting">in ${days} days</span>` : `in ${days} days`);
 const find = (kind, id) => (((S.sales || {})[kind] || []).find((x) => x.id === Number(id)));
 const options = (list, value, blank) => (blank !== undefined ? `<option value="">${esc(blank)}</option>` : '')
   + list.map(([k, l]) => `<option value="${esc(k)}" ${String(value) === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('');
@@ -21,7 +24,7 @@ function leadsPanel(d) {
     const [label, cls] = STAGE[l.stage] || ['', ''];
     return `<div class="item"><div class="row between wrap"><div class="grow">
       <div class="row wrap gap-8"><span class="ttl" dir="auto">${esc(l.contact)}</span><span class="status ${cls}">${label}</span></div>
-      <div class="muted small">${l.account_name ? `<bdi>${esc(l.account_name)}</bdi> · ` : ''}${SOURCE[l.source] || esc(l.source)}${l.value ? ` · ${money(l.value)}` : ''}${l.next_follow_up ? ` · follow up ${fmtDate(l.next_follow_up)}` : ''}${l.owner_name ? ` · <bdi>${esc(l.owner_name)}</bdi>` : ''}${l.phone ? ` · <span dir="ltr">${esc(l.phone)}</span>` : ''}</div>
+      <div class="muted small">${l.account_name ? `<bdi>${esc(l.account_name)}</bdi> · ` : ''}${SOURCE[l.source] || esc(l.source)}${l.value ? ` · ${money(l.value)}` : ''}${l.next_follow_up ? ` · follow up ${fmtDate(l.next_follow_up)} ${countdown(l.follow_up_days)}` : ''}${l.owner_name ? ` · <bdi>${esc(l.owner_name)}</bdi>` : ''}${l.phone ? ` · <span dir="ltr">${esc(l.phone)}</span>` : ''}</div>
       ${l.notes ? `<div class="small text-main mt-4" dir="auto">${esc(l.notes)}</div>` : ''}</div>
       <div class="row wrap end"><select class="select w-auto" data-act="sales-stage" data-id="${l.id}" aria-label="Stage of ${esc(l.contact)}">${options(Object.entries(STAGE).map(([k, v]) => [k, v[0]]), l.stage)}</select>
         <button class="btn sm quiet" data-act="sales-lead-edit" data-id="${l.id}">Edit</button>
