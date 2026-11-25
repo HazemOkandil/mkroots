@@ -2,7 +2,7 @@
    a stage, a value and a follow-up date) and Devices (the devices a lead registers for that clinic). Any member of the department adds and
    edits; removing what someone else added is the lead's (the server decides, and this page only leaves out what the person cannot use). */
 import { S, ACT, FORM, api, modal, confirmModal, toast, reload, after, empty } from './core.js';
-import { esc, fmtDate, icon } from './format.js';
+import { esc, fmtDate, icon, countdown } from './format.js';
 
 const STAGE = {
   new: ['New', 'open'], contacted: ['Contacted', 'run'], quoted: ['Quoted', 'waiting'],
@@ -11,9 +11,7 @@ const STAGE = {
 const SOURCE = { walk_in: 'Walk-in', call: 'Call', referral: 'Referral', social: 'Social media', website: 'Website', exhibition: 'Exhibition', other: 'Other' };
 const DSTATE = { registered: ['Registered', ''], quoted: ['Quoted', 'waiting'], won: ['Won', 'verified'], delivered: ['Delivered', 'verified'] };
 const money = (n) => Number(n || 0).toLocaleString('en-US', { maximumFractionDigits: 2 });
-// The days from today to a follow-up, read the way the devices board reads a warranty: "in 4 days", "today", "3 days ago" once it has passed.
-const countdown = (days) => (days == null ? '' : days < 0 ? `<span class="red">${Math.abs(days)} days ago</span>` : days === 0 ? '<span class="waiting">today</span>'
-  : days <= 7 ? `<span class="waiting">in ${days} days</span>` : `in ${days} days`);
+const isOpen = (l) => !['won', 'lost'].includes(l.stage);
 const find = (kind, id) => (((S.sales || {})[kind] || []).find((x) => x.id === Number(id)));
 const options = (list, value, blank) => (blank !== undefined ? `<option value="">${esc(blank)}</option>` : '')
   + list.map(([k, l]) => `<option value="${esc(k)}" ${String(value) === String(k) ? 'selected' : ''}>${esc(l)}</option>`).join('');
@@ -24,13 +22,13 @@ function leadsPanel(d) {
     const [label, cls] = STAGE[l.stage] || ['', ''];
     return `<div class="item"><div class="row between wrap"><div class="grow">
       <div class="row wrap gap-8"><span class="ttl" dir="auto">${esc(l.contact)}</span><span class="status ${cls}">${label}</span></div>
-      <div class="muted small">${l.account_name ? `<bdi>${esc(l.account_name)}</bdi> · ` : ''}${SOURCE[l.source] || esc(l.source)}${l.value ? ` · ${money(l.value)}` : ''}${l.next_follow_up ? ` · follow up ${fmtDate(l.next_follow_up)} ${countdown(l.follow_up_days)}` : ''}${l.owner_name ? ` · <bdi>${esc(l.owner_name)}</bdi>` : ''}${l.phone ? ` · <span dir="ltr">${esc(l.phone)}</span>` : ''}</div>
+      <div class="muted small">${l.account_name ? `<bdi>${esc(l.account_name)}</bdi> · ` : ''}${SOURCE[l.source] || esc(l.source)}${l.value ? ` · ${money(l.value)}` : ''}${l.next_follow_up ? ` · follow up ${fmtDate(l.next_follow_up)} ${countdown(l.follow_up_days, 7)}` : ''}${l.owner_name ? ` · <bdi>${esc(l.owner_name)}</bdi>` : ''}${l.phone ? ` · <span dir="ltr">${esc(l.phone)}</span>` : ''}</div>
       ${l.notes ? `<div class="small text-main mt-4" dir="auto">${esc(l.notes)}</div>` : ''}</div>
       <div class="row wrap end"><select class="select w-auto" data-act="sales-stage" data-id="${l.id}" aria-label="Stage of ${esc(l.contact)}">${options(Object.entries(STAGE).map(([k, v]) => [k, v[0]]), l.stage)}</select>
         <button class="btn sm quiet" data-act="sales-lead-edit" data-id="${l.id}">Edit</button>
         <button class="btn sm quiet danger" data-act="sales-del" data-kind="leads" data-id="${l.id}" data-name="${esc(l.contact)}" aria-label="Remove ${esc(l.contact)}">${icon('trash')}</button></div></div></div>`;
   };
-  const open = d.leads.filter((l) => !['won', 'lost'].includes(l.stage)), shut = d.leads.filter((l) => ['won', 'lost'].includes(l.stage));
+  const open = d.leads.filter(isOpen), shut = d.leads.filter((l) => !isOpen(l));
   return `<div class="row between wrap mb-16"><p class="muted small measure">Every lead that comes in, with the clinic it belongs to and the value it is worth. Move a lead along with its stage.</p>
       <button class="btn primary" data-act="sales-lead-add">${icon('plus')} Add lead</button></div>
     <div class="section-title"><h2>In the pipeline</h2><span class="muted">${open.length}</span></div>
@@ -70,8 +68,9 @@ export async function salesView(dep) {
   const tabs = [['leads', 'Leads'], ['accounts', 'Accounts'], ['devices', 'Devices']];
   const tab = tabs.some(([k]) => k === S.salesTab) ? S.salesTab : 'leads';
   const nav = `<div class="tabs sub" role="group" aria-label="Sales CRM">${tabs.map(([k, l]) => `<button type="button" class="tab ${tab === k ? 'active' : ''}" data-act="sales-sub" data-sub="${k}" aria-pressed="${tab === k}">${l}</button>`).join('')}</div>`;
-  const t = d.totals;
+  const t = d.totals, late = d.leads.filter((l) => isOpen(l) && l.follow_up_days < 0).length;
   const stats = `<div class="stats"><div class="stat"><div class="n">${t.open}</div><div class="l">Open leads</div></div>
+    <div class="stat"><div class="n ${late ? 'waiting' : ''}">${late}</div><div class="l">Follow-ups due</div></div>
     <div class="stat"><div class="n">${money(t.pipeline)}</div><div class="l">Worth in the pipeline</div></div>
     <div class="stat"><div class="n">${t.won}</div><div class="l">Leads won</div></div>
     <div class="stat"><div class="n">${t.accounts}</div><div class="l">Accounts</div></div>

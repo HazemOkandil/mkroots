@@ -3,7 +3,7 @@
    once (found again by name or phone) and writes the register's own rows, so Clinics & devices sees the same device; Log service records the
    visit and moves the next service on. */
 import { S, UI, ACT, FORM, api, modal, after, empty, modsOf } from './core.js';
-import { esc, fmtDate, icon } from './format.js';
+import { esc, fmtDate, icon, countdown } from './format.js';
 import { instPage } from './installation.js';
 
 const STATUS = { in_use: ['In use', 'verified'], out_of_service: ['Out of service', 'declined'], at_agent: ['At the agent', 'waiting'], delivered: ['Delivered', ''], planned: ['Planned', ''] };
@@ -11,17 +11,16 @@ const HIST = { added: 'Added', edited: 'Edited', serviced: 'Serviced', repaired:
   warranty_changed: 'Warranty changed', warranty_started: 'Warranty started', warranty_void: 'Warranty voided', moved: 'Moved', status: 'Status changed', part_replaced: 'Part replaced',
   verified: 'Details checked', note: 'Note', replaced: 'Replaced', site_checked: 'Site points checked', not_installed: 'Not installed' };
 const doc = (x) => (!x.doctor ? '' : /^dr\.?\s/i.test(x.doctor) ? x.doctor : `Dr ${x.doctor}`); // a saved "Dr X" is never doubled
-const soon = (days, days2) => (days == null ? '' : days < 0 ? `<span class="red">${Math.abs(days)} days ago</span>` : days <= days2 ? `<span class="waiting">in ${days} days</span>` : `${days} days`);
 
 function deviceRow(x, regDept) {
   const [word, cls] = STATUS[x.status] || ['', ''];
   const hist = (x.history || []).map((h) => `${fmtDate(h.date)} ${HIST[h.action] || h.action}`).join(' · ');
-  const warranty = x.warranty_end ? `${x.warranty_start ? `${fmtDate(x.warranty_start)} to ` : 'until '}${fmtDate(x.warranty_end)} (${soon(x.warranty_days, 60)})` : 'not recorded';
+  const warranty = x.warranty_end ? `${x.warranty_start ? `${fmtDate(x.warranty_start)} to ` : 'until '}${fmtDate(x.warranty_end)} (${countdown(x.warranty_days, 60)})` : 'not recorded';
   return `<div class="item"><div class="row between wrap"><div class="grow">
     <div class="row wrap gap-8"><span class="ttl" dir="auto">${esc(`${x.brand} ${x.model}`.trim() || x.category_label)}</span><span class="status ${cls}">${word}</span><span class="badge2">${esc(x.category_label)}</span></div>
     <div class="muted small"><bdi>${esc(x.clinic_name)}</bdi>${x.doctor ? ` · <bdi>${esc(doc(x))}</bdi>` : ''}${x.phone ? ` · <span dir="ltr">${esc(x.phone)}</span>` : ''}${x.area ? ` · ${esc(x.area)}` : ''} · ${esc(x.no)}</div>
     <div class="muted small">Installed ${x.install_date ? fmtDate(x.install_date) : 'date not recorded'} · ${esc(x.room || 'No room')}${x.serial && !x.serial_unknown ? ` · serial ${esc(x.serial)}` : ' · serial not recorded'}</div>
-    <div class="muted small">Warranty ${warranty} · Service ${x.next_service_date ? `${fmtDate(x.next_service_date)} (${soon(x.service_days, 30)})` : 'not scheduled'}${x.last_service_date ? ` · last serviced ${fmtDate(x.last_service_date)}` : ''}</div>
+    <div class="muted small">Warranty ${warranty} · Service ${x.next_service_date ? `${fmtDate(x.next_service_date)} (${countdown(x.service_days, 30)})` : 'not scheduled'}${x.last_service_date ? ` · last serviced ${fmtDate(x.last_service_date)}` : ''}</div>
     ${hist ? `<div class="muted tiny mt-4">${hist}</div>` : ''}
     ${x.notes ? `<div class="small text-main mt-4" dir="auto">${esc(x.notes)}</div>` : ''}</div>
     <div class="row wrap end">${regDept ? `<a class="btn sm quiet" href="#/dept/${regDept}/inst_register?device=${x.id}">Full record</a>` : ''}<button class="btn sm" data-act="eng-service" data-id="${x.id}">Log service</button>
