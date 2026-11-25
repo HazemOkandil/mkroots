@@ -52,11 +52,10 @@ export const fmtDayTime = (iso) => { const d = toDate(iso); return d ? `${dayMon
 // "in 4 days" up to the warning window, plain "in 40 days" after it, '' when there is no day. The devices board counts a warranty and a
 // service with it; Sales counts a lead's follow-up.
 export const countdown = (days, warnWithin = 0) => {
-  const n = days == null ? null : Math.round(Number(days));
-  if (n === null || !Number.isFinite(n)) return '';
-  const word = (k) => `${k} day${k === 1 ? '' : 's'}`;
-  return n < 0 ? `<span class="red">${word(Math.abs(n))} ago</span>` : n === 0 ? '<span class="waiting">today</span>'
-    : n <= warnWithin ? `<span class="waiting">in ${word(n)}</span>` : `in ${word(n)}`;
+  if (days == null || !Number.isFinite(Number(days))) return '';
+  const n = Math.round(days), word = (k) => `${k} day${k === 1 ? '' : 's'}`, ahead = `in ${word(n)}`;
+  return n < 0 ? `<span class="red">${word(-n)} ago</span>` : n === 0 ? '<span class="waiting">today</span>'
+    : n <= warnWithin ? `<span class="waiting">${ahead}</span>` : ahead;
 };
 // Accounting dates: DD/MM/YYYY with Western digits, isolated so the slashes keep their order inside Arabic text (U10). accDate(iso) -> html string; ''/null/not a date -> ''.
 export const accDate = (iso) => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso ?? '')); return m ? `<bdi dir="ltr">${m[3]}/${m[2]}/${m[1]}</bdi>` : ''; };
