@@ -4,7 +4,7 @@ import { esc, ago, fmtDate, fmtSize, icon, progressBar } from './format.js';
 import { goAttrs, projSearch } from './dept.js'; // import cycle with dept.js, accepted: neither module uses the other's exports at load time
 import { pickFiles, makeThumb, uploadFile, upShow, upHide } from './upload.js';
 import { guardedFetch } from './access.js';
-import { calendarView } from './tasks.js';
+import { calendarView, expensesBoard } from './tasks.js';
 
 const regMedia = (list) => { S.media = S.media || {}; (list || []).forEach((m) => { S.media[m.id] = m; }); };
 const mediaCell = (m) => { regMedia([m]); return m.kind === 'audio'
@@ -17,11 +17,15 @@ const uploadBtn = (s, label) => `<button class="btn sm" data-act="mkt-upload" da
 const mktHome = () => { const dp = S.allDepts.find((x) => x.modules.includes('marketing') && (isOversight() || x.id === S.me.department_id)); return dp ? `#/dept/${dp.id}/marketing` : '#/'; };
 
 export async function marketingView(dep, sub) {
-  const subs = [['pipeline', 'Project pipeline'], ['calendar', 'Content calendar'], ['trading', 'Trading · devices'], ['podcast', 'Podcast']];
-  const nav = `<div class="tabs sub" role="group" aria-label="Content">${subs.map(([k, l]) => `<button type="button" class="tab ${sub === k ? 'active' : ''}" data-act="mkt-sub" data-sub="${k}" aria-pressed="${sub === k}">${l}</button>`).join('')}</div>`;
-  if (sub === 'calendar') return nav + await calendarView();
-  if (sub === 'trading') return nav + await tradingView();
-  if (sub === 'podcast') return nav + await podcastView();
+  // the money board is the Marketing lead's own (the team manager): it holds the department's expenses, by project and task
+  const canFin = S.me.role === 'lead' && S.me.department_id === dep.id;
+  const subs = [['pipeline', 'Project pipeline'], ['calendar', 'Content calendar'], ...(canFin ? [['finance', 'Finance']] : []), ['trading', 'Trading · devices'], ['podcast', 'Podcast']];
+  const active = subs.some(([k]) => k === sub) ? sub : 'pipeline';
+  const nav = `<div class="tabs sub" role="group" aria-label="Content">${subs.map(([k, l]) => `<button type="button" class="tab ${active === k ? 'active' : ''}" data-act="mkt-sub" data-sub="${k}" aria-pressed="${active === k}">${l}</button>`).join('')}</div>`;
+  if (active === 'calendar') return nav + await calendarView();
+  if (active === 'finance') return nav + `<p class="muted small measure mb-16">What Marketing spent, project by project and task by task. Add an expense here and it joins this department's totals.</p>` + (await expensesBoard(dep.id)).html;
+  if (active === 'trading') return nav + await tradingView();
+  if (active === 'podcast') return nav + await podcastView();
   const d = await api.get('/api/mkt/pipeline'); const t = d.totals;
   const card = (p) => `<div class="card pcard" style="--c:${esc(p.department_color)}" ${goAttrs('#/mkt/' + p.id, p.name + (p.doctor ? ' — ' + p.doctor : ''))} data-q="${esc((p.name + ' ' + (p.doctor || '')).toLowerCase())}">
     <div class="row between"><span class="phase ${esc(p.phase)}">${PHASE_HINT[p.phase]}</span><span class="muted tiny" dir="auto">${esc(p.department_name)}</span></div>

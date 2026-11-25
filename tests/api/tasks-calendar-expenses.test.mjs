@@ -260,3 +260,23 @@ test('expenses: a member sees only her own rows; the lead sees the department an
   assert.equal((await dmem.req('POST', '/api/expenses', { product: 'Free sample', amount: 0 })).status, 400);
   assert.equal((await dmem.req('POST', '/api/expenses', { product: 'Free sample', amount: -5 })).status, 400);
 });
+
+test('an expense can be booked to a project and a task, and the lead sees each project’s total', async () => {
+  const p = (await createProject(admin, { name: '1.3 marketing expense project', department_id: MARKETING })).json.id;
+  const board0 = (await tasks(mktLead, MARKETING)).json;
+  const leadId = board0.members.find((m) => m.role === 'lead').id;
+  const t = await mktLead.req('POST', '/api/tasks', { department_id: MARKETING, title: 'Shoot the launch reel', project_id: p, assigned_to: leadId });
+  assert.equal(t.status, 200, t.text);
+  const e = await mktLead.req('POST', '/api/expenses', { product: 'Reel props', amount: 250, category: 'Media & ads', task_id: t.json.id });
+  assert.equal(e.status, 200, e.text);
+  const board = (await expenses(mktLead, MARKETING)).json;
+  const row = board.rows.find((x) => x.id === e.json.id);
+  assert.equal(row.project_name, '1.3 marketing expense project', 'the task’s project is booked with it');
+  assert.equal(row.task_title, 'Shoot the launch reel');
+  const proj = board.by_project.find((x) => x.project === '1.3 marketing expense project');
+  assert.deepEqual([proj.amount, proj.count, proj.tasks], [250, 1, 1]);
+  assert.ok(board.tasks.some((x) => x.id === t.json.id), 'the form is offered the department’s tasks');
+  // a task of another department never books an expense here
+  const elsewhere = (await tasks(dlead, DESIGN)).json.tasks[0];
+  assert.deepEqual([(await mktLead.req('POST', '/api/expenses', { product: 'Wrong task', amount: 5, task_id: elsewhere.id })).status], [400]);
+});

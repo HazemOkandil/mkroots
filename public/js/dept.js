@@ -6,6 +6,7 @@ import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
 import { dropzone, withFile } from './upload.js';
 import { tasksBoardView } from './tasks.js';
+import { salesView } from './sales.js';
 
 export const goAttrs = (to, label) => `data-act="go" data-to="${esc(to)}" tabindex="0" role="link" aria-label="${esc(label)}"`; // clickable cards/rows: focusable, Enter/Space open them
 export const deptOptions = (selected, includeAll) => (includeAll ? `<option value="all" ${selected === 'all' ? 'selected' : ''}>All departments</option>` : '') + S.allDepts.map((d) => `<option value="${d.id}" ${String(selected) === String(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`).join('');
@@ -98,8 +99,9 @@ async function viewDept(id, tab) {
   const known = S.allDepts.find((x) => x.id === Number(id));
   if (known && UI.instTab) {
     const shown = toolsOf(known), t = shown.includes(tab) ? tab : firstToolOf(known);
-    if (/^inst_/.test(t || '')) {
+    if (/^inst_/.test(t || '') || (t === 'eng_devices' && UI.engTab)) {
       if (t !== tab && location.hash.split('?')[0].split('/')[2] === String(known.id)) { history.replaceState(null, '', `#/dept/${known.id}/${t}`); S.baseParts = ['dept', String(known.id), t]; S.baseQ = ''; }
+      if (t === 'eng_devices') return UI.engTab(known); // 1.7: the engineers' devices dashboard (eng-devices.js)
       return UI.instTab(known, t);
     }
   }
@@ -131,6 +133,7 @@ async function viewDept(id, tab) {
   else if (tab === 'papers') { paper = papersPage(`#/dept/${dep.id}/papers`, { papers: d.papers, papers_limit: d.papers_limit, documents: d.documents }, PAPER_FILTERS.map(([k]) => k).filter((k) => (dep.modules || []).includes(k === 'projects' ? 'papers' : 'documents')), dep); body = paper.html; }
   else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span class="fin-door-t"><b>Finance board:</b> income, expenses, cash, budgets and project margins</span><span class="btn sm">Open ${icon('arrow-right', { dir: true })}</span></a>` + await accountingView(dep, S.accSub || 'journal');
   else if (tab === 'marketing') body = await marketingView(dep, S.mktSub || 'pipeline');
+  else if (tab === 'sales_crm') body = await salesView(dep);
   else if (tab === 'shots') body = await shotsTabView(dep);
   else if (tab === 'log') body = logSearchBox(dep.id, d.logs.length) + `<div class="panel list" data-log-list>${logRows(d.logs, false)}</div>`;
   else if (tab === 'team') body = `<div class="panel list">${d.members.map(teamRow).join('') || empty('No one in this department yet')}</div>`;

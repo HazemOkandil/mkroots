@@ -35,13 +35,15 @@ export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team sig
   accounting: ['Accounting', 'Chart of accounts, journal entries with verification, trial balance and P&L per project'],
   marketing: ['Content', 'Project pipeline, capture plans with review, photo and video library, trading devices and podcast'],
   shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'],
+  sales_crm: ['Sales CRM', 'Clinic accounts, the leads that come in, and the devices each lead registers'],
+  eng_devices: ['Devices', 'Every device installed at a clinic: doctor, specifications, install date, warranty, service and support'],
   // Installation 1.6 (spec 3.6): switched on for no department until the coordinator does it in Setup → Departments & tools
   inst_jobs: ['Jobs', 'Service, repair, installation, warranty-check and site-visit jobs: checks, plans for approval, visits and the doctor\'s sign-off'],
   inst_register: ['Clinics & devices', 'Clinics, devices, warranties, service due, histories, papers and the import of old devices'],
   inst_intake: ['Service calls', 'Pass a doctor\'s call to Installation and follow the calls your department sent'] };
 // C10: Documents lives inside Papers. Installation (14.3): Jobs and Clinics & devices first, so Installation lands on Jobs; Service calls after
 // Calls & visits, so Reception's landing tab stays Calls & visits once Service calls is on.
-export const TAB_ORDER = ['inst_jobs', 'inst_register', 'projects', 'tasks_board', 'accounting', 'marketing', 'shots', 'log', 'inst_intake', 'requests', 'problems', 'papers', 'team'];
+export const TAB_ORDER = ['inst_jobs', 'inst_register', 'projects', 'sales_crm', 'eng_devices', 'tasks_board', 'accounting', 'marketing', 'shots', 'log', 'inst_intake', 'requests', 'problems', 'papers', 'team'];
 export const modsOf = (id) => (S.allDepts.find((d) => d.id === Number(id)) || {}).modules || [];
 export const deptOf = (id) => S.allDepts.find((d) => d.id === id) || { name: 'Unknown', color: '#888' };
 export const canFinUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('accounting'));

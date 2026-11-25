@@ -543,7 +543,7 @@ for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined
 // ---------------------------------------------------------------- departments and the tools each one gets
 // Installation 1.6 (spec 3.6, 14.3): Jobs, Clinics & devices and Service calls. Registered here and in the app's MODULE_INFO in the same commit
 // (a Setup save keeps only keys in both lists); switched on for no department (R-5) until the coordinator does it in Setup.
-const ALL_MODULES = ['projects', 'tasks', 'tasks_board', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots', 'inst_jobs', 'inst_register', 'inst_intake'];
+const ALL_MODULES = ['projects', 'tasks', 'tasks_board', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots', 'sales_crm', 'inst_jobs', 'eng_devices', 'inst_register', 'inst_intake'];
 const DEFAULT_MODULES = 'projects,tasks,tasks_board,papers,requests,problems,documents,team';
 const DEPTS = [
   ['design', 'Design', '#D4AD78', 'projects,tasks,tasks_board,papers,requests,problems,documents,team,shots'],
@@ -9163,6 +9163,7 @@ CREATE INDEX IF NOT EXISTS idx_content_date ON content_items(scheduled_date);
 CREATE TABLE IF NOT EXISTS dept_expenses (
   id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
   project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  task_id INTEGER REFERENCES team_tasks(id) ON DELETE SET NULL,
   product TEXT NOT NULL, category TEXT NOT NULL DEFAULT 'Other',
   amount REAL NOT NULL, currency TEXT NOT NULL DEFAULT 'EGP', spent_on TEXT NOT NULL,
   vendor TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
@@ -9171,6 +9172,7 @@ CREATE TABLE IF NOT EXISTS dept_expenses (
 CREATE INDEX IF NOT EXISTS idx_expense_dept ON dept_expenses(department_id, spent_on);
 `);
 addCol('team_tasks', 'submitted_note', "TEXT NOT NULL DEFAULT ''"); // a task database from before this column
+addCol('dept_expenses', 'task_id', 'INTEGER REFERENCES team_tasks(id) ON DELETE SET NULL'); // an expense booked against a task (and so its project)
 // Existing databases: switch the board on wherever Projects is on. The coordinator can switch it off again in Setup → Departments & tools.
 for (const d of q.all(`SELECT id, modules FROM departments`)) {
   const mods = (d.modules || '').split(',').filter(Boolean);
@@ -9374,18 +9376,26 @@ route('GET', '/api/expenses', (ctx) => {
   const did = isOversight(ctx.user) ? (asked && ids.some((d) => d.id === asked) ? asked : (ids[0] || {}).id) : ctx.user.department_id;
   if (!did) bad('Choose a department.');
   const projects = q.all(`SELECT id, name FROM projects WHERE department_id=? AND archived=0 ORDER BY created_at DESC, id DESC`, did);
+  const tasks = q.all(`SELECT id, title, project_id FROM team_tasks WHERE department_id=? ORDER BY created_at DESC, id DESC`, did);
+  const cols = `e.*, p.name AS project_name, t.title AS task_title, u.name AS created_name FROM dept_expenses e
+    LEFT JOIN projects p ON p.id=e.project_id LEFT JOIN team_tasks t ON t.id=e.task_id JOIN users u ON u.id=e.created_by`;
+  const currency = getSet('currency', 'EGP');
   if (!canSeeExpenses(ctx.user, did)) {
-    return { department_id: did, can_manage: false, rows: q.all(`SELECT e.*, p.name AS project_name, u.name AS created_name FROM dept_expenses e
-      LEFT JOIN projects p ON p.id=e.project_id JOIN users u ON u.id=e.created_by WHERE e.department_id=? AND e.created_by=? ORDER BY e.spent_on DESC, e.id DESC`, did, ctx.user.id),
-      products: [], totals: { amount: 0, count: 0 }, departments: ids, categories: EXPENSE_CATS, projects };
+    return { department_id: did, can_manage: false, rows: q.all(`SELECT ${cols} WHERE e.department_id=? AND e.created_by=? ORDER BY e.spent_on DESC, e.id DESC`, did, ctx.user.id),
+      products: [], by_project: [], totals: { amount: 0, count: 0 }, departments: ids, categories: EXPENSE_CATS, projects, tasks, currency };
   }
-  const rows = q.all(`SELECT e.*, p.name AS project_name, u.name AS created_name FROM dept_expenses e
-    LEFT JOIN projects p ON p.id=e.project_id JOIN users u ON u.id=e.created_by WHERE e.department_id=? ORDER BY e.spent_on DESC, e.id DESC`, did);
+  const rows = q.all(`SELECT ${cols} WHERE e.department_id=? ORDER BY e.spent_on DESC, e.id DESC`, did);
   const by = new Map();
   for (const r of rows) { const k = r.product.trim() || 'Unnamed'; const x = by.get(k) || { product: k, amount: 0, count: 0, last: r.spent_on }; x.amount += Number(r.amount) || 0; x.count++; if (r.spent_on > x.last) x.last = r.spent_on; by.set(k, x); }
   const products = [...by.values()].map((x) => ({ ...x, amount: Math.round(x.amount * 100) / 100 })).sort((a, b) => b.amount - a.amount);
-  return { department_id: did, can_manage: true, rows, products, departments: ids, categories: EXPENSE_CATS, projects,
-    currency: getSet('currency', 'EGP'), totals: { amount: Math.round(rows.reduce((a, r) => a + (Number(r.amount) || 0), 0) * 100) / 100, count: rows.length } };
+  // the same rows added up for each project, so a project's spending (and how much of it sits on tasks) is read at a glance
+  const byP = new Map();
+  for (const r of rows) { const k = r.project_id || 0; const x = byP.get(k) || { project: r.project_name || 'No project', amount: 0, count: 0, tasks: new Set() };
+    x.amount += Number(r.amount) || 0; x.count++; if (r.task_id) x.tasks.add(r.task_id); byP.set(k, x); }
+  const by_project = [...byP.values()].map((x) => ({ project: x.project, amount: Math.round(x.amount * 100) / 100, count: x.count, tasks: x.tasks.size }))
+    .sort((a, b) => b.amount - a.amount);
+  return { department_id: did, can_manage: true, rows, products, by_project, departments: ids, categories: EXPENSE_CATS, projects, tasks, currency,
+    totals: { amount: Math.round(rows.reduce((a, r) => a + (Number(r.amount) || 0), 0) * 100) / 100, count: rows.length } };
 });
 route('POST', '/api/expenses', (ctx) => {
   const did = isOversight(ctx.user) ? int(ctx.body.department_id) : ctx.user.department_id;
@@ -9395,11 +9405,16 @@ route('POST', '/api/expenses', (ctx) => {
   const amount = Math.round(Number(ctx.body.amount) * 100) / 100;
   if (!Number.isFinite(amount) || amount <= 0 || amount > 1e9) bad('Enter the amount as a number above zero.');
   const date = optDate(ctx.body.spent_on, 'Date') || new Date().toISOString().slice(0, 10);
-  const pid = int(ctx.body.project_id) || null;
+  let pid = int(ctx.body.project_id) || null;
+  const tid = int(ctx.body.task_id) || null;
+  if (tid) { // a task's expense belongs to the task's project, so the project totals stay right
+    const t = q.get(`SELECT id, project_id FROM team_tasks WHERE id=? AND department_id=?`, tid, did) || bad('That task belongs to another department.');
+    if (t.project_id) pid = t.project_id;
+  }
   if (pid && project(pid).department_id !== did) bad('That project belongs to another department.');
   const cat = EXPENSE_CATS.includes(ctx.body.category) ? ctx.body.category : 'Other';
-  const r = q.run(`INSERT INTO dept_expenses (department_id,project_id,product,category,amount,currency,spent_on,vendor,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
-    did, pid, product, cat, amount, getSet('currency', 'EGP'), date, str(ctx.body.vendor, 200), str(ctx.body.notes), ctx.user.id, now());
+  const r = q.run(`INSERT INTO dept_expenses (department_id,project_id,task_id,product,category,amount,currency,spent_on,vendor,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    did, pid, tid, product, cat, amount, getSet('currency', 'EGP'), date, str(ctx.body.vendor, 200), str(ctx.body.notes), ctx.user.id, now());
   log(ctx.user, 'expense_added', { entity_type: 'expense', entity_id: r.lastInsertRowid, department_id: did, project_id: pid, detail: `${product}: ${amount}` });
   notify([...leadIds(did), ...oversightIds()], 'expense', `New expense sent: ${product}`, `${amount.toLocaleString('en-US')} ${getSet('currency', 'EGP')} · ${ctx.user.name}`, '#/expenses', ctx.user.id);
   return { id: r.lastInsertRowid };
@@ -9410,6 +9425,292 @@ route('DELETE', '/api/expenses/:id', (ctx) => {
   if (e.created_by !== ctx.user.id && !canSeeExpenses(ctx.user, e.department_id)) forbid('Only the person who sent it or the lead can remove it.');
   q.run(`DELETE FROM dept_expenses WHERE id=?`, e.id);
   log(ctx.user, 'expense_removed', { entity_type: 'expense', entity_id: e.id, department_id: e.department_id, detail: e.product });
+  return { ok: true };
+});
+
+// ================================================================ SALES CRM AND THE ENGINEERS' DEVICES (1.7)
+// Sales keeps its own records: an account (the clinic and its doctor), the leads that come in (a pipeline with stages and a value) and the
+// devices a lead registers for that clinic. Installation gets a short dashboard over the device register it already keeps (inst_clinics,
+// inst_devices, inst_warranties): the engineer enters a device at a doctor's clinic here, and logs its services. Nothing is stored twice —
+// the dashboard writes the same rows the Clinics & devices register shows.
+db.exec(`
+CREATE TABLE IF NOT EXISTS crm_accounts (
+  id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  name TEXT NOT NULL, doctor TEXT NOT NULL DEFAULT '', phone TEXT NOT NULL DEFAULT '', phone2 TEXT NOT NULL DEFAULT '',
+  email TEXT NOT NULL DEFAULT '', area TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_crm_account_dept ON crm_accounts(department_id, name);
+CREATE TABLE IF NOT EXISTS crm_leads (
+  id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  account_id INTEGER REFERENCES crm_accounts(id) ON DELETE SET NULL,
+  contact TEXT NOT NULL, phone TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT 'other',
+  stage TEXT NOT NULL DEFAULT 'new' CHECK(stage IN ('new','contacted','quoted','won','lost')),
+  value REAL NOT NULL DEFAULT 0, next_follow_up TEXT, notes TEXT NOT NULL DEFAULT '',
+  owner_id INTEGER REFERENCES users(id), created_by INTEGER NOT NULL REFERENCES users(id),
+  created_at TEXT NOT NULL, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_crm_lead_dept ON crm_leads(department_id, stage);
+CREATE TABLE IF NOT EXISTS crm_devices (
+  id INTEGER PRIMARY KEY, department_id INTEGER NOT NULL REFERENCES departments(id),
+  account_id INTEGER REFERENCES crm_accounts(id) ON DELETE SET NULL, lead_id INTEGER REFERENCES crm_leads(id) ON DELETE SET NULL,
+  name TEXT NOT NULL, brand TEXT NOT NULL DEFAULT '', model TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '',
+  serial TEXT NOT NULL DEFAULT '', qty INTEGER NOT NULL DEFAULT 1, price REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'registered' CHECK(status IN ('registered','quoted','won','delivered')),
+  notes TEXT NOT NULL DEFAULT '', created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL, updated_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_crm_device_dept ON crm_devices(department_id);
+`);
+// The two tools start switched on for their own department, once: Sales gets its CRM, Installation the devices dashboard. A tool switched
+// off afterwards in Setup → Departments & tools stays off (the flag is written once).
+if (!getSet('crm_eng_v1')) {
+  const addMod = (key, mod) => { const d = q.get(`SELECT id, modules FROM departments WHERE key=?`, key); if (!d) return;
+    const mods = (d.modules || '').split(',').filter(Boolean); if (!mods.includes(mod)) q.run(`UPDATE departments SET modules=? WHERE id=?`, [...mods, mod].join(','), d.id); };
+  addMod('sales', 'sales_crm'); addMod('installation', 'eng_devices');
+  putSet('crm_eng_v1', '1');
+}
+
+// ---------------------------------------------------------------- the CRM (Sales)
+const CRM_STAGES = ['new', 'contacted', 'quoted', 'won', 'lost'];
+const CRM_SOURCES = ['walk_in', 'call', 'referral', 'social', 'website', 'exhibition', 'other'];
+const CRM_DEVICE_STATES = ['registered', 'quoted', 'won', 'delivered'];
+const salesDeptId = () => ((q.get(`SELECT id FROM departments WHERE key='sales' AND active=1`) || {}).id
+  || (q.get(`SELECT id FROM departments WHERE active=1 AND (','||modules||',') LIKE '%,sales_crm,%' ORDER BY sort`) || {}).id || null);
+const crmDept = (u, asked) => (isOversight(u) ? (int(asked) && activeDept(int(asked)) ? int(asked) : salesDeptId()) : u.department_id);
+const crmEnter = (u, asked) => { const did = crmDept(u, asked); if (!did || !activeDept(did)) bad('Choose a department.'); assertDept(u, did); requireModule(u, did, 'sales_crm'); return did; };
+const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+function crmLeadCheck(b, did, old = null) {
+  const contact = b.contact !== undefined ? str(b.contact, 200) : (old ? old.contact : '');
+  if (!contact) bad('Say who the lead is.');
+  const stage = b.stage !== undefined ? b.stage : (old ? old.stage : 'new');
+  if (!CRM_STAGES.includes(stage)) bad('Choose a stage from the list.');
+  const source = b.source !== undefined ? b.source : (old ? old.source : 'other');
+  if (!CRM_SOURCES.includes(source)) bad('Choose where the lead came from.');
+  const account = b.account_id !== undefined ? (int(b.account_id) || null) : (old ? old.account_id : null);
+  if (account && !q.get(`SELECT id FROM crm_accounts WHERE id=? AND department_id=?`, account, did)) bad('That account belongs to another department.');
+  const owner = b.owner_id !== undefined ? (int(b.owner_id) || null) : (old ? old.owner_id : null);
+  if (owner && !q.get(`SELECT id FROM users WHERE id=? AND active=1 AND department_id=?`, owner, did)) bad('Choose a person from this department.');
+  const value = b.value !== undefined ? Number(b.value) : (old ? old.value : 0);
+  if (!Number.isFinite(value) || value < 0 || value > 1e9) bad('Enter the value as a number.');
+  return { contact, stage, source, account, owner, value: round2(value),
+    phone: b.phone !== undefined ? str(b.phone, 40) : (old ? old.phone : ''),
+    follow: b.next_follow_up !== undefined ? optDate(b.next_follow_up, 'Next follow-up') : (old ? old.next_follow_up : null),
+    notes: b.notes !== undefined ? str(b.notes) : (old ? old.notes : '') };
+}
+function crmAccountCheck(b, old = null) {
+  const name = b.name !== undefined ? str(b.name, 200) : (old ? old.name : '');
+  if (!name) bad('Fill in the clinic name.');
+  const pick = (k, max) => (b[k] !== undefined ? str(b[k], max) : (old ? old[k] : ''));
+  return { name, doctor: pick('doctor', 200), phone: pick('phone', 40), phone2: pick('phone2', 40), email: pick('email', 200), area: pick('area', 120), address: pick('address', 500), notes: pick('notes', 4000) };
+}
+function crmDeviceCheck(b, did, old = null) {
+  const name = b.name !== undefined ? str(b.name, 200) : (old ? old.name : '');
+  if (!name) bad('Say which device it is.');
+  const lead = b.lead_id !== undefined ? (int(b.lead_id) || null) : (old ? old.lead_id : null);
+  let account = b.account_id !== undefined ? (int(b.account_id) || null) : (old ? old.account_id : null);
+  if (lead) { const l = q.get(`SELECT id, account_id FROM crm_leads WHERE id=? AND department_id=?`, lead, did) || bad('That lead belongs to another department.'); if (!account) account = l.account_id; }
+  if (account && !q.get(`SELECT id FROM crm_accounts WHERE id=? AND department_id=?`, account, did)) bad('That account belongs to another department.');
+  const status = b.status !== undefined ? b.status : (old ? old.status : 'registered');
+  if (!CRM_DEVICE_STATES.includes(status)) bad('Choose the device status from the list.');
+  const price = b.price !== undefined ? Number(b.price) : (old ? old.price : 0);
+  if (!Number.isFinite(price) || price < 0 || price > 1e9) bad('Enter the price as a number.');
+  const pick = (k, max) => (b[k] !== undefined ? str(b[k], max) : (old ? old[k] : ''));
+  return { name, lead, account, status, price: round2(price), brand: pick('brand', 120), model: pick('model', 120), category: pick('category', 80), serial: pick('serial', 120),
+    qty: b.qty !== undefined ? Math.max(1, Math.min(999, int(b.qty) || 1)) : (old ? old.qty : 1), notes: pick('notes', 4000) };
+}
+route('GET', '/api/sales/crm', (ctx) => {
+  const did = crmEnter(ctx.user, ctx.query.department);
+  const accounts = q.all(`SELECT a.*,
+      (SELECT COUNT(*) FROM crm_leads l WHERE l.account_id=a.id) AS lead_count,
+      (SELECT COUNT(*) FROM crm_devices d WHERE d.account_id=a.id) AS device_count
+    FROM crm_accounts a WHERE a.department_id=? ORDER BY a.name COLLATE NOCASE, a.id`, did);
+  const leads = q.all(`SELECT l.*, a.name AS account_name, o.name AS owner_name FROM crm_leads l
+      LEFT JOIN crm_accounts a ON a.id=l.account_id LEFT JOIN users o ON o.id=l.owner_id WHERE l.department_id=?
+    ORDER BY CASE l.stage WHEN 'new' THEN 0 WHEN 'contacted' THEN 1 WHEN 'quoted' THEN 2 WHEN 'won' THEN 3 ELSE 4 END,
+      l.next_follow_up IS NULL, l.next_follow_up, l.id DESC`, did);
+  const devices = q.all(`SELECT d.*, a.name AS account_name, l.contact AS lead_contact FROM crm_devices d
+      LEFT JOIN crm_accounts a ON a.id=d.account_id LEFT JOIN crm_leads l ON l.id=d.lead_id WHERE d.department_id=? ORDER BY d.id DESC`, did);
+  const open = leads.filter((l) => !['won', 'lost'].includes(l.stage));
+  return { department_id: did, can_manage: canManageTasks(ctx.user, did), accounts, leads, devices,
+    members: q.all(`SELECT id, name FROM users WHERE active=1 AND department_id=? ORDER BY name`, did),
+    totals: { open: open.length, pipeline: round2(open.reduce((a, l) => a + (Number(l.value) || 0), 0)), won: leads.filter((l) => l.stage === 'won').length,
+      accounts: accounts.length, devices: devices.length } };
+});
+route('POST', '/api/sales/leads', (ctx) => {
+  const did = crmEnter(ctx.user, ctx.body.department_id);
+  const v = crmLeadCheck(ctx.body, did);
+  const r = q.run(`INSERT INTO crm_leads (department_id,account_id,contact,phone,source,stage,value,next_follow_up,notes,owner_id,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+    did, v.account, v.contact, v.phone, v.source, v.stage, v.value, v.follow, v.notes, v.owner, ctx.user.id, now());
+  log(ctx.user, 'crm_lead_added', { entity_type: 'crm_lead', entity_id: r.lastInsertRowid, department_id: did, detail: v.contact });
+  return { id: r.lastInsertRowid };
+});
+route('PATCH', '/api/sales/leads/:id', (ctx) => {
+  const l = q.get(`SELECT * FROM crm_leads WHERE id=?`, int(ctx.params.id)) || notFound('Lead not found.');
+  const did = crmEnter(ctx.user, l.department_id);
+  const v = crmLeadCheck(ctx.body, did, l);
+  q.run(`UPDATE crm_leads SET account_id=?,contact=?,phone=?,source=?,stage=?,value=?,next_follow_up=?,notes=?,owner_id=?,updated_at=? WHERE id=?`,
+    v.account, v.contact, v.phone, v.source, v.stage, v.value, v.follow, v.notes, v.owner, now(), l.id);
+  log(ctx.user, 'crm_lead_edited', { entity_type: 'crm_lead', entity_id: l.id, department_id: did, detail: `${v.contact} · ${v.stage}` });
+  return { ok: true };
+});
+route('DELETE', '/api/sales/leads/:id', (ctx) => {
+  const l = q.get(`SELECT * FROM crm_leads WHERE id=?`, int(ctx.params.id)) || notFound('Lead not found.');
+  const did = crmEnter(ctx.user, l.department_id);
+  if (l.created_by !== ctx.user.id && !canManageTasks(ctx.user, did)) forbid('Only the person who added it or the lead can remove a lead.');
+  q.run(`DELETE FROM crm_leads WHERE id=?`, l.id);
+  log(ctx.user, 'crm_lead_removed', { entity_type: 'crm_lead', entity_id: l.id, department_id: did, detail: l.contact });
+  return { ok: true };
+});
+route('POST', '/api/sales/accounts', (ctx) => {
+  const did = crmEnter(ctx.user, ctx.body.department_id);
+  const v = crmAccountCheck(ctx.body);
+  const r = q.run(`INSERT INTO crm_accounts (department_id,name,doctor,phone,phone2,email,area,address,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+    did, v.name, v.doctor, v.phone, v.phone2, v.email, v.area, v.address, v.notes, ctx.user.id, now());
+  log(ctx.user, 'crm_account_added', { entity_type: 'crm_account', entity_id: r.lastInsertRowid, department_id: did, detail: v.name });
+  return { id: r.lastInsertRowid };
+});
+route('PATCH', '/api/sales/accounts/:id', (ctx) => {
+  const a = q.get(`SELECT * FROM crm_accounts WHERE id=?`, int(ctx.params.id)) || notFound('Account not found.');
+  const did = crmEnter(ctx.user, a.department_id);
+  const v = crmAccountCheck(ctx.body, a);
+  q.run(`UPDATE crm_accounts SET name=?,doctor=?,phone=?,phone2=?,email=?,area=?,address=?,notes=?,updated_at=? WHERE id=?`,
+    v.name, v.doctor, v.phone, v.phone2, v.email, v.area, v.address, v.notes, now(), a.id);
+  log(ctx.user, 'crm_account_edited', { entity_type: 'crm_account', entity_id: a.id, department_id: did, detail: v.name });
+  return { ok: true };
+});
+route('DELETE', '/api/sales/accounts/:id', (ctx) => {
+  const a = q.get(`SELECT * FROM crm_accounts WHERE id=?`, int(ctx.params.id)) || notFound('Account not found.');
+  const did = crmEnter(ctx.user, a.department_id);
+  if (a.created_by !== ctx.user.id && !canManageTasks(ctx.user, did)) forbid('Only the person who added it or the lead can remove an account.');
+  q.run(`DELETE FROM crm_accounts WHERE id=?`, a.id);
+  log(ctx.user, 'crm_account_removed', { entity_type: 'crm_account', entity_id: a.id, department_id: did, detail: a.name });
+  return { ok: true };
+});
+route('POST', '/api/sales/devices', (ctx) => {
+  const did = crmEnter(ctx.user, ctx.body.department_id);
+  const v = crmDeviceCheck(ctx.body, did);
+  const r = q.run(`INSERT INTO crm_devices (department_id,account_id,lead_id,name,brand,model,category,serial,qty,price,status,notes,created_by,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    did, v.account, v.lead, v.name, v.brand, v.model, v.category, v.serial, v.qty, v.price, v.status, v.notes, ctx.user.id, now());
+  log(ctx.user, 'crm_device_added', { entity_type: 'crm_device', entity_id: r.lastInsertRowid, department_id: did, detail: v.name });
+  return { id: r.lastInsertRowid };
+});
+route('PATCH', '/api/sales/devices/:id', (ctx) => {
+  const d = q.get(`SELECT * FROM crm_devices WHERE id=?`, int(ctx.params.id)) || notFound('Device not found.');
+  const did = crmEnter(ctx.user, d.department_id);
+  const v = crmDeviceCheck(ctx.body, did, d);
+  q.run(`UPDATE crm_devices SET account_id=?,lead_id=?,name=?,brand=?,model=?,category=?,serial=?,qty=?,price=?,status=?,notes=?,updated_at=? WHERE id=?`,
+    v.account, v.lead, v.name, v.brand, v.model, v.category, v.serial, v.qty, v.price, v.status, v.notes, now(), d.id);
+  log(ctx.user, 'crm_device_edited', { entity_type: 'crm_device', entity_id: d.id, department_id: did, detail: `${v.name} · ${v.status}` });
+  return { ok: true };
+});
+route('DELETE', '/api/sales/devices/:id', (ctx) => {
+  const d = q.get(`SELECT * FROM crm_devices WHERE id=?`, int(ctx.params.id)) || notFound('Device not found.');
+  const did = crmEnter(ctx.user, d.department_id);
+  if (d.created_by !== ctx.user.id && !canManageTasks(ctx.user, did)) forbid('Only the person who added it or the lead can remove a device.');
+  q.run(`DELETE FROM crm_devices WHERE id=?`, d.id);
+  log(ctx.user, 'crm_device_removed', { entity_type: 'crm_device', entity_id: d.id, department_id: did, detail: d.name });
+  return { ok: true };
+});
+
+// ---------------------------------------------------------------- the engineers' devices dashboard (Installation)
+// One short screen over the register: every installed device with its clinic, doctor, install date, warranty and next service, an Add form
+// that creates the clinic (once) and the device, and Log service. The device rows are the register's own, so Clinics & devices sees them too.
+const engDays = (from, to) => (to ? Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 864e5) : null);
+const engAddMonths = (day, months) => { const d = new Date(day + 'T00:00:00Z'); d.setUTCMonth(d.getUTCMonth() + Number(months)); return d.toISOString().slice(0, 10); };
+const engEnter = (u) => { requireModule(u, u.department_id, 'eng_devices'); };
+route('GET', '/api/eng/devices', (ctx) => {
+  engEnter(ctx.user);
+  const cats = instCategories(), today = localDay();
+  const rows = q.all(`SELECT d.id, d.category, d.brand, d.model, d.serial, d.serial_unknown, d.room, d.status, d.install_date, d.last_service_date,
+      d.next_service_date, d.service_months, d.notes, c.id AS clinic_id, c.name AS clinic_name, c.doctor, c.phone, c.area,
+      (SELECT w.start_date FROM inst_warranties w WHERE w.device_id=d.id AND w.status='active' AND w.end_date IS NOT NULL ORDER BY w.end_date, w.id LIMIT 1) AS warranty_start,
+      (SELECT MIN(w.end_date) FROM inst_warranties w WHERE w.device_id=d.id AND w.status='active' AND w.end_date IS NOT NULL) AS warranty_end
+    FROM inst_devices d JOIN inst_clinics c ON c.id=d.clinic_id
+    WHERE d.voided_at IS NULL AND d.merged_into IS NULL AND c.voided_at IS NULL AND c.active=1
+    ORDER BY d.install_date IS NULL, d.install_date DESC, d.id DESC LIMIT 500`);
+  // the last few history lines of each device (added, serviced, repaired, warranty changed…), so the dashboard shows its timeline too
+  const ids = rows.map((d) => d.id);
+  const evs = ids.length ? q.all(`SELECT device_id, event_date, action, note FROM inst_device_events
+    WHERE device_id IN (${ids.map(() => '?').join(',')}) ORDER BY event_date DESC, id DESC`, ...ids) : [];
+  const history = new Map();
+  for (const e of evs) { const list = history.get(e.device_id) || []; if (list.length < 5) list.push({ date: e.event_date, action: e.action, note: e.note }); history.set(e.device_id, list); }
+  const devices = rows.map((d) => ({ ...d, no: deviceNo(d.id), category_label: (cats.get(d.category) || {}).label || d.category,
+    warranty_days: engDays(today, d.warranty_end), service_days: engDays(today, d.next_service_date), history: history.get(d.id) || [] }));
+  const active = devices.filter((d) => d.status === 'in_use');
+  return { devices, today, categories: [...cats.values()].filter((c) => c.active).map((c) => ({ key: c.key, label: c.label, service_months: c.service_months })),
+    rooms: INST_ROOMS,
+    totals: { devices: devices.length, in_use: active.length, clinics: new Set(devices.map((d) => d.clinic_id)).size,
+      warranty_soon: active.filter((d) => d.warranty_days != null && d.warranty_days >= 0 && d.warranty_days <= 60).length,
+      service_due: active.filter((d) => d.service_days != null && d.service_days <= 30).length } };
+});
+route('POST', '/api/eng/devices', (ctx) => {
+  const u = ctx.user; engEnter(u);
+  const b = ctx.body, clinicName = str(b.clinic_name, 200);
+  if (!clinicName) bad('Fill in the clinic or doctor name.');
+  const phone = westernDigits(str(b.phone, 40));
+  const t = now();
+  const out = tx(() => {
+    let clinic = phone ? q.get(`SELECT * FROM inst_clinics WHERE active=1 AND voided_at IS NULL AND merged_into IS NULL AND (phone_key=? OR phone2_key=?) ORDER BY id LIMIT 1`, phoneKey(phone), phoneKey(phone)) : null;
+    if (!clinic) clinic = q.get(`SELECT * FROM inst_clinics WHERE active=1 AND voided_at IS NULL AND merged_into IS NULL AND lower(name)=lower(?) ORDER BY id LIMIT 1`, clinicName);
+    if (!clinic) {
+      const row = validateClinic({ name: clinicName, doctor: str(b.doctor, 200), phone, area: str(b.area, 120) });
+      const cid = insertRow('inst_clinics', { ...row, phone_key: phoneKey(row.phone), phone2_key: phoneKey(row.phone2), created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+      clinicEvent(cid, 'added', { user: u, note: 'Added on the Devices dashboard' });
+      clinic = clinicById(cid);
+    }
+    const { row } = validateDevice({ category: b.category, brand: b.brand, model: b.model, serial: b.serial, serial_unknown: !str(b.serial, 120),
+      room: str(b.room, 60) || 'Other', status: 'in_use', install_date: b.install_date, service_months: b.service_months, notes: b.notes }, { mode: 'manual', clinic });
+    const dup = dupDecision(b, row);
+    const id = insertRow('inst_devices', { ...row, clinic_id: clinic.id, ...dup, source: 'manual', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+    deviceEvent(id, 'added', { user: u, note: 'Added on the Devices dashboard' });
+    const months = Math.min(120, Math.max(0, int(b.warranty_months) || 0));
+    if (months) {
+      const start = row.install_date || localDay();
+      insertRow('inst_warranties', { device_id: id, kind: 'manufacturer', provider: str(b.warranty_provider, 200), basis: 'install', start_date: start,
+        months, end_date: engAddMonths(start, months), scope: 'parts_labour', terms: '', agent_only: 0, needs_activation: 0, reference: '', status: 'active',
+        created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+      deviceEvent(id, 'warranty_added', { user: u, detail: { basis: 'install', start_date: start, months } });
+    }
+    log(u, 'eng_device_added', { entity_type: 'inst_device', entity_id: id, detail: `${deviceNo(id)} ${row.brand} ${row.model} at ${clinic.name}` });
+    return { id, no: deviceNo(id), clinic_id: clinic.id };
+  });
+  return { ok: true, ...out };
+});
+route('POST', '/api/eng/devices/:id/service', (ctx) => {
+  const u = ctx.user; engEnter(u);
+  const dv = deviceForWrite(int(ctx.params.id));
+  const day = optDate(ctx.body.date, 'Service date') || localDay();
+  const next = dv.service_months ? engAddMonths(day, dv.service_months) : dv.next_service_date;
+  const t = now();
+  tx(() => {
+    updateRow('inst_devices', dv.id, { last_service_date: day, next_service_date: next, updated_by: u.id, updated_at: stampAfter(dv.updated_at) });
+    deviceEvent(dv.id, 'serviced', { user: u, event_date: day, note: str(ctx.body.note) });
+    log(u, 'eng_device_serviced', { entity_type: 'inst_device', entity_id: dv.id, detail: `${deviceNo(dv.id)} serviced ${day}` });
+  });
+  return { ok: true, next_service_date: next };
+});
+route('PATCH', '/api/eng/devices/:id', (ctx) => {
+  const u = ctx.user, b = ctx.body; engEnter(u);
+  const dv = deviceForWrite(int(ctx.params.id));
+  const input = {}; for (const k of ['brand', 'model', 'serial', 'room', 'install_date', 'service_months', 'notes']) if (b[k] !== undefined) input[k] = b[k];
+  if (input.serial !== undefined && str(input.serial, 120)) input.serial_unknown = 0;
+  const clinic = clinicById(dv.clinic_id);
+  const { row } = validateDevice({ ...dv, ...input }, { mode: 'manual', clinic, current: dv });
+  const t = stampAfter(dv.updated_at);
+  tx(() => {
+    updateRow('inst_devices', dv.id, { ...row, updated_by: u.id, updated_at: t });
+    deviceEvent(dv.id, 'edited', { user: u, detail: diffOf(dv, { ...dv, ...row }, ['brand', 'model', 'serial', 'room', 'install_date', 'service_months', 'notes']) });
+    const months = b.warranty_months === undefined ? null : Math.min(120, Math.max(0, int(b.warranty_months) || 0));
+    if (months) {
+      const start = row.install_date || localDay(), end = engAddMonths(start, months);
+      const w = q.get(`SELECT * FROM inst_warranties WHERE device_id=? AND kind='manufacturer' AND status='active' ORDER BY id DESC`, dv.id);
+      if (w) updateRow('inst_warranties', w.id, { start_date: start, months, end_date: end, updated_by: u.id, updated_at: t });
+      else insertRow('inst_warranties', { device_id: dv.id, kind: 'manufacturer', basis: 'install', start_date: start, months, end_date: end, scope: 'parts_labour',
+        status: 'active', created_by: u.id, created_at: t, updated_by: u.id, updated_at: t });
+      deviceEvent(dv.id, 'warranty_changed', { user: u, detail: { start_date: start, months, end_date: end } });
+    }
+    log(u, 'eng_device_edited', { entity_type: 'inst_device', entity_id: dv.id, detail: deviceNo(dv.id) });
+  });
   return { ok: true };
 });
 

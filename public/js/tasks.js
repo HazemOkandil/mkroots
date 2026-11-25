@@ -211,41 +211,61 @@ Object.assign(FORM, {
 });
 
 // ---------------------------------------------------------------- expenses (the lead's spending board)
-VIEWS.expenses = async () => {
-  const qs = isOversight() && EXP.dept ? `?department=${EXP.dept}` : '';
-  const d = await api.get('/api/expenses' + qs);
-  const cur = d.currency || 'EGP';
-  const money = (n) => `${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ${cur}`;
-  const deptPick = isOversight() ? `<label class="field w-auto"><span>Department</span><select class="select" data-act="exp-dept" aria-label="Department">${(d.departments || []).map((x) => `<option value="${x.id}" ${Number(d.department_id) === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : '';
-  const form = `<div class="panel"><div class="panel-head"><h3>Send an expense</h3></div><form class="panel-body" data-form="expense">
+// One board, two doors: the Expenses page and the Marketing page's Finance tab. The lead (and the coordinator/CEO) sees the
+// department's spending with its totals by product and by project; a member only sends an expense and sees her own rows.
+const expMoney = (cur) => (n) => `${Number(n || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })} ${cur}`;
+const expForm = (d) => {
+  const cur = d.currency || 'EGP', tasks = d.tasks || [];
+  return `<div class="panel"><div class="panel-head"><h3>Add an expense</h3></div><form class="panel-body" data-form="expense">
       ${isOversight() ? `<input type="hidden" name="department_id" value="${d.department_id}">` : ''}
       <div class="two"><label class="field"><span>Product or service</span><input class="input" name="product" placeholder="e.g. Meta ads — October" required></label>
-        <label class="field"><span>Amount</span><input class="input" type="number" name="amount" min="0.01" step="0.01" required></label></div>
+        <label class="field"><span>Amount (${esc(cur)})</span><input class="input" type="number" name="amount" min="0.01" step="0.01" required></label></div>
       <div class="two"><label class="field"><span>Category</span><select class="select" name="category">${(d.categories || ['Other']).map((c) => `<option>${esc(c)}</option>`).join('')}</select></label>
-        <label class="field"><span>Date</span><input class="input" type="date" name="spent_on" value="${new Date().toISOString().slice(0, 10)}"></label></div>
+        <label class="field"><span>Task (optional)</span><select class="select" name="task_id"><option value="">No task</option>${tasks.map((t) => `<option value="${t.id}">${esc(t.title)}</option>`).join('')}</select></label></div>
       <div class="two"><label class="field"><span>Project (optional)</span><select class="select" name="project_id"><option value="">No project</option>${(d.projects || []).map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</select></label>
         <label class="field"><span>Paid to</span><input class="input" name="vendor" placeholder="Vendor or person"></label></div>
-      <label class="field"><span>Notes</span><textarea class="textarea" name="notes" placeholder="Invoice number, what it covered…"></textarea></label>
-      <div class="form-error"></div><div class="form-actions"><button class="btn primary" type="submit">Send expense</button></div></form></div>`;
+      <div class="two"><label class="field"><span>Date</span><input class="input" type="date" name="spent_on" value="${new Date().toISOString().slice(0, 10)}"></label>
+        <label class="field"><span>Notes</span><input class="input" name="notes" placeholder="Invoice number, what it covered…"></label></div>
+      <p class="hint">Pick a task and the spend is booked to that task and its project.</p>
+      <div class="form-error"></div><div class="form-actions"><button class="btn primary" type="submit">Add expense</button></div></form></div>`;
+};
+const expRows = (rows, money, canDel) => `<div class="panel list">${rows.length ? rows.map((e) => expRow(e, money, canDel)).join('') : empty('No expenses yet', 'Add the first one above.')}</div>`;
+const expBars = (title, note, list, money) => {
+  const max = Math.max(1, ...list.map((x) => x.amount));
+  return `<div class="panel"><div class="panel-head"><h3>${title}</h3><span class="muted tiny">${note}</span></div>
+    <div class="panel-body exp-bars">${list.map((x) => `<div class="exp-bar"><div class="row between small"><span dir="auto">${esc(x.name)}</span><b>${money(x.amount)} <span class="muted">(${x.count})</span></b></div>
+      <div class="bar-track"><div class="bar-fill" style="width:${Math.round(x.amount / max * 100)}%"></div></div>${x.sub ? `<div class="muted tiny">${x.sub}</div>` : ''}</div>`).join('')}</div></div>`;
+};
+const expBoard = (d) => {
+  const money = expMoney(d.currency || 'EGP'), form = expForm(d);
   if (!d.can_manage) {
-    return { title: 'Expenses', eyebrow: 'My department', sub: 'Send what you spent; your lead sees the totals.', html: `<div class="cols"><div>${form}</div><div><div class="section-title"><h2>What I sent</h2><span class="muted">${d.rows.length}</span></div>
-      <div class="panel list">${d.rows.length ? d.rows.map((e) => expRow(e, money, false)).join('') : empty('Nothing sent yet', 'Expenses you send appear here.')}</div></div></div>` };
+    return `<div class="cols"><div>${form}</div><div><div class="section-title"><h2>What I sent</h2><span class="muted">${d.rows.length}</span></div>${expRows(d.rows, money, false)}</div></div>`;
   }
   const top = d.products[0];
   const stats = `<div class="stats"><div class="stat"><div class="n">${money(d.totals.amount)}</div><div class="l">Total spent</div></div>
     <div class="stat"><div class="n">${d.totals.count}</div><div class="l">Expenses</div></div>
-    <div class="stat"><div class="n">${d.products.length}</div><div class="l">Products & services</div></div>
+    <div class="stat"><div class="n">${(d.by_project || []).length}</div><div class="l">Projects charged</div></div>
     <div class="stat"><div class="n">${top ? esc(top.product) : '—'}</div><div class="l">Biggest spend${top ? ' · ' + money(top.amount) : ''}</div></div></div>`;
-  const max = Math.max(1, ...d.products.map((x) => x.amount));
-  const products = d.products.length ? `<div class="panel"><div class="panel-head"><h3>Spending by product</h3><span class="muted tiny">every expense sent by the team</span></div>
-    <div class="panel-body exp-bars">${d.products.map((x) => `<div class="exp-bar"><div class="row between small"><span dir="auto">${esc(x.product)}</span><b>${money(x.amount)} <span class="muted">(${x.count})</span></b></div>
-      <div class="bar-track"><div class="bar-fill" style="width:${Math.round(x.amount / max * 100)}%"></div></div></div>`).join('')}</div></div>` : '';
-  return { title: 'Expenses', eyebrow: 'Spending', sub: `${(d.departments || []).find((x) => Number(x.id) === Number(d.department_id))?.name || 'Department'} · only the lead sees this board.`,
-    actions: deptPick, html: `${stats}${products}<div class="section-title spaced"><h2>All expenses</h2><span class="muted">${d.rows.length}</span></div>
-      <div class="panel list">${d.rows.length ? d.rows.map((e) => expRow(e, money, true)).join('') : empty('No expenses yet', 'Send the first one with the form below.')}</div>
-      <div class="section-title spaced"><h2>Add one</h2></div>${form}` };
+  const projects = (d.by_project || []).map((x) => ({ name: x.project, amount: x.amount, count: x.count, sub: x.tasks ? `${x.tasks} task${x.tasks > 1 ? 's' : ''} booked` : '' }));
+  return `${stats}${projects.length ? expBars('Spending by project', 'each project, and what sits on its tasks', projects, money) : ''}
+    ${d.products.length ? expBars('Spending by product', 'every expense in this department', d.products.map((x) => ({ name: x.product, amount: x.amount, count: x.count })), money) : ''}
+    <div class="section-title spaced"><h2>All expenses</h2><span class="muted">${d.rows.length}</span></div>${expRows(d.rows, money, true)}
+    <div class="section-title spaced"><h2>Add one</h2></div>${form}`;
+};
+export async function expensesBoard(deptId) {
+  const qs = deptId ? `?department=${deptId}` : isOversight() && EXP.dept ? `?department=${EXP.dept}` : '';
+  const d = await api.get('/api/expenses' + qs);
+  return { d, html: expBoard(d) };
+}
+VIEWS.expenses = async () => {
+  const { d, html } = await expensesBoard();
+  const dept = (d.departments || []).find((x) => Number(x.id) === Number(d.department_id)) || {};
+  const deptPick = isOversight() ? `<label class="field w-auto"><span>Department</span><select class="select" data-act="exp-dept" aria-label="Department">${(d.departments || []).map((x) => `<option value="${x.id}" ${Number(d.department_id) === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('')}</select></label>` : '';
+  return { title: 'Expenses', eyebrow: d.can_manage ? 'Spending' : 'My department',
+    sub: d.can_manage ? `${dept.name || 'Department'} · the lead adds expenses and tracks them by project and task.` : 'Send what you spent; your lead sees the totals.',
+    actions: deptPick, html };
 };
 const expRow = (e, money, canDel) => `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap gap-8"><span class="ttl" dir="auto">${esc(e.product)}</span><span class="badge2">${esc(e.category)}</span></div>
-  <div class="muted small">${money(e.amount)} · ${fmtDate(e.spent_on)} · <bdi>${esc(e.created_name)}</bdi>${e.vendor ? ' · ' + esc(e.vendor) : ''}${e.project_name ? ' · <bdi>' + esc(e.project_name) + '</bdi>' : ''}</div>
+  <div class="muted small">${money(e.amount)} · ${fmtDate(e.spent_on)} · <bdi>${esc(e.created_name)}</bdi>${e.vendor ? ' · ' + esc(e.vendor) : ''}${e.project_name ? ' · <bdi>' + esc(e.project_name) + '</bdi>' : ''}${e.task_title ? ' · <bdi>' + esc(e.task_title) + '</bdi>' : ''}</div>
   ${e.notes ? `<div class="small text-main mt-4" dir="auto">${esc(e.notes)}</div>` : ''}</div>
   ${canDel ? `<button class="btn sm quiet danger" data-act="exp-del" data-id="${e.id}" aria-label="Remove">${icon('trash')}</button>` : ''}</div></div>`;
