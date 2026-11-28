@@ -10,6 +10,7 @@ import './stages.js'; // Set up stages on the Levels tab (Site 1.3 subset)
 import './requests.js';
 import './accounting.js';
 import './finance.js';
+import './finance-inventory.js';
 import './marketing.js';
 import './sales.js'; // 1.7: Sales' CRM (accounts, leads and the devices a lead registers)
 import './tasks.js'; // 1.3: tasks & time, the content calendar and the expenses board

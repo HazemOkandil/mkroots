@@ -1,7 +1,7 @@
 /* MK Roots Finance: the finance board. It runs inside DentFlow (same sign-in, same database), reads the posted ledger and uses
    DentFlow's own look (flat panels, status badges, .progress, tables in .tbl-wrap; spec §5, §7.5).
    It registers VIEWS.finance and HOOKS.leaveFinance (DentFlow's own accounting screens go back to Arabic when you leave Finance). */
-import { S, VIEWS, HOOKS, ACT, FORM, api, $, $$, modal, reload, after, empty, isOversight, homeParts } from './core.js';
+import { S, UI, VIEWS, HOOKS, ACT, FORM, api, $, $$, modal, reload, after, empty, isOversight, homeParts } from './core.js';
 import { esc, fmtMoney, stripBidi, icon, accDate, APP_NAME } from './format.js';
 import { accountingView, accLang, rtl, canAccPost, ccText, ccHtml, ccSorted } from './accounting.js';
 
@@ -75,6 +75,10 @@ const finSkeleton = () => `<div class="fgrid no-enter"><div class="fp fhero fsk"
 
 // ---------- shell
 async function viewFinance(sub) {
+  if (!sub || sub === 'orders') {
+    HOOKS.leaveFinance?.();
+    return UI.financeDesk(sub);
+  }
   const lang = finLang(), T = FIN_T[lang]; document.documentElement.dataset.fin = finTheme(); accLang(lang);
   const legacy = ['journal', 'accounts', 'trial', 'pnl']; let body, job = null, title = T['nav_' + sub] || T.nav_overview, subline = '';
   if (sub === 'projects') { body = `<div id="fin-body">${finSkeleton()}</div>`; job = finLoadBoard; subline = T.boardSub; }
