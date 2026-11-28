@@ -87,6 +87,10 @@
 .timeline .today { position: absolute; top: -4px; width: 2px; height: 16px; background: var(--text); }
 .timeline .fill { position: absolute; top: 0; bottom: 0; background: var(--muted); border-radius: 4px; }
 .timeline-dates { display: flex; justify-content: space-between; color: var(--muted); font-size: var(--fs-12); }
+/* Set up stages (stages.js): the suggested stages, editable; on a phone the table scrolls inside its own wrapper, never the page */
+.stage-table td { padding: var(--sp-8); }
+.stage-table .stage-name { min-width: 180px; }
+.stage-table .stage-date { min-width: 140px; }
 .slider { width: 100%; accent-color: var(--text); touch-action: pan-y; } /* a sideways drag moves the thumb; an up or down drag still scrolls the page */
 
 /* ---------- the Levels Save bar (17.15): the last child of the open drawer, pinned to its bottom edge (so Tab reaches it inside the dialog). --savebar-h (its height)
@@ -101,6 +105,13 @@ body:has(#level-save):has(#upload-panel) #toast-root { bottom: calc(96px + var(-
 body:has(#level-save) .drawer-body { padding-bottom: calc(var(--sp-32) + var(--savebar-h)) /* off-scale: the last level stays reachable above the bar */; scroll-padding-bottom: var(--savebar-h); }
 .level.late .timeline .span { background: var(--st-problem-bg); }
 .late-tag { color: var(--st-problem-fg); font-size: var(--fs-12); }
+/* Installation 1.6 Task 13 (spec 5.18): the read-only site-visit tag on a stage, its points to fix, and the visit 1 warning on later stages */
+.inst-tag { margin-top: var(--sp-8); padding: var(--sp-8) var(--sp-12); border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--raised); font-size: var(--fs-13); overflow-wrap: anywhere; }
+.inst-tag-points { margin: var(--sp-4) 0 0; padding-inline-start: var(--sp-16); }
+.inst-tag-points li { margin-top: var(--sp-4); }
+.inst-tag-photos { display: flex; flex-wrap: wrap; gap: var(--sp-4); margin-top: var(--sp-4); }
+.inst-tag-photo { width: 48px; height: 48px; object-fit: cover; border-radius: 4px; border: 1px solid var(--hairline); display: block; }
+.inst-warn { margin-top: var(--sp-8); color: var(--st-waiting-fg); font-size: var(--fs-13); }
 .member { display: flex; flex-wrap: wrap; gap: var(--sp-12) var(--sp-16); align-items: center; padding: var(--sp-12) 0; border-bottom: 1px solid var(--hairline); }
 .member:last-child { border-bottom: 0; }
 .member > .grow { flex: 1 1 160px; }

@@ -29,16 +29,27 @@ export const S = { branding: { name: 'MK Roots', tagline: 'Medical turnkey proje
 export const isOversight = () => !!S.me && (S.me.role === 'admin' || S.me.role === 'ceo');
 export const seesOv = () => !!S.me && !!S.me.sees_overview;
 export const isAdmin = () => !!S.me && S.me.role === 'admin';
-export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team signs on to each one'], tasks: ['Submissions', 'The verified checklist inside each project'], levels: ['Levels & timelines', 'Progress % per stage, with dates you set'],
+export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team signs on to each one'], tasks_board: ['Tasks & time', 'The lead sends tasks to the team; each has a clock, a submit and a lead review'], tasks: ['Submissions', 'The verified checklist inside each project'], levels: ['Levels & timelines', 'Progress % per stage, with dates you set'],
   papers: ['Papers', 'Project papers: PDFs, photos and site papers, under Papers'], requests: ['Requests', 'Ask other departments for things, with urgency'], problems: ['Problems', 'Report and escalate blockers'],
   log: ['Calls & visits', 'Log phone calls, visits and papers received'], documents: ['Shared documents', 'Department and company documents from the coordinator and CEO, under Papers'], team: ['Team', 'Who is in the department; shown once two people work there'],
   accounting: ['Accounting', 'Chart of accounts, journal entries with verification, trial balance and P&L per project'],
   marketing: ['Content', 'Project pipeline, capture plans with review, photo and video library, trading devices and podcast'],
-  shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'] };
-export const TAB_ORDER = ['projects', 'accounting', 'marketing', 'shots', 'log', 'requests', 'problems', 'papers', 'team']; // C10: Documents lives inside Papers
+  shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'],
+  sales_crm: ['Sales CRM', 'Clinic accounts, the leads that come in, and the devices each lead registers'],
+  eng_devices: ['Devices', 'Every device installed at a clinic: doctor, specifications, install date, warranty, service and support'],
+  // Installation 1.6 (spec 3.6): switched on for no department until the coordinator does it in Setup → Departments & tools
+  inst_jobs: ['Jobs', 'Service, repair, installation, warranty-check and site-visit jobs: checks, plans for approval, visits and the doctor\'s sign-off'],
+  inst_register: ['Clinics & devices', 'Clinics, devices, warranties, service due, histories, papers and the import of old devices'],
+  inst_intake: ['Service calls', 'Pass a doctor\'s call to Installation and follow the calls your department sent'] };
+// C10: Documents lives inside Papers. Installation (14.3): Jobs and Clinics & devices first, so Installation lands on Jobs; Service calls after
+// Calls & visits, so Reception's landing tab stays Calls & visits once Service calls is on.
+export const TAB_ORDER = ['inst_jobs', 'inst_register', 'projects', 'sales_crm', 'eng_devices', 'tasks_board', 'accounting', 'marketing', 'shots', 'log', 'inst_intake', 'requests', 'problems', 'papers', 'team'];
 export const modsOf = (id) => (S.allDepts.find((d) => d.id === Number(id)) || {}).modules || [];
 export const deptOf = (id) => S.allDepts.find((d) => d.id === id) || { name: 'Unknown', color: '#888' };
 export const canFinUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('accounting'));
+// expenses: everyone may send one; the dashboard inside it (all expenses, totals by product) is the lead's and the coordinator's
+// (the server decides: a member only ever receives their own entries).
+export const canExpensesUI = () => !!S.me;
 export const canMktUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('marketing'));
 // Where each person lands (spec 7.2): the coordinator on the Overview, everyone else on their department's main tool. Accounting and Marketing
 // come first (their department's main tool is its own page), then the standard tab order; a department added later follows the same rule.
@@ -50,7 +61,8 @@ export const teamShown = (dep) => !!dep && (dep.modules || []).includes('team') 
 // C10 (Task A8): Documents and Papers are one place called Papers. Its tab shows when the Papers tool (project papers) or the Documents tool
 // (department and company documents) is on; the two switches stay separate in Setup and in the stored list (1.1 reads them), and decide
 // which filters the Papers page offers (papersPage, dept.js).
-export const toolsOf = (dep) => { const l = ((dep && dep.modules) || []).filter((m) => m !== 'team' || teamShown(dep));
+// Installation (Task 4 review I-2): its tools show only while the server says Installation is on (features 'inst': Jobs on in a department).
+export const toolsOf = (dep) => { const inst = (S.features || []).includes('inst'); const l = ((dep && dep.modules) || []).filter((m) => (m !== 'team' || teamShown(dep)) && (inst || !m.startsWith('inst_')));
   return l.includes('documents') && !l.includes('papers') ? l.map((m) => (m === 'documents' ? 'papers' : m)) : l.filter((m) => m !== 'documents'); };
 export const firstToolOf = (dep) => LANDING_ORDER.find((m) => toolsOf(dep).includes(m)) || ''; // '' = nothing to show yet
 export const firstTool = (deptId) => firstToolOf(S.allDepts.find((d) => d.id === Number(deptId)));
@@ -100,10 +112,10 @@ export const offlineError = (e) => (e instanceof TypeError ? Object.assign(new E
 // never saves under their sign-in. Returns the error to throw, or null.
 export const otherUserBlock = () => (S.otherUser ? Object.assign(new Error(EXPIRED_TEXT.session), { toasted: true, expired: 'session' }) : null);
 export const api = {
-  async req(method, url, body) {
+  async req(method, url, body, headers) { // headers (optional): extra request headers, e.g. an Idempotency-Key (Installation 1.6)
     const blocked = otherUserBlock(); if (blocked) throw blocked;
     // redirect:'manual': a redirect (Access sending the request to its sign-in page) comes back as an opaqueredirect instead of being followed
-    const opt = { method, headers: { 'X-Requested-With': 'XMLHttpRequest' }, redirect: 'manual' };
+    const opt = { method, headers: { ...(headers || {}), 'X-Requested-With': 'XMLHttpRequest' }, redirect: 'manual' };
     if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
     let r;
     try { r = await fetch(url, opt); } catch (e) { if (HOOKS.isCloudExpiry && await HOOKS.isCloudExpiry(null, e)) throw expiredError('cloud'); throw offlineError(e); }
@@ -113,21 +125,21 @@ export const api = {
     if (!r.ok) { const e = new Error(data && data.error ? pickLang(data.error, !S.accEn && onAccountingScreen()) : 'Something went wrong.'); e.status = r.status; e.data = data; throw e; } // e.data: the whole reply (e.g. department_id)
     return data;
   },
-  get: (u) => api.req('GET', u), post: (u, b) => api.req('POST', u, b ?? {}), patch: (u, b) => api.req('PATCH', u, b), del: (u) => api.req('DELETE', u),
+  get: (u) => api.req('GET', u), post: (u, b, h) => api.req('POST', u, b ?? {}, h), patch: (u, b) => api.req('PATCH', u, b), del: (u) => api.req('DELETE', u),
 };
 
 // What "your access" means: role, department, tools (each department's switched-on modules) and Overview access. Nothing else: names, counts,
 // the notification number or a password change must never raise the "access updated" message.
-export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !!d.user.sees_overview, d.departments.map((x) => [x.id, x.modules.join(',')])]);
+export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !!d.user.sees_overview, d.departments.map((x) => [x.id, x.modules.join(',')]), (d.features || []).join(',')]);
 // A page left open through an update: /api/me names the running version. When it differs from this page's own, the "New updates" note
 // appears once (Refresh then reloads the whole page, so the new files are fetched).
 function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.staleSeen !== d.version) { S.staleSeen = d.version; S.stale = true; refreshNote(true); } }
 // Someone typing or with a dialog open is not redrawn under (final review M1): the "New updates" note shows instead, and its Refresh redraws
 // the whole screen (S.accessStale), so a page the new access no longer allows is left the usual way.
-export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator');
+export async function syncMe() { try { const d = await api.get('/api/me'); checkVersion(d); S.instVisitDepts = d.inst_visit_depts || []; S.instVisitOwn = !!d.inst_visit_dept; if (S.meSig && meSig(d) !== S.meSig) { setMe(d); toast('Your access was updated by the coordinator');
   if (busyEditing() || $('#modal-root').firstChild) { S.accessStale = true; refreshNote(true); }
   else { S.autoDraw = { at: performance.now(), hash: location.hash }; render(); } } } catch { /* offline, or signed out */ } } // re-review 4: nobody asked for this drawing (notifications.js, F7)
-export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; }
+export function setMe(d) { S.meSig = meSig(d); S.me = d.user; S.depts = d.departments; S.allDepts = d.all_departments; S.templates = d.templates; S.unread = d.unread; S.uploadLimitMB = d.upload_limit_mb || 200; S.mediaLimitMB = d.media_limit_mb || 1024; S.features = d.features || []; S.instVisitDepts = d.inst_visit_depts || []; S.instVisitOwn = !!d.inst_visit_dept; } // features: ['inst'] while Installation is switched on; instVisitDepts: the departments whose projects carry the site-visit tag (Task 13)
 export async function refreshMe() { try { setMe(await api.get('/api/me')); } catch { /* ignore */ } }
 
 // ---------------------------------------------------------------- routing
@@ -165,7 +177,7 @@ export async function render() {
   let p = parts.length ? parts : home;
   if (!parts.length) history.replaceState(null, '', '#/' + home.join('/')); // the opening page shows its own address (Back never returns to a bare "#/")
   if (!isOversight()) {
-    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'papers' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI()); // '#/papers' stays only for someone without a department
+    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'papers' || p[0] === 'expenses' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI()); // '#/papers' stays only for someone without a department
     if (!ok) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   } else if (!seesOv() && ['overview', 'activity', 'logins'].includes(p[0])) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   else if (p[0] === 'setup' && !isAdmin() && p[1] && p[1] !== 'tasks') p = ['setup'];

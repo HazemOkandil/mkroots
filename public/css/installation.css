@@ -1,0 +1,164 @@
+/* Installation 1.6: the Jobs, Clinics & devices and Service calls tabs (installation.js, inst-register.js). Task 4 holds the frame; later tasks add
+   the job page, the visit report, the board and the print view (@media print). Names in these pages sit in a box of their own direction
+   (dir="auto" or <bdi>), so Arabic reads right to left without turning the page, and long ones wrap. */
+.inst-page { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- Clinics & devices (Task 6): the list, the clinic page, the device page, Add device ---------- */
+.inst-filters .input { flex: 1 1 220px; min-width: 0; width: auto; }
+.inst-filters .select { flex: 0 1 200px; min-width: 0; width: auto; }
+.inst-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-12); color: var(--text); text-decoration: none; min-height: 44px; }
+.inst-row-main { min-width: 0; flex: 1 1 240px; }
+.inst-name { font-weight: var(--fw-strong); overflow-wrap: anywhere; word-break: break-word; text-align: start; }
+.inst-meta { overflow-wrap: anywhere; }
+.inst-counts { display: flex; flex-wrap: wrap; gap: var(--sp-4); justify-content: flex-end; flex: 0 1 auto; min-width: 0; }
+.list > .item.inst-sub { padding-inline-start: var(--sp-32); } /* a sub-device under its main device */
+.inst-head { margin-bottom: var(--sp-16); }
+.inst-head .row.wrap { gap: var(--sp-8); }
+.inst-title { font-size: var(--fs-20); overflow-wrap: anywhere; word-break: break-word; min-width: 0; text-align: start; }
+.inst-apart { margin-inline-start: auto; }
+.inst-kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: var(--sp-12) var(--sp-16); margin: 0; }
+.inst-kv dt { color: var(--muted); font-size: var(--fs-12); }
+.inst-kv dd { margin: 0; overflow-wrap: anywhere; }
+.inst-w.inst-void { color: var(--muted); }
+.inst-tl { list-style: none; margin: 0; padding: 0; }
+.inst-tl-item { padding: var(--sp-8) 0; border-bottom: 1px solid var(--hairline); }
+.inst-tl-item:last-child { border-bottom: 0; }
+.inst-changes { margin: var(--sp-4) 0 0; padding-inline-start: var(--sp-16); }
+.inst-possible { margin: var(--sp-8) 0 var(--sp-16); padding: var(--sp-12); border: 1px solid var(--st-waiting-fg); border-radius: var(--radius); }
+.inst-h3 { font-size: var(--fs-14); font-weight: var(--fw-strong); margin: var(--sp-16) 0 var(--sp-8); }
+.inst-more { margin-top: var(--sp-8); }
+.inst-more > summary { cursor: pointer; color: var(--text); font-weight: var(--fw-strong); min-height: 44px; display: flex; align-items: center; }
+.inst-needs { border: 0; margin: 0 0 var(--sp-12); padding: 0; min-width: 0; }
+.inst-needs legend { color: var(--muted); font-size: var(--fs-13); margin-bottom: var(--sp-4); padding: 0; }
+.inst-needs .row { gap: var(--sp-8) var(--sp-16); }
+.inst-device-form .check { min-height: 44px; }
+.inst-pager .row { gap: var(--sp-8); }
+/* Task 7: the project summary, By project and the papers lists */
+.inst-details { white-space: pre-wrap; overflow-wrap: anywhere; text-align: start; }
+.inst-passed { color: var(--st-problem-fg); }
+.inst-project .inst-h3 { margin-top: var(--sp-12); }
+.inst-paper .grow { min-width: 0; }
+.inst-paper-title { font-weight: 400; }
+.inst-paper > .row { gap: var(--sp-4); flex: 0 0 auto; }
+/* Task 8: photos (photo.js): a field with Take photo / From gallery, and tiles of the photos chosen or already in Roots */
+.photo-field { margin: 0 0 var(--sp-12); min-width: 0; }
+.photo-field-head { display: flex; justify-content: space-between; gap: var(--sp-8); align-items: baseline; margin-bottom: var(--sp-4); }
+.photo-field-label { color: var(--muted); font-size: var(--fs-13); }
+.photo-pick { gap: var(--sp-8); }
+.photo-pick .btn { position: relative; min-height: 44px; display: inline-flex; align-items: center; cursor: pointer; }
+.photo-input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.photo-pick .btn:has(.photo-input:disabled) { opacity: 0.5; }
+.photo-pick .btn:has(.photo-input:focus-visible) { outline: 2px solid var(--gold); outline-offset: 2px; }
+.photo-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: var(--sp-8); margin-bottom: var(--sp-8); }
+.photo-list:empty { display: none; }
+.photo-list-sm { grid-template-columns: repeat(auto-fill, minmax(80px, 104px)); margin-top: var(--sp-8); }
+.photo-item { margin: 0; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+.photo-item img { width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: var(--radius); border: 1px solid var(--hairline); display: block; }
+.photo-item figcaption { gap: var(--sp-4); }
+.photo-gone { display: grid; place-items: center; aspect-ratio: 1; padding: var(--sp-8); border: 1px dashed var(--hairline); border-radius: var(--radius); color: var(--muted); text-align: center; overflow-wrap: anywhere; }
+.photo-removed .photo-gone { aspect-ratio: auto; min-height: 104px; }
+/* Task 9: the Jobs home, the job page, Service calls and the New service call */
+.inst-job-card { min-width: 0; }
+.inst-job-card .btn { min-height: 44px; }
+.inst-job-link { color: var(--text); text-decoration: none; min-height: 44px; display: inline-flex; align-items: center; gap: var(--sp-4); }
+.inst-tags { gap: var(--sp-4); }
+.inst-asks-short { margin: var(--sp-8) 0 0; padding-inline-start: var(--sp-16); color: var(--text); font-size: var(--fs-13); overflow-wrap: anywhere; }
+.inst-asks { margin: 0; padding-inline-start: var(--sp-24); }
+.inst-asks > li { padding: var(--sp-4) 0; overflow-wrap: anywhere; }
+.inst-steps { list-style: none; display: flex; flex-wrap: wrap; gap: var(--sp-4); margin: 0 0 var(--sp-8); padding: 0; }
+.inst-steps > li { font-size: var(--fs-12); padding: var(--sp-4) var(--sp-8); border: 1px solid var(--hairline); border-radius: var(--radius); color: var(--muted); }
+.inst-steps > li.done { color: var(--st-done-fg); border-color: var(--st-done-bg); background: var(--st-done-bg); }
+.inst-steps > li.now { color: var(--text); border-color: var(--line-strong); font-weight: var(--fw-strong); }
+.inst-warn { margin: var(--sp-8) 0 0; padding-inline-start: var(--sp-16); color: var(--st-problem-fg); font-size: var(--fs-13); }
+.inst-msg-body { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: var(--sp-4); text-align: start; }
+.inst-msg.mine { background: var(--raised); }
+.inst-msg-form .field { margin-bottom: var(--sp-8); }
+.inst-msg-form .btn { min-height: 44px; }
+.inst-due { display: block; color: var(--text); text-decoration: none; }
+.inst-due:hover { background: var(--raised); }
+.inst-call-results:empty { display: none; }
+.inst-call-results { border: 1px solid var(--hairline); border-radius: var(--radius); margin: -8px 0 var(--sp-12); max-height: 280px; overflow-y: auto; }
+.inst-pick { display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-4); width: 100%; min-height: 44px; text-align: start; background: transparent; border: 0; border-bottom: 1px solid var(--hairline); color: var(--text); font: inherit; }
+.inst-newclinic { margin-bottom: var(--sp-12); padding: var(--sp-12); border: 1px solid var(--hairline); border-radius: var(--radius); }
+.inst-call-devices { display: flex; flex-direction: column; gap: var(--sp-8); }
+.inst-room { display: flex; flex-direction: column; gap: var(--sp-4); }
+.inst-tick { min-height: 44px; align-items: center; overflow-wrap: anywhere; }
+.inst-needs .row .check { min-height: 44px; }
+.inst-sent-seen { margin: var(--sp-8) 0; }
+/* Task 10: the plan, the approval card and the plan form */
+.inst-card { border-color: var(--line-strong); min-width: 0; overflow-wrap: anywhere; }
+.inst-card p { margin: var(--sp-8) 0 0; }
+.inst-card-list { list-style: none; margin: var(--sp-8) 0 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-4); }
+.inst-card-list .badge { margin-inline-start: var(--sp-4); }
+.inst-card-actions { gap: var(--sp-8); }
+.inst-card-actions .btn, .inst-line .btn, .inst-plan-form .btn { min-height: 44px; }
+.inst-card .inst-tick { display: flex; gap: var(--sp-8); margin-top: var(--sp-8); padding: var(--sp-8) var(--sp-12); border: 1px solid var(--st-waiting-fg); border-radius: var(--radius); }
+.inst-card .inst-tick ul { margin: var(--sp-4) 0 0; padding-inline-start: var(--sp-16); }
+.inst-decided { color: var(--text); }
+.inst-late, .inst-warn-line { color: var(--st-problem-fg); }
+.inst-warn-line { margin: var(--sp-8) 0 0; font-size: var(--fs-13); }
+.inst-plan { min-width: 0; overflow-wrap: anywhere; }
+.inst-plan p { margin: var(--sp-8) 0 0; }
+.inst-plan-lines { margin: var(--sp-8) 0 0; padding-inline-start: var(--sp-16); font-size: var(--fs-13); }
+.inst-plan-waiting { border-color: var(--st-waiting-fg); }
+.inst-approval-line { color: var(--st-done-fg); }
+.inst-line { gap: var(--sp-8); min-width: 0; }
+.inst-line .inst-row-main { display: flex; gap: var(--sp-8); align-items: center; min-width: 0; flex: 1 1 240px; overflow-wrap: anywhere; }
+.inst-line > .row { gap: var(--sp-4); }
+.inst-line-row, .inst-plan-ask { padding: var(--sp-8) 0; border-bottom: 1px solid var(--hairline); min-width: 0; }
+.inst-plan-summary { margin: 0 0 var(--sp-8); padding-inline-start: var(--sp-16); overflow-wrap: anywhere; }
+.inst-plan-warn:empty { display: none; }
+/* Task 11: the visits of a job and the visit report (5.6). The report's sticky bar holds the one gold button and names the first missing item;
+   it sits at the end of the form, so it never covers the last field, and fields scroll clear of it (scroll-padding). */
+.inst-visit { min-width: 0; overflow-wrap: anywhere; }
+.inst-visit-report p { margin: var(--sp-4) 0 0; }
+.inst-visit .btn { min-height: 44px; }
+.inst-report { min-width: 0; overflow-wrap: anywhere; }
+.inst-report-sec { margin-top: var(--sp-16); }
+.inst-report .list > .item { display: block; }
+.inst-report .field, .inst-report fieldset { margin-top: var(--sp-8); }
+.inst-report .check { min-height: 44px; }
+.inst-report .btn { min-height: 44px; }
+.inst-report-bar { position: sticky; bottom: 0; z-index: 4; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--sp-8) var(--sp-12);
+  margin-top: var(--sp-24); padding: var(--sp-12) 0; background: var(--page); border-top: 1px solid var(--hairline); }
+.inst-report-bar .form-error { flex: 1 1 180px; min-width: 0; margin: 0; }
+.inst-report-bar .form-error:empty { display: none; }
+:root:has(.inst-report-bar) { scroll-padding-bottom: 160px; }
+/* Task 12: the hand-over screen (5.7): full screen with no menu while the doctor holds the phone; large type from the scale, one gold button
+   (Sign, then Save visit) at the bottom, wide enough for one thumb. The visit's sign-off on the job page. */
+body.inst-handover-open #app { display: none; }
+.inst-handover { position: fixed; inset: 0; z-index: 55; overflow-y: auto; overscroll-behavior: contain; background: var(--page); color: var(--text); }
+.inst-ho { max-width: 720px; margin: 0 auto; padding: var(--sp-24) var(--sp-16) var(--sp-32); min-width: 0; overflow-wrap: anywhere; font-size: var(--fs-16); }
+.inst-ho-title { font-size: var(--fs-28); font-weight: var(--fw-strong); line-height: 1.25; margin: 0 0 var(--sp-12); }
+.inst-ho-title:focus { outline: none; }
+.inst-ho-lead { font-size: var(--fs-20); margin: 0 0 var(--sp-12); }
+.inst-ho-sum { font-size: var(--fs-20); line-height: 1.45; padding: var(--sp-16); margin-bottom: var(--sp-16); background: var(--panel); border: 1px solid var(--hairline); border-radius: var(--radius); }
+.inst-ho-sum h2, .inst-ho-sum h3 { font-size: var(--fs-16); font-weight: var(--fw-strong); color: var(--muted); margin: var(--sp-12) 0 var(--sp-4); }
+.inst-ho-sum h2 { color: var(--text); margin-top: 0; }
+.inst-ho-sum ul { margin: 0; padding-inline-start: var(--sp-24); }
+.inst-ho-sum p { margin: var(--sp-8) 0 0; }
+.inst-ho-sum .inst-ho-meta { margin: 0; font-size: var(--fs-16); color: var(--muted); }
+.inst-ho-earlier { border-style: dashed; }
+.inst-ho-statement { font-size: var(--fs-20); line-height: 1.5; padding: var(--sp-16) 0 var(--sp-8); margin-bottom: var(--sp-8); border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); }
+.inst-ho-statement p { margin: 0 0 var(--sp-8); }
+.inst-ho .field, .inst-ho-role { margin-top: var(--sp-12); }
+.inst-ho-name .input { font-size: var(--fs-20); min-height: 52px; }
+.inst-ho .check, .inst-ho .btn { min-height: 48px; }
+.inst-ho-note { min-height: 1.4em; margin-top: var(--sp-8); font-size: var(--fs-16); color: var(--st-waiting-fg); }
+.inst-ho-note.inst-ho-refuse { color: var(--st-problem-fg); }
+.inst-ho-preview { display: grid; gap: var(--sp-4); justify-items: center; min-height: 96px; margin-top: var(--sp-12); padding: var(--sp-12); background: var(--panel); border: 1px dashed var(--line-strong); border-radius: var(--radius); }
+.inst-ho-preview img { display: block; width: 100%; max-width: 600px; height: auto; }
+.inst-ho-preview:has(img.hide)::before { content: "The signature appears here"; align-self: center; font-size: var(--fs-14); color: var(--muted); }
+.inst-ho-ink { display: none; color: var(--text); }
+.inst-ho .sig-preview.inst-ho-signed { width: 100%; max-width: 600px; height: auto; aspect-ratio: 3 / 1; margin: var(--sp-16) 0; }
+.inst-ho .form-error:empty { display: none; }
+.inst-ho-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-12); margin-top: var(--sp-24); }
+.inst-ho-actions .btn.primary { flex: 1 1 100%; min-height: 56px; font-size: var(--fs-20); }
+.inst-signoff .sig-preview.inst-sig { margin-top: var(--sp-8); }
+.inst-statement p { margin: var(--sp-4) 0 0; }
+@media (max-width: 600px) {
+  .inst-row { flex-wrap: wrap; align-items: flex-start; }
+  .inst-counts { justify-content: flex-start; }
+  .list > .item.inst-sub { padding-inline-start: var(--sp-24); }
+  .inst-filters .select, .inst-filters .input { flex: 1 1 100%; }
+}

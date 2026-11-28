@@ -1,10 +1,12 @@
 /* DentFlow department workspace: its tool tabs, the shared project/file/log rows, Papers (papers and documents, C10), Team, and Calls & visits. */
-import { S, VIEWS, ACT, FORM, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, isAdmin, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
+import { S, VIEWS, ACT, FORM, UI, api, $, $$, modal, confirmModal, toast, reload, after, empty, isOversight, isAdmin, firstTool, firstToolOf, toolsOf, TAB_ORDER, MODULE_INFO } from './core.js';
 import { esc, sigSrc, ago, fmtDate, fmtTime, fmtSize, ext, phaseLabel, progressLine, progressBar, ROLE, icon, projectLink, signedBy } from './format.js';
 import { reqRow, escRow, projectOptions, seenOf } from './requests.js';
 import { accountingView } from './accounting.js';
 import { marketingView, shotsTabView } from './marketing.js'; // import cycle with marketing.js, accepted: neither module uses the other's exports at load time
 import { dropzone, withFile } from './upload.js';
+import { tasksBoardView } from './tasks.js';
+import { salesView } from './sales.js';
 
 export const goAttrs = (to, label) => `data-act="go" data-to="${esc(to)}" tabindex="0" role="link" aria-label="${esc(label)}"`; // clickable cards/rows: focusable, Enter/Space open them
 export const deptOptions = (selected, includeAll) => (includeAll ? `<option value="all" ${selected === 'all' ? 'selected' : ''}>All departments</option>` : '') + S.allDepts.map((d) => `<option value="${d.id}" ${String(selected) === String(d.id) ? 'selected' : ''}>${esc(d.name)}</option>`).join('');
@@ -51,9 +53,13 @@ const LOG_KIND = { call_in: 'Incoming call', call_out: 'Outgoing call', visit: '
 const LOGS = {};
 const canEditLog = (l) => isOversight() || l.created_by === S.me.id || (S.me.role === 'lead' && S.me.department_id === l.department_id);
 const editedMark = (l) => (l.edited_at ? ` · <span class="log-edited" title="Edited${l.edited_by_name ? ' by ' + esc(l.edited_by_name) : ''}, ${esc(fmtDate(l.edited_at))} ${esc(fmtTime(l.edited_at))}">edited</span>` : '');
+// Installation 1.6 (Task 9, spec 5.8): "Make a service call" on a row, for people with Service calls (and the coordinator and CEO) while
+// Installation is on: it opens the New service call with the caller, the phone and the subject filled, and keeps the link (installation.js).
+const canCallInst = () => (S.features || []).includes('inst') && (isOversight() || (S.allDepts.find((d) => d.id === S.me.department_id)?.modules || []).includes('inst_intake'));
+const instCallBtn = (l) => (canCallInst() ? `<button class="btn sm quiet" data-act="inst-call-from-log" data-log="${l.id}" data-contact="${esc(l.contact || '')}" data-phone="${esc(l.phone || '')}" data-subject="${esc(l.subject || '')}">Make a service call</button>` : '');
 const logRow = (l) => { LOGS[l.id] = l; return `<div class="item"><div class="row between wrap"><div class="grow"><div class="row wrap"><span class="log-kind">${Object.hasOwn(LOG_KIND, l.kind) ? LOG_KIND[l.kind] : esc(l.kind)}</span><span class="ttl" dir="auto">${esc(l.subject)}</span></div>
   <div class="muted small">${l.contact ? esc(l.contact) : ''}${l.phone ? ' · ' + esc(l.phone) : ''}${l.contact || l.phone ? ' · ' : ''}${esc(l.created_by_name)}, ${ago(l.created_at)}${editedMark(l)}</div>${l.notes ? `<div class="small text-main mt-8" dir="auto">${esc(l.notes)}</div>` : ''}</div>
-  <div class="row">${canEditLog(l) ? `<button class="btn sm quiet" data-act="edit-log" data-id="${l.id}">Edit</button>` : ''}${isOversight() || l.created_by === S.me.id ? `<button class="btn sm quiet danger" data-act="del-log" data-id="${l.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div></div>`; };
+  <div class="row">${instCallBtn(l)}${canEditLog(l) ? `<button class="btn sm quiet" data-act="edit-log" data-id="${l.id}">Edit</button>` : ''}${isOversight() || l.created_by === S.me.id ? `<button class="btn sm quiet danger" data-act="del-log" data-id="${l.id}" aria-label="Delete">${icon('trash')}</button>` : ''}</div></div></div>`; };
 const logRows = (rows, searching) => (rows.length ? rows.map(logRow).join('') : searching ? empty('No entries match', 'Try a name, a phone number or a word from the subject or notes.') : empty('Nothing logged yet', 'Log every client call, visit and paper received, so nothing is lost on a desk.'));
 // The search box asks the server, so the whole history is searched, not only the 300 newest on screen. The text survives auto-refresh;
 // typing waits 250 ms, and an answer that arrives after a newer question was sent is dropped.
@@ -83,7 +89,22 @@ const problemsHere = (dep, mods, list) => {
   const sentTo = list.filter((e) => e.escalated_to_department_id === dep.id);
   return group('sent', `Problems sent to ${esc(dep.name)}`, sentTo) + group('own', `Problems in ${esc(dep.name)}`, list.filter((e) => e.escalated_to_department_id !== dep.id));
 };
+// The department's tab strip: the tools it shows, in TAB_ORDER, with their counts (none on the Installation tabs, which never load the workspace).
+export const deptTabs = (dep, tab, counts = {}) => `<div class="tabs">${TAB_ORDER.filter((m) => toolsOf(dep).includes(m)).map((k) => [k, k === 'log' ? 'Calls & visits' : MODULE_INFO[k][0], counts[k]])
+  .map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/dept/${dep.id}/${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>`;
 async function viewDept(id, tab) {
+  // Installation 1.6 (spec 14.5): the Jobs, Clinics & devices and Service calls tabs have their own renderer (installation.js), which never
+  // fetches /api/departments/<id>/workspace. Handed over before that fetch, also when the address names no tab (or a tab not shown) and the
+  // department's main tool is one of them.
+  const known = S.allDepts.find((x) => x.id === Number(id));
+  if (known && UI.instTab) {
+    const shown = toolsOf(known), t = shown.includes(tab) ? tab : firstToolOf(known);
+    if (/^inst_/.test(t || '') || (t === 'eng_devices' && UI.engTab)) {
+      if (t !== tab && location.hash.split('?')[0].split('/')[2] === String(known.id)) { history.replaceState(null, '', `#/dept/${known.id}/${t}`); S.baseParts = ['dept', String(known.id), t]; S.baseQ = ''; }
+      if (t === 'eng_devices') return UI.engTab(known); // 1.7: the engineers' devices dashboard (eng-devices.js)
+      return UI.instTab(known, t);
+    }
+  }
   const d = await api.get(`/api/departments/${id}/workspace`); S.ws = d;
   const dep = d.department, leads = d.members.filter((m) => m.role === 'lead');
   const canCreate = isOversight() || (S.me.role === 'lead' && S.me.department_id === dep.id);
@@ -92,7 +113,7 @@ async function viewDept(id, tab) {
   const openProb = d.escalations.filter((e) => e.status === 'open').length;
   const mods = toolsOf(dep); // C3: the tools shown. Team only with two or more active people (dep.team_count), for everyone including the coordinator and CEO
   // M6: without the Problems tool, the open problems shown on the Requests tab count there
-  const counts = { projects: d.projects.length, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: paperTabCount(dep, d), log: d.logs.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
+  const counts = { projects: d.projects.length, tasks_board: d.tasks_to_review || 0, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: paperTabCount(dep, d), log: d.logs.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
   const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
   if (!tabs.some((t) => t[0] === tab)) { // a tab this department does not show (an old #/dept/<id>/team address, or a tool since switched off): its main tool, and the address says so
     const wanted = tab; tab = firstToolOf(dep);
@@ -104,6 +125,7 @@ async function viewDept(id, tab) {
     ? 'The Team list appears when a second person joins. ' + (isAdmin() ? 'Add people in Setup, under People.' : 'The coordinator adds people.')
     : (isAdmin() ? 'Switch tools on in Setup, under Departments & tools.' : 'The coordinator switches tools on.'))}</div>`; // also when only project-level tools (Levels, Submissions) are on: they have no tab here
   else if (tab === 'projects') body = (d.projects.length ? projSearch('dept' + dep.id, d.projects.length) + `<div class="grid">${d.projects.map(projectCard).join('')}</div>` : `<div class="panel">${empty('No projects in ' + esc(dep.name) + ' yet', canCreate ? 'Create the first project so the team can sign on and submit work.' : 'Your lead or the coordinator will add projects here.')}</div>`) + archivedSection(dep.id, d.archived_projects);
+  else if (tab === 'tasks_board') body = await tasksBoardView(dep);
   else if (tab === 'requests') body = `<div class="cols half">
       <div><div class="section-title"><h2>Asked of ${esc(dep.name)}</h2><span class="muted">${openIn} open</span></div><div class="panel list" data-opens>${incoming.length ? incoming.map(reqRow).join('') : empty('No requests yet', 'Other departments will appear here when they need something from you.')}</div></div>
       <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>${problemsHere(dep, mods, d.escalations)}`;
@@ -111,6 +133,7 @@ async function viewDept(id, tab) {
   else if (tab === 'papers') { paper = papersPage(`#/dept/${dep.id}/papers`, { papers: d.papers, papers_limit: d.papers_limit, documents: d.documents }, PAPER_FILTERS.map(([k]) => k).filter((k) => (dep.modules || []).includes(k === 'projects' ? 'papers' : 'documents')), dep); body = paper.html; }
   else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span class="fin-door-t"><b>Finance board:</b> income, expenses, cash, budgets and project margins</span><span class="btn sm">Open ${icon('arrow-right', { dir: true })}</span></a>` + await accountingView(dep, S.accSub || 'journal');
   else if (tab === 'marketing') body = await marketingView(dep, S.mktSub || 'pipeline');
+  else if (tab === 'sales_crm') body = await salesView(dep);
   else if (tab === 'shots') body = await shotsTabView(dep);
   else if (tab === 'log') body = logSearchBox(dep.id, d.logs.length) + `<div class="panel list" data-log-list>${logRows(d.logs, false)}</div>`;
   else if (tab === 'team') body = `<div class="panel list">${d.members.map(teamRow).join('') || empty('No one in this department yet')}</div>`;
@@ -118,7 +141,7 @@ async function viewDept(id, tab) {
   const actions = `<div class="row">${canCreate && has('projects') ? `<button class="btn ${tab === 'projects' ? 'primary' : ''}" data-act="new-project" data-dept="${dep.id}">New project</button>` : ''}${tab === 'log' ? `<button class="btn primary" data-act="new-log" data-dept="${dep.id}">Log a call or visit</button>` : ''}${tab === 'accounting' ? `<button class="btn primary" data-act="new-entry">New journal entry</button>` : ''}${has('requests') ? `<button class="btn ${tab === 'requests' ? 'primary' : ''}" data-act="new-request" data-from="${dep.id}">New request</button>` : ''}${has('problems') ? `<button class="btn ${tab === 'problems' ? 'primary' : ''}" data-act="new-problem" data-dept="${dep.id}">Report a problem</button>` : ''}${paper ? paper.action : ''}</div>`;
   return { after: () => { projFilter(); logInit(dep.id); }, topClass: tab === 'marketing' ? 'compact' : '',
     eyebrow: 'Department', title: esc(dep.name), sub: leads.length ? 'Lead: ' + leads.map((l) => esc(l.name)).join(', ') : 'No lead assigned yet', actions,
-    html: `<div class="tabs">${tabs.map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/dept/${dep.id}/${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>${body}`,
+    html: `${deptTabs(dep, tab, counts)}${body}`,
   };
 }
 // C10 (Task A8): Papers, the one place for papers and documents (the data stays in its own kinds: files of kind 'paper' and 'document').
@@ -151,8 +174,10 @@ function papersPage(base, d, offered, dep) {
   const list = show === 'projects'
     ? (rows.length ? rows.map((f) => fileRow(f, { project: true, scope: !dep })).join('') : empty('No papers uploaded', dep ? 'Upload PDFs, photos and site papers from inside a project, or with the button above.' : 'Papers uploaded in the departments and their projects appear here.'))
     : (rows.length ? rows.map((f) => fileRow(f, { scope: true })).join('') : empty(show === 'company' ? 'No company documents yet' : dep ? `No documents for ${esc(dep.name)} yet` : 'No department documents yet', 'The coordinator and CEO share vendor lists and resources here.'));
-  const hint = show !== 'projects' ? '<p class="hint mt-12">Shared by the coordinator or CEO. Every view and download is recorded.</p>'
-    : papersFull(d) ? `<p class="hint mt-12 papers-cap">Showing the newest ${Number(d.papers_limit)} papers. Older papers that belong to a project are on that project's Papers tab.</p>` : '';
+  const hint = (show !== 'projects' ? '<p class="hint mt-12">Shared by the coordinator or CEO. Every view and download is recorded.</p>'
+    : papersFull(d) ? `<p class="hint mt-12 papers-cap">Showing the newest ${Number(d.papers_limit)} papers. Older papers that belong to a project are on that project's Papers tab.</p>` : '')
+    // Installation 1.6 (5.22): papers attached to clinics and devices are listed apart, page by page, so they never crowd these out
+    + (dep && show === 'projects' && (dep.modules || []).includes('inst_register') ? `<p class="hint mt-12"><a href="#/dept/${dep.id}/inst_register?papers=all">Clinic &amp; device papers</a> are listed on their own.</p>` : '');
   // Share a document starts with the scope of the filter it is opened from: this department, all departments, or (company-wide page,
   // Department documents) a department still to choose
   const scope = show === 'company' ? 'all' : show === 'department' ? (dep ? dep.id : 'choose') : 'all';

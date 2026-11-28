@@ -4,11 +4,15 @@ export const DEMO = {
   slead: 'site.lead@dentflow.local', smem: 'site.engineer@dentflow.local', ilead: 'installation@dentflow.local',
   sales: 'sales@dentflow.local', mkt: 'marketing@dentflow.local', acc: 'accounting@dentflow.local', rec: 'reception@dentflow.local',
 };
+// Installation 1.6 Task 5: the two Installation engineers exist only under --inst-demo. The 1.2 suites start plain --demo and sign in (or
+// loop over) every DEMO entry, so these live in their own map; as() looks in both. Only tests/helpers/inst.mjs (crew) uses them.
+export const INST_DEMO = { ieng1: 'tarek@dentflow.local', ieng2: 'hossam@dentflow.local' };
 export const DEMO_PW = 'demo1234';
 // C1 (Task A6): signing is by typed name, so a test that signs sends the person's account name as signature_name (client.name).
 export const NAMES = {
   admin: 'Coordinator', ceo: 'Chief Executive', dlead: 'Taher (Design lead)', dmem: 'Nour (Designer)', slead: 'Karim (Site lead)', smem: 'Omar (Site engineer)',
   ilead: 'Mona (Installation lead)', sales: 'Hana (Sales)', mkt: 'Salma (Marketing)', acc: 'Youssef (Accounting)', rec: 'Rania (Reception)',
+  ieng1: 'Tarek (Installation)', ieng2: 'Hossam (Installation)',
 };
 export const ADMIN = { email: 'admin@dentflow.local', first: 'admin1234', pw: 'TestAdmin!2026x' };
 const TEMP_PW = 'TempUser!2026a';
@@ -60,8 +64,9 @@ export async function as(demo, who) {
     }
     return c;
   }
-  if (!DEMO[who]) throw new Error(`Unknown demo person "${who}"`);
-  const r = await c.login(DEMO[who], DEMO_PW);
+  const email = DEMO[who] || INST_DEMO[who];
+  if (!email) throw new Error(`Unknown demo person "${who}"`);
+  const r = await c.login(email, DEMO_PW);
   if (r.status !== 200) throw new Error(`Sign-in as ${who} failed: ${r.status} ${r.text}`);
   return c;
 }

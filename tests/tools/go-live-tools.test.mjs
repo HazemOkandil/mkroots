@@ -466,6 +466,7 @@ test('after the update: 1.2 starts on the data, then check-after-update says RES
   assert.equal(meaningful.at(-1), 'ALL SAME', r.out);
   assert.ok(r.out.includes('IGNORED notifications') && r.out.includes('IGNORED settings'), r.out);
   assert.ok(r.out.includes('IGNORED item_views') && !r.out.includes('DIFFERENT item_views'), 'item_views has rows and is still allowed to differ\n' + r.out);
+  for (const t of ['inst_categories', 'stage_templates', 'stage_template_items']) assert.ok(r.out.includes('IGNORED ' + t) && !r.out.includes('DIFFERENT ' + t), t + ' is seeded at the first start and is allowed to differ\n' + r.out);
 
   // with no backup to compare with, it says so and fails
   const none = await runBat(path.join(LIVE, 'tools', 'check-after-update.bat'), await envFor({ backupRoot: path.join(BASE, 'no-backups-here') }));

@@ -189,6 +189,7 @@ test('the go-live checklist lines: UPDATE-HOW-TO update-day section and the test
     '"Seen by" records are allowed to differ', 'may not open');
   // the check-after-update tool really leaves the "Seen by" records out (A11 review M1), as UPDATE-HOW-TO says
   assert.match(read('tools/check-after-update.bat'), /--ignore [a-z_,]*\bitem_views\b/);
+  assert.match(read('tools/check-after-update.bat'), /--ignore [a-z_,]*\binst_categories,stage_templates,stage_template_items\b/);
   const t = squash(read('docs/release/1.2.0-test-report.md'));
   has(t, 'test report', '6.7 Go-live checklist additions', 'can\'t sign in', 'signed out at their next click', 'apostrophe', 'open 12 hours',
     'clock, date and time zone', 'MK Roots DentFlow <…>', 'add-dentflow-to-this-computer.bat', 'DentFlow needs Node.js', '6.6 The acceptance-round changes');

@@ -8,6 +8,7 @@ import { dropzone } from './upload.js';
 // /api/settings is asked every 5 s until backup_last changes; then the result is shown in place (no redraw, so typing in the form
 // is kept). Leaving the page stops the asking.
 const BACKUP_POLL_MS = 5000;
+const EMAIL_SHOWN = ['requests', 'problems', 'submissions', 'file_access', 'service', 'updates']; // the Email categories this page shows; any other stored one is kept on save
 let backupPoll = null;
 const onBackupPage = () => /^#\/setup\/backup(\?|$)/.test(location.hash);
 function stopBackupPoll() { if (backupPoll) { clearTimeout(backupPoll); backupPoll = null; } }
@@ -73,7 +74,7 @@ async function viewSetup(section) {
         <p class="hint under">Only addresses on these domains can sign in or be added. Write several with commas between them. At least one is needed. Coordinator accounts can always sign in, so this can never lock everyone out.</p>
         <label class="field"><span>Roots address for links in emails</span><input class="input" name="public_url" value="${esc(st.public_url)}" placeholder="https://flow.mk-roots.com"></label>
         <p class="field mb-8"><span>Email people about</span></p>
-        <div class="mods">${[['requests', 'Requests', 'Asked of them, answered for them'], ['problems', 'Problems', 'Reported, escalated, resolved; security alerts'], ['submissions', 'Submissions', 'Submitted, verified, returned'], ['file_access', 'File access', 'Someone opened or downloaded a file (coordinator only)'], ['updates', 'Everything else', 'Projects, signatures, phases, progress, uploads']].map(([k, l, h]) => `<label class="mod"><input type="checkbox" name="type_${k}" ${types.includes(k) ? 'checked' : ''}><span><b>${l}</b><small>${h}</small></span></label>`).join('')}</div><p class="hint under" data-urgent-hint>Urgent alerts are always emailed to people who have email on, whatever is ticked here.</p>
+        <div class="mods">${[['requests', 'Requests', 'Asked of them, answered for them'], ['problems', 'Problems', 'Reported, escalated, resolved; security alerts'], ['submissions', 'Submissions', 'Submitted, verified, returned'], ['file_access', 'File access', 'Someone opened or downloaded a file (coordinator only)'], ['service', 'Service & warranty', 'Warranty and service-due emails'], ['updates', 'Everything else', 'Projects, signatures, phases, progress, uploads']].map(([k, l, h]) => `<label class="mod"><input type="checkbox" name="type_${k}" ${types.includes(k) ? 'checked' : ''}><span><b>${esc(l)}</b><small>${h}</small></span></label>`).join('')}<input type="hidden" name="type_keep" value="${esc(types.filter((k) => k && !EMAIL_SHOWN.includes(k)).join(','))}"></div><p class="hint under" data-urgent-hint>Urgent alerts are always emailed to people who have email on, whatever is ticked here.</p>
         <p class="hint">Each person can turn emails off for themselves in My account.</p>
         <div class="form-error"></div><div class="form-actions"><button class="btn" type="submit">Save</button></div></div></form></div>`;
   } else if (section === 'backup' && admin) {
@@ -214,7 +215,8 @@ Object.assign(FORM, {
   'settings-email': async (f, d) => { d.smtp_strict = f.querySelector('[name=smtp_strict]').checked ? '0' : '1'; if (!d.smtp_pass) delete d.smtp_pass; await api.patch('/api/settings', d); toast('Saved'); reload(); },
   // F22 (final review): a slip in the domain list signs people out at their next click. The server first says how many people who can sign in
   // now the new list would shut out (a dry run that saves nothing); when that is anyone, the page asks before saving.
-  'settings-email2': async (f, d) => { const types = ['requests', 'problems', 'submissions', 'file_access', 'updates'].filter((k) => f.querySelector(`[name=type_${k}]`).checked);
+  // The save sends the ticked boxes AND every stored type this page does not show (type_keep, for example site_digest), so a save never drops one.
+  'settings-email2': async (f, d) => { const types = [...EMAIL_SHOWN.filter((k) => f.querySelector(`[name=type_${k}]`).checked), ...String(d.type_keep || '').split(',').filter((k) => k && !EMAIL_SHOWN.includes(k))];
     const body = { email_domains: d.email_domains, public_url: d.public_url, email_types: types.join(',') };
     const save = async () => { const r = await api.patch('/api/settings', body);
       toast(r && r.blocked ? `Saved. ${r.blocked} ${r.blocked === 1 ? 'account' : 'accounts'} can't sign in until the email is changed (see People).` : 'Saved'); };

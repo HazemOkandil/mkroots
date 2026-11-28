@@ -39,10 +39,10 @@ const TMP = path.resolve(os.tmpdir());
 const FORBIDDEN_PORTS = new Set(['8080', '8091']);
 const UPLOAD = 'rehearsal-plan.pdf', LOGO = 'logo-rehearsal.png';
 const VERBOSE = process.env.REHEARSAL_VERBOSE === '1';
-const IGNORED = ['notifications', 'settings', 'sessions', 'logins', 'activity', 'item_views'];
+const IGNORED = ['notifications', 'settings', 'sessions', 'logins', 'activity', 'item_views', 'inst_categories', 'stage_templates', 'stage_template_items'];
 // item_views ("Seen by") is made by 1.2's first start; after R2 (the 1.1 backup's database put back) neither report has it,
-// so compare does not list it at all. Every other ignored table exists in 1.1 too.
-const NEW_IN_1_2 = new Set(['item_views']);
+// so compare does not list it at all. Likewise inst_categories, stage_templates and stage_template_items (seeded at 1.6's first start). The rest exist in 1.1 too.
+const NEW_IN_1_2 = new Set(['item_views', 'inst_categories', 'stage_templates', 'stage_template_items']);
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const say = (line) => console.log(line);

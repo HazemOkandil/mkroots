@@ -37,6 +37,7 @@ img { max-width: 100%; }
 .tiny { font-size: var(--fs-12); }
 .positive { color: var(--st-done-fg); } /* a good number or state: balanced, net profit, online */
 .red { color: var(--st-problem-fg); }
+.waiting { color: var(--st-waiting-fg); } /* the countdown in format.js: a date close, or a follow-up due */
 .text-main { color: var(--text); }
 .right { text-align: right; }
 .hide { display: none !important; }

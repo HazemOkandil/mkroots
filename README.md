@@ -94,7 +94,7 @@ You will be asked to choose your own password immediately (you type it twice). T
 |---|---|---|
 | **Coordinator (admin)** | Everything, including the Overview, activity feed, login activity and file-access alerts | Everything: people, departments and their tools, email, backups, archiving and restoring projects |
 | **CEO** | Every department (the Overview only if you allow it in Setup → Access) | Verify, set timelines, share documents, set project budgets, mark projects Delivered, archive and restore projects |
-| **Department lead** | Only their own department | Create projects in it, **verify or return** submissions, mark its projects Delivered, answer requests sent to the department, resolve problems |
+| **Department lead** | Only their own department | Create projects in it, **send, edit and approve tasks** (complete or return them with a comment), see the department's **expenses dashboard**, run the **Marketing content calendar**, verify or return submissions, mark its projects Delivered, answer requests sent to the department, resolve problems |
 | **Member** | Only their own department | Sign onto projects, submit work (confirmed with their typed signature), update progress, upload papers, send requests, report problems |
 
 Departments are isolated: a designer cannot open the Site department, its projects, its papers or its requests. The only way work crosses departments is a **request**, which the receiving department's lead (or a person you tagged) has to accept. A link to another department's project shows as plain text; an old notification that points to one says "This project belongs to another department" and leaves you where you are.
@@ -207,9 +207,36 @@ Coordinator, CEO and the Accounting department get a **Finance** link in the men
 
 `try-demo` loads a year-shaped set of sample entries so the board is alive. Your real data starts empty.
 
+### Team tasks, time tracking and the lead's approval (1.3)
+
+Every department that has **Projects** also has a **Tasks & time** tab. This is the department's own work board, and it is the way a lead hands work out:
+
+- **The lead sends a task.** A task has a title, details, a person it is for, an optional project, a due date and a planned time. Only the department lead (and the coordinator and CEO) can create, edit or remove one.
+- **The member runs the clock.** The person it was sent to presses **Start** when they begin and **Stop** when they pause; time adds up. Starting another task stops the previous one, so nobody runs two clocks by mistake.
+- **The member submits.** **Submit for review** stops the clock and puts the task in the lead's **Waiting for your review** list with an optional note.
+- **Only the lead decides.** The lead checks the work and either presses **Complete** (it is closed, the person is told it was approved) or **Return** with a comment saying what must change. The comment is shown to the member on the task, and a returned task is an urgent alert for them. A lead can never complete a task they worked on themselves; the coordinator or CEO does that instead.
+- **Everyone in the department sees the list**, grouped as waiting for review, to do, returned and completed, with the time tracked on each.
+
+**Everything stays inside its project.** The project's own box has a **Tasks** tab: every task sent on that project, its clock and its state, plus the total time tracked on the project — no separate task screen to cross-reference. The department's Tasks & time tab is the same work seen across all its projects.
+
+### Marketing's content calendar (1.3)
+
+Inside **Content** there is a **Content calendar** tab: a month grid of planned posts and videos, with a channel and a stage (idea → drafting → scheduled → published).
+
+- **Only the Marketing lead (and the coordinator/CEO) sees and edits it.** A post is private to the lead until she ticks **Share with the team**; from then on the team sees it read-only. Sharing an existing post notifies the team once.
+- Only the lead can add, change, share or delete a post. Everyone in Marketing sees the shared ones in the grid and in the month's list.
+
+### Expenses: the lead's spending board (1.3)
+
+**Expenses** in the menu lets anyone send what they spent — the product or service, amount, category, date, vendor, an optional project and notes. The server accepts only that person's own department.
+
+- **The dashboard is for the lead** (and the coordinator/CEO): total spent, number of expenses, **spending by product** with a bar per product, and every line the team sent.
+- **A member never sees the dashboard.** They get the send form and their own entries only, and the server sends them nothing else.
+- The coordinator can switch department on the board with the picker at the top.
+
 ### Marketing (Content)
 
-The Marketing department's **Content** tool has three parts:
+The Marketing department's **Content** tool has these parts:
 
 - **Project pipeline** — every project from Design, Site and Installation appears automatically with a **capture plan**: the photos Marketing wants, who must take them, and whether they are done. Cards show site progress, content progress, shots waiting for review, missed *before* photos, and whether the doctor has given **permission to publish**. A lab / case job is marked "Lab / case job".
 - **Trading · devices** — the devices Marketing promotes, with photos and videos each. Stock is typed in by hand until the ERP purchasing module is connected.
@@ -251,6 +278,15 @@ Roots is one server that everyone opens in a browser. The server must be **on an
 - **An office PC that never leaves and never turns off.** Free, but it stops for everyone during power or internet cuts, and reaching it from outside needs a VPN.
 
 Either way, turn on **Setup → Backup** so a full copy is saved every night to a second place.
+
+### Online all the time, privately (Cloudflare)
+
+Roots cannot run *inside* Cloudflare Workers: it is a Node.js server with a SQLite database and files on disk. "Host it on Cloudflare" means putting **Cloudflare in front of the computer that runs Roots**, with a **Cloudflare Tunnel** — no open ports, no public IP — and **Cloudflare Access** so only `@mk-roots.com` people reach the sign-in page.
+
+- **Recommended for "always online":** a small cloud server (~€5–12/month) running Roots, joined to Cloudflare by a tunnel. No office power cut, Windows update or sign-out can take it down.
+- **Free:** the office PC plus the same tunnel. Works well, but the system is only up while that PC is on and signed in.
+
+The step-by-step (install `cloudflared`, the `config.yml`, the service, the Access policy, and the five `start.bat` lines: `HOST=127.0.0.1`, `TRUST_PROXY=cloudflare`, `COOKIE_SECURE=1`, `PUBLIC_ORIGIN=https://roots.mk-roots.com`) is in **`server-setup/CLOUDFLARE-TUNNEL.md`**.
 
 ### Putting it on every computer
 

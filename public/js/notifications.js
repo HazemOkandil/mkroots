@@ -149,6 +149,8 @@ function arabicTitle(n) {
   if (n.entity_type === 'request') return { text: 'طلب بانتظار الرد', typed };
   if (n.entity_type === 'problem') return { text: 'مشكلة بانتظار الحل', typed };
   if (n.entity_type === 'submission') return { text: n.type === 'returned' ? 'أُعيد عملك لإجراء تعديلات' : 'تسليم بانتظار المراجعة', typed: '' };
+  // Installation (spec 14.9) has no Arabic wording: the alert's own English title follows the generic word, marked as Latin text
+  if (/^inst_/.test(String(n.entity_type || ''))) return { text: 'تنبيه عاجل', typed: title };
   return { text: 'تنبيه عاجل', typed: '' };
 }
 function drawMajor() {
@@ -219,7 +221,7 @@ function clearMajors() { resetMajors(null); drawMajor(); document.body.classList
 // the mouse moving after it was drawn (F7). Someone away from the desk is never "Seen by", and their urgent banner stays.
 const ROWS = '.item[data-entity], .cl-item[data-entity]';
 const DWELL_MS = 1000;
-const SEEN_TYPES = ['request', 'problem', 'submission']; // what "Seen by" records (journal entries only clear urgent alerts)
+const SEEN_TYPES = ['request', 'problem', 'submission', 'inst_job']; // what "Seen by" records (journal entries and the other Installation items only clear urgent alerts)
 const SEEN_BATCH = 200, SEEN_WAIT = 300; // one POST per 300 ms of new opens, at most 200 items each
 const THRESHOLDS = Array.from({ length: 21 }, (_, i) => i / 20); // every 5 %, so a row taller than the screen is measured too
 let openedUser = null;            // whose the sets below are

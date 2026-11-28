@@ -12,7 +12,7 @@ export const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url
 const ERROR_RE = /Unexpected error|Something went wrong|^\s+at .*server\.js/;
 const LOOPBACK_HOST = '127.0.0.1';
 // variables that would change what the server does if they leaked in from the caller's shell
-export const SCRUB = ['DATA_DIR', 'PORT', 'HOST', 'TRUST_PROXY', 'SESSION_COOKIE', 'COOKIE_SECURE', 'PUBLIC_ORIGIN', 'MAX_UPLOAD_MB', 'MAX_MEDIA_MB', 'BACKUP_CHECK_MS', 'SWEEP_MS', 'PIECE_IDLE_MS', 'DENTFLOW_TEST', 'REQUIRE_EXISTING_DB', 'DENTFLOW_ALLOW_AFTER_MOVE'];
+export const SCRUB = ['DATA_DIR', 'PORT', 'HOST', 'TRUST_PROXY', 'SESSION_COOKIE', 'COOKIE_SECURE', 'PUBLIC_ORIGIN', 'MAX_UPLOAD_MB', 'MAX_MEDIA_MB', 'BACKUP_CHECK_MS', 'SWEEP_MS', 'SCHED_MS', 'PIECE_IDLE_MS', 'DENTFLOW_TEST', 'DENTFLOW_QA', 'REQUIRE_EXISTING_DB', 'DENTFLOW_ALLOW_AFTER_MOVE'];
 
 export function freePort() {
   return new Promise((resolve, reject) => {

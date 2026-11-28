@@ -461,6 +461,38 @@ test('Backup: "Run backup now" answers at once, asks /api/settings every 5 s unt
     } finally { await page.close(); }
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test('Email categories (Installation 1.6): Service & warranty has its own box, and a save keeps the stored types the page does not show', { timeout: 120000 }, async () => {
+  const admin = await as(demo, 'admin');
+  assert.equal((await admin.req('PATCH', '/api/settings', { email_types: 'requests,site_digest' })).status, 200);
+  const page = await openApp();
+  try {
+    const F = 'form[data-form=settings-email2]';
+    await goHash(page, '#/setup/email', `!!document.querySelector('${F} [name=type_service]')`);
+    const box = await page.eval(`(() => { const l = document.querySelector('${F} [name=type_service]').closest('label'); return { b: l.querySelector('b').textContent, small: l.querySelector('small').textContent, on: l.querySelector('input').checked }; })()`);
+    assert.deepEqual(box, { b: 'Service & warranty', small: 'Warranty and service-due emails', on: false }, 'unticked while the stored list lacks it');
+    assert.equal(await page.eval(`document.querySelector('${F} [name=type_requests]').checked`), true);
+    assert.equal(await page.eval(`document.querySelector('${F} [name=type_keep]').value`), 'site_digest', 'the unseen type travels with the form');
+    await page.click(`${F} [name=type_service]`);
+    await page.click(`${F} [type=submit]`);
+    const until = Date.now() + 8000; let stored = '';
+    while (Date.now() < until) {
+      if (await page.eval(`!!document.querySelector('#modal-root #confirm-ok')`)) await page.click('#modal-root #confirm-ok'); // some other test left an account stuck: confirm the domains as they are
+      stored = (await admin.req('GET', '/api/settings')).json.email_types;
+      if (stored !== 'requests,site_digest') break;
+      await sleep(150);
+    }
+    assert.equal(stored, 'requests,service,site_digest', 'the ticked boxes in page order, then the type the page does not show');
+    // and the page now shows the box ticked
+    await goHash(page, '#/setup/email', `!!document.querySelector('${F} [name=type_service]')`);
+    assert.equal(await page.eval(`document.querySelector('${F} [name=type_service]').checked`), true);
+    // M-8: a stored empty list means "email nothing": every box unticked
+    assert.equal((await admin.req('PATCH', '/api/settings', { email_types: '' })).status, 200);
+    await goHash(page, '#/setup/people', `!!document.querySelector('[data-act=new-user]')`);
+    await goHash(page, '#/setup/email', `!!document.querySelector('${F} [name=type_service]')`);
+    assert.deepEqual(await page.eval(`[...document.querySelectorAll('${F} input[type=checkbox][name^=type_]')].filter((x) => x.checked).map((x) => x.name)`), []);
+    assert.equal((await admin.req('PATCH', '/api/settings', { email_types: 'requests,problems,submissions,service' })).status, 200);
+  } finally { await page.close(); }
+});
 test('Company email only (C5): Email tab saves normalised domains and says how many accounts are stuck; People lists them with a Change email button; an empty list is refused', { timeout: 120000 }, async () => {
   const DEMO_DOMAINS = 'mk-roots.com,dentflow.local';
   const admin = await as(demo, 'admin');

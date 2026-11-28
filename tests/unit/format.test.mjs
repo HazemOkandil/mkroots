@@ -1,7 +1,7 @@
 // The pure helpers in public/js/format.js (no DOM, so they run in Node). Run: node --test tests/unit/format.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { accDate, stripBidi, pickLang, progressLine, progressBar, esc, urgencyMeter, phaseLabel, fmtMoney, clockText, fmtTime, fmtDate, fmtDayTime, ago, LOGIN_EVENT, WRONG_PASSWORD_EVENTS, ACTION } from '../../public/js/format.js';
+import { accDate, stripBidi, pickLang, progressLine, progressBar, esc, urgencyMeter, phaseLabel, fmtMoney, clockText, fmtTime, fmtDate, fmtDayTime, countdown, ago, LOGIN_EVENT, WRONG_PASSWORD_EVENTS, ACTION } from '../../public/js/format.js';
 
 test('accDate', () => { assert.equal(accDate('2026-10-06'), '<bdi dir="ltr">06/10/2026</bdi>'); assert.equal(accDate(''), ''); });
 test('stripBidi', () => assert.equal(stripBidi('22\u200F/7\u200E'), '22/7'));
@@ -89,6 +89,18 @@ test('Login activity labels (Task 29, spec 17.6): a wrong current password in My
   assert.deepEqual(WRONG_PASSWORD_EVENTS, ['failed', 'pw_change_failed', 'blocked_email']); // C5: refused company-email sign-ins are kept by the same filter
   assert.equal(LOGIN_EVENT.blocked_email, 'Refused: not a company email');
 });
+// one countdown for every date counted from today: the devices board's warranty and service, and Sales' follow-up
+test('countdown: "3 days ago" in red, "today" and the warning window in amber, "in 40 days" plain, nothing without a day', () => {
+  assert.equal(countdown(-3), '<span class="red">3 days ago</span>');
+  assert.equal(countdown(-1), '<span class="red">1 day ago</span>');
+  assert.equal(countdown(0), '<span class="waiting">today</span>');
+  assert.equal(countdown(1), 'in 1 day');
+  assert.equal(countdown(7, 7), '<span class="waiting">in 7 days</span>', 'the last day of the warning window is still amber');
+  assert.equal(countdown(8, 7), 'in 8 days');
+  assert.equal(countdown(95, 60), 'in 95 days');
+  assert.equal(countdown(null), ''); assert.equal(countdown(undefined), '', 'a device with no warranty, a lead with no follow-up');
+});
+
 // C8 (Task A5): the one "Seen by" line for requests, problems, submissions and papers (Task A8 reuses it for Papers).
 test('seenLine: names newest first in <bdi>, escaped, the newest open as ago(), "+N more" / "Show times" opening everyone with their own time', async () => {
   const { seenLine } = await import('../../public/js/format.js');
