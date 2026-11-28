@@ -107,7 +107,8 @@ test('a stored Neon choice is cleared and Finance draws in the gold colours (Ara
     }
     // a full page load with 'neon' stored (someone who picked Neon in 1.1 opens 1.2 straight on Finance)
     await page.eval(`localStorage.setItem('df_fin_theme', 'neon')`);
-    await page.goto(demo.base + '/#/finance');
+    await page.goto('about:blank');
+    await page.goto(demo.base + '/#/finance/overview');
     await page.waitFor(OVERVIEW_READY('en'), 15000);
     assert.equal(await page.eval(`localStorage.getItem('df_fin_theme')`), null, 'cleared on a fresh load too');
     assert.equal(await page.eval(`document.documentElement.dataset.fin`), 'gold');
@@ -280,7 +281,7 @@ test('Finance still opens when the browser refuses its stored settings (every lo
   const page = await openApp('admin');
   try {
     await page.eval(`(() => { for (const k of ['getItem', 'setItem', 'removeItem']) { const real = Storage.prototype[k]; Storage.prototype[k] = function (key, ...rest) { if (String(key).startsWith('df_fin_')) throw new DOMException('blocked', 'SecurityError'); return real.call(this, key, ...rest); }; } })()`);
-    await page.eval(`location.hash = '#/finance'`);
+    await page.eval(`location.hash = '#/finance/overview'`);
     await page.waitFor(`!!document.querySelector('.fin') && document.querySelectorAll('.fchart .fcol').length > 0`, 10000);
     assert.equal(await page.eval(`document.documentElement.dataset.fin`), 'gold');
     await page.eval(`document.querySelector('[data-act=fin-lang][data-v=ar]').click()`);

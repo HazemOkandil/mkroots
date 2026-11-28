@@ -91,7 +91,7 @@ const problemsHere = (dep, mods, list) => {
 };
 // The department's tab strip: the tools it shows, in TAB_ORDER, with their counts (none on the Installation tabs, which never load the workspace).
 export const deptTabs = (dep, tab, counts = {}) => `<div class="tabs">${TAB_ORDER.filter((m) => toolsOf(dep).includes(m)).map((k) => [k, k === 'log' ? 'Calls & visits' : MODULE_INFO[k][0], counts[k]])
-  .map(([k, l, n]) => `<a class="tab ${tab === k ? 'active' : ''}" href="#/dept/${dep.id}/${k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>`;
+  .map(([k, l, n]) => `<a class="tab ${tab === k || (tab === 'finance' && k === 'accounting') ? 'active' : ''}" href="#/dept/${dep.id}/${k === 'accounting' ? 'finance' : k}">${l}${n ? `<span class="count">${n}</span>` : ''}</a>`).join('')}</div>`;
 async function viewDept(id, tab) {
   // Installation 1.6 (spec 14.5): the Jobs, Clinics & devices and Service calls tabs have their own renderer (installation.js), which never
   // fetches /api/departments/<id>/workspace. Handed over before that fetch, also when the address names no tab (or a tab not shown) and the
@@ -115,8 +115,10 @@ async function viewDept(id, tab) {
   // M6: without the Problems tool, the open problems shown on the Requests tab count there
   const counts = { projects: d.projects.length, tasks_board: d.tasks_to_review || 0, requests: openIn + ((dep.modules || []).includes('problems') ? 0 : openProb), problems: openProb, papers: paperTabCount(dep, d), log: d.logs.length, team: d.members.length, shots: d.shots_open, marketing: d.mkt_to_review };
   const tabs = TAB_ORDER.filter((m) => mods.includes(m)).map((m) => [m, m === 'log' ? 'Calls & visits' : MODULE_INFO[m][0], counts[m]]);
-  if (!tabs.some((t) => t[0] === tab)) { // a tab this department does not show (an old #/dept/<id>/team address, or a tool since switched off): its main tool, and the address says so
+  const allowedTab = tab === 'finance' ? 'accounting' : tab;
+  if (!tabs.some((t) => t[0] === allowedTab)) { // a tab this department does not show (an old #/dept/<id>/team address, or a tool since switched off): its main tool, and the address says so
     const wanted = tab; tab = firstToolOf(dep);
+    if (tab === 'accounting') tab = 'finance';
     if (tab && location.hash.split('?')[0] === `#/dept/${dep.id}/${wanted}`) { history.replaceState(null, '', `#/dept/${dep.id}/${tab}`); S.baseParts = ['dept', String(dep.id), tab]; S.baseQ = ''; }
   }
   let body = '', paper = null; // paper: the Papers tab's filter, list and main action (C10)
@@ -131,7 +133,9 @@ async function viewDept(id, tab) {
       <div><div class="section-title"><h2>Sent by ${esc(dep.name)}</h2></div><div class="panel list">${sent.length ? sent.map(reqRow).join('') : empty('Nothing sent yet', 'Use “New request” to ask another department for what you need.')}</div></div></div>${problemsHere(dep, mods, d.escalations)}`;
   else if (tab === 'problems') body = `<div class="panel list" data-opens>${d.escalations.length ? d.escalations.map((e) => escRow(e, false)).join('') : empty('No problems reported', 'Use “Report a problem” when something blocks the work.')}</div>`;
   else if (tab === 'papers') { paper = papersPage(`#/dept/${dep.id}/papers`, { papers: d.papers, papers_limit: d.papers_limit, documents: d.documents }, PAPER_FILTERS.map(([k]) => k).filter((k) => (dep.modules || []).includes(k === 'projects' ? 'papers' : 'documents')), dep); body = paper.html; }
-  else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span class="fin-door-t"><b>Finance board:</b> income, expenses, cash, budgets and project margins</span><span class="btn sm">Open ${icon('arrow-right', { dir: true })}</span></a>` + await accountingView(dep, S.accSub || 'journal');
+  else if (tab === 'finance') body = (await UI.financeDesk()).html;
+  else if (tab === 'accounting') body = `<a class="fin-door" href="#/finance"><span class="fin-door-t">Open the Finance dashboard</span><span class="btn sm">Open ${icon('arrow-right', { dir: true })}</span></a>` + await accountingView(dep, S.accSub || 'journal');
+  else if (tab === 'inventory') body = (await UI.inventoryDesk()).html;
   else if (tab === 'marketing') body = await marketingView(dep, S.mktSub || 'pipeline');
   else if (tab === 'sales_crm') body = await salesView(dep);
   else if (tab === 'shots') body = await shotsTabView(dep);
@@ -193,7 +197,7 @@ async function viewPapers() {
     actions: page.action ? `<div class="row">${page.action}</div>` : '', html: page.html };
 }
 
-VIEWS.dept = (a, b) => viewDept(Number(a), b || firstTool(a)); // a department opens on its main tool (Accounting and Marketing first, then the standard order)
+VIEWS.dept = (a, b) => viewDept(Number(a), b || firstTool(a));
 VIEWS.papers = () => viewPapers();
 
 Object.assign(ACT, {

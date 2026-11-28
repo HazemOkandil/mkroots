@@ -96,7 +96,7 @@ test('U6: Arabic 12-week chart labels read 22/7, with no direction marks', async
     await page.goto(d.base + '/');
     await signIn(page, d, 'ceo');
     await page.eval(`localStorage.setItem('df_fin_lang', 'ar')`);
-    await page.eval(`location.hash = '#/finance'`);
+    await page.eval(`location.hash = '#/finance/overview'`);
     await page.waitFor(`document.querySelectorAll('.fxaxis i').length === 12`);
     assert.equal(await page.eval(`document.querySelector('.fin').getAttribute('dir')`), 'rtl');
     const labels = await page.eval(`[...document.querySelectorAll('.fxaxis i')].map((i) => i.textContent)`);

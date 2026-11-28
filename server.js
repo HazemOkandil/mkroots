@@ -406,6 +406,7 @@ function linkGate(link) {
   }
   if (view === 'dept') return (u) => num != null && canAccessDept(u, num);
   if (view === 'finance') { const acc = accDeptIds(); return (u) => isOversight(u) || acc.includes(u.department_id); } // canAcc
+  if (view === 'inventory') { const ids = inventoryDeptIds(); return (u) => isOversight(u) || ids.includes(u.department_id); }
   if (view === 'overview' || view === 'activity' || view === 'logins') { const ceo = getSet('ceo_overview', '0') === '1'; return (u) => u.role === 'admin' || (u.role === 'ceo' && ceo); } // seesOverview
   if (view === 'setup') return (u) => isOversight(u);
   return () => true;
@@ -543,7 +544,7 @@ for (const r of q.all(`SELECT id FROM requests WHERE status IN ('done','declined
 // ---------------------------------------------------------------- departments and the tools each one gets
 // Installation 1.6 (spec 3.6, 14.3): Jobs, Clinics & devices and Service calls. Registered here and in the app's MODULE_INFO in the same commit
 // (a Setup save keeps only keys in both lists); switched on for no department (R-5) until the coordinator does it in Setup.
-const ALL_MODULES = ['projects', 'tasks', 'tasks_board', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots', 'sales_crm', 'inst_jobs', 'eng_devices', 'inst_register', 'inst_intake'];
+const ALL_MODULES = ['projects', 'tasks', 'tasks_board', 'levels', 'papers', 'requests', 'problems', 'log', 'documents', 'team', 'accounting', 'marketing', 'shots', 'sales_crm', 'inst_jobs', 'eng_devices', 'inst_register', 'inst_intake', 'inventory'];
 const DEFAULT_MODULES = 'projects,tasks,tasks_board,papers,requests,problems,documents,team';
 const DEPTS = [
   ['design', 'Design', '#D4AD78', 'projects,tasks,tasks_board,papers,requests,problems,documents,team,shots'],
@@ -551,8 +552,9 @@ const DEPTS = [
   ['installation', 'Installation Engineers', '#C98A6A', 'projects,tasks,tasks_board,levels,papers,requests,problems,documents,team,shots'],
   ['marketing', 'Marketing', '#C97FA8', 'projects,tasks,tasks_board,requests,problems,documents,team,marketing'],
   ['sales', 'Sales', '#7FBF8F', 'projects,tasks,tasks_board,papers,requests,problems,documents,team'],
-  ['accounting', 'Accounting', '#9AA0C9', 'projects,tasks,tasks_board,papers,requests,problems,documents,team,accounting'],
+  ['accounting', 'Finance', '#9AA0C9', 'projects,tasks,tasks_board,papers,requests,problems,documents,team,accounting'],
   ['reception', 'Admin & Reception', '#8FB3C9', 'log,papers,requests,documents,team'],
+  ['inventory', 'Inventory', '#85B5A5', 'inventory,team'],
 ];
 const deptUsage = (id) => q.get(`SELECT (SELECT COUNT(*) FROM users WHERE department_id=?) + (SELECT COUNT(*) FROM projects WHERE department_id=?)
   + (SELECT COUNT(*) FROM requests WHERE from_department_id=? OR to_department_id=?) + (SELECT COUNT(*) FROM escalations WHERE department_id=? OR escalated_to_department_id=?)
@@ -598,6 +600,18 @@ if (!getSet('depts_v2')) {
   q.run(`UPDATE departments SET modules=? WHERE modules=''`, DEFAULT_MODULES);
   putSet('depts_v2', '1');
 }
+
+if (!getSet('finance_inventory_departments_v1')) tx(() => {
+  // Keep the accounting department ID and module key so people, permissions and existing links stay attached.
+  for (const [key, name, color, modules] of DEPTS.filter(([key]) => key === 'accounting' || key === 'inventory')) {
+    q.run(`INSERT INTO departments (key,name,color,sort,modules)
+      SELECT ?,?,?,COALESCE(MAX(sort),0)+1,? FROM departments WHERE true
+      ON CONFLICT(key) DO UPDATE SET name=excluded.name, active=1,
+        modules=CASE WHEN (','||departments.modules||',') LIKE '%,'||excluded.key||',%' THEN departments.modules
+          WHEN departments.modules='' THEN excluded.modules ELSE departments.modules||','||excluded.key END`, key, name, color, modules);
+  }
+  putSet('finance_inventory_departments_v1', '1');
+});
 
 // C4 (A3 fix I2): the hourly sweep deletes notifications only on a database that has nothing from before 1.2 left to protect: either the
 // backup-gated one-time clean-up has run (its flag, below), or this start created the database file (DB_IS_NEW; the marker is written with
@@ -8346,6 +8360,7 @@ route('POST', '/api/acc/entries/:id/return', (ctx) => {
 });
 route('POST', '/api/acc/entries/:id/void', (ctx) => {
   if (!canPost(ctx.user)) forbid(NO_ACCESS); const e = q.get(`SELECT * FROM acc_entries WHERE id=?`, int(ctx.params.id)) || notFound(NO_ENTRY);
+  if (e.source_type.startsWith('inventory_')) bad('This entry is linked to Inventory and cannot be voided in the journal.');
   if (e.status !== 'posted') bad(e.status === 'void' ? bi('القيد ملغي بالفعل', 'Already void.') : bi('يمكن إلغاء القيود المرحّلة فقط. احذف المسودة أو أرجعها بدلًا من ذلك', 'Only posted entries can be voided. Delete or return a draft instead.'));
   const note = str(ctx.body.note, 300); if (!note) bad(bi('اكتب سبب الإلغاء', 'Give a reason for voiding.'));
   q.run(`UPDATE acc_entries SET status='void', return_note=? WHERE id=?`, note, e.id);
@@ -9423,9 +9438,320 @@ route('DELETE', '/api/expenses/:id', (ctx) => {
   const e = q.get(`SELECT * FROM dept_expenses WHERE id=?`, int(ctx.params.id)) || notFound('Expense not found.');
   assertDept(ctx.user, e.department_id);
   if (e.created_by !== ctx.user.id && !canSeeExpenses(ctx.user, e.department_id)) forbid('Only the person who sent it or the lead can remove it.');
+  if (q.get(`SELECT id FROM acc_entries WHERE source_type='department_expense' AND source_id=? AND status='posted'`, e.id)) bad('Finance has recorded this expense. Ask Finance to correct it.');
   q.run(`DELETE FROM dept_expenses WHERE id=?`, e.id);
   log(ctx.user, 'expense_removed', { entity_type: 'expense', entity_id: e.id, department_id: e.department_id, detail: e.product });
   return { ok: true };
+});
+
+// ================================================================ FINANCE AND INVENTORY
+db.exec(`
+CREATE TABLE IF NOT EXISTS inventory_items (
+  id INTEGER PRIMARY KEY, sku TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('device','spare','material')), unit TEXT NOT NULL,
+  location TEXT NOT NULL DEFAULT '', reorder_qty INTEGER NOT NULL CHECK(reorder_qty>=0),
+  quantity INTEGER NOT NULL DEFAULT 0 CHECK(quantity>=0), value_cents INTEGER NOT NULL DEFAULT 0 CHECK(value_cents>=0)
+);
+CREATE TABLE IF NOT EXISTS inventory_orders (
+  id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES inventory_items(id), quantity INTEGER NOT NULL CHECK(quantity>0),
+  requested_cents INTEGER NOT NULL CHECK(requested_cents>0), approved_cents INTEGER CHECK(approved_cents>0),
+  currency TEXT NOT NULL, supplier TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', decision_note TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','received','paid','declined','cancelled')),
+  created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL,
+  decided_by INTEGER REFERENCES users(id), decided_at TEXT, received_by INTEGER REFERENCES users(id), received_at TEXT,
+  paid_by INTEGER REFERENCES users(id), paid_at TEXT, payment_entry_id INTEGER REFERENCES acc_entries(id)
+);
+CREATE TABLE IF NOT EXISTS inventory_movements (
+  id INTEGER PRIMARY KEY, item_id INTEGER NOT NULL REFERENCES inventory_items(id), quantity INTEGER NOT NULL CHECK(quantity<>0),
+  value_cents INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('opening','received','issued')),
+  reference TEXT NOT NULL DEFAULT '', order_id INTEGER UNIQUE REFERENCES inventory_orders(id),
+  entry_id INTEGER UNIQUE REFERENCES acc_entries(id), created_by INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS finance_inventory_submissions (
+  user_id INTEGER NOT NULL REFERENCES users(id), operation TEXT NOT NULL, token TEXT NOT NULL, result TEXT NOT NULL,
+  PRIMARY KEY (user_id,operation,token)
+);
+CREATE INDEX IF NOT EXISTS idx_inventory_order_status ON inventory_orders(status,id);
+CREATE INDEX IF NOT EXISTS idx_inventory_move_item ON inventory_movements(item_id,id);
+CREATE INDEX IF NOT EXISTS idx_acc_entry_source ON acc_entries(source_type,source_id,status);
+`);
+
+// Historical material allocated to projects keeps its account. Shared warehouse stock has its own account.
+for (const account of [
+  ['1214','مخزون خامات المستودع','Warehouse materials inventory','121','debit'],
+  ['4191','إيرادات أخرى','Other income','41','credit'],
+  ['5191','تكلفة خامات المستودع المصروفة','Warehouse materials used','51','debit'],
+  ['5291','مصاريف تشغيل أخرى','Other operating expenses','52','debit'],
+]) q.run(`INSERT OR IGNORE INTO acc_accounts (number,name,name_en,parent_number,nature,level) VALUES (?,?,?,?,?,'detail')`, ...account);
+
+const QUICK_ACCOUNTS = {
+  income: { '4111': 'Device sales', '4112': 'Project income', '4113': 'Service income', '4191': 'Other income' },
+  expense: { '5211': 'Payroll', '5212': 'Rent & premises', '5213': 'Marketing', '5214': 'Transport & installation', '5112': 'Project costs', '5291': 'Other expenses' },
+};
+const DEPT_EXPENSE_ACCOUNTS = { 'Media & ads': '5213', Transport: '5214', Rent: '5212', Labour: '5211' };
+const STOCK_ACCOUNTS = { device: ['1211', '5111'], spare: ['1212', '5111'], material: ['1214', '5191'] };
+const companyCurrency = () => getSet('currency', 'EGP');
+const inventoryDeptIds = () => q.all(`SELECT id FROM departments WHERE active=1 AND (','||modules||',') LIKE '%,inventory,%'`).map((r) => r.id);
+const canInventory = (u) => isOversight(u) || inventoryDeptIds().includes(u.department_id);
+const requireInventory = (u) => { if (!canInventory(u)) forbid('Inventory is not available to your department.'); };
+const canManageInventory = (u) => isOversight(u) || (u.role === 'lead' && canInventory(u));
+const paymentAccount = (method) => {
+  if (method === 'cash') return '1231';
+  if (method === 'bank') return '1232';
+  bad('Choose Cash or Bank.');
+};
+const checkedDay = (raw, label) => {
+  const date = optDate(raw, label) || localDay();
+  if (date < '2000-01-01' || date > localDay()) bad(label + ' must be between 2000 and today.');
+  return date;
+};
+// Quantities use thousandths and currency uses cents. Inputs with excess precision are rejected.
+function scaledNumber(raw, places, max, label, zeroAllowed = false) {
+  const s = typeof raw === 'number' || typeof raw === 'string' ? String(raw).trim() : '';
+  const parts = /^(\d+)(?:\.(\d+))?$/.exec(s);
+  if (!parts || (parts[2] || '').length > places) bad(`${label} must be a number with at most ${places} decimal places.`);
+  const value = Number(parts[1]) * 10 ** places + Number((parts[2] || '').padEnd(places, '0') || '0');
+  if (!Number.isSafeInteger(value) || value > max || value < (zeroAllowed ? 0 : 1)) bad(`Enter a valid ${label.toLowerCase()}.`);
+  return value;
+}
+const stockQty = (raw, kind, zeroAllowed = false) => kind === 'device'
+  ? 1000 * scaledNumber(raw, 0, 1e6, 'Quantity', zeroAllowed)
+  : scaledNumber(raw, 3, 1e9, 'Quantity', zeroAllowed);
+const cents = (v, label = 'Amount', zeroAllowed = false) => scaledNumber(v, 2, MAX_AMOUNT * 100, label, zeroAllowed);
+const stockItem = (id) => q.get(`SELECT * FROM inventory_items WHERE id=?`, int(id)) || notFound('Inventory item not found.');
+const stockOrder = (id) => q.get(`SELECT o.*, i.name AS item_name, i.sku, i.unit FROM inventory_orders o JOIN inventory_items i ON i.id=o.item_id WHERE o.id=?`, int(id)) || notFound('Purchase order not found.');
+
+function recordOnce(ctx, operation, fn) {
+  const token = ctx.body.token;
+  if (token != null && (typeof token !== 'string' || !/^[\w-]{12,100}$/.test(token))) bad('Invalid submission token.');
+  return tx(() => {
+    const earlier = token && q.get(`SELECT result FROM finance_inventory_submissions WHERE user_id=? AND operation=? AND token=?`, ctx.user.id, operation, token);
+    if (earlier) return { result: JSON.parse(earlier.result), fresh: false };
+    const result = fn();
+    if (token) q.run(`INSERT INTO finance_inventory_submissions VALUES (?,?,?,?)`, ctx.user.id, operation, token, JSON.stringify(result));
+    return { result, fresh: true };
+  });
+}
+
+function autoJournal(user, { source, sourceId = null, date, memo, amount, debit, credit, projectId = null }) {
+  const center = projectId && ensureProjectCostCenter(projectId);
+  if (projectId && !center) bad('Choose an existing project.');
+  const line = (number, dr) => {
+    const account = q.get(`SELECT id, cc_type FROM acc_accounts WHERE number=?`, number) || bad('The selected account is unavailable.');
+    const cc = account.cc_type === 'devices' ? q.get(`SELECT id FROM acc_cost_centers WHERE kind='sector' AND active=1 ORDER BY id LIMIT 1`)?.id : center;
+    return { account_id: account.id, cost_center_id: cc, debit: dr ? amount / 100 : 0, credit: dr ? 0 : amount / 100 };
+  };
+  const { lines } = validateLines([line(debit, true), line(credit, false)]);
+  const no = q.get(`SELECT COALESCE(MAX(entry_no),0)+1 AS n FROM acc_entries`).n;
+  const at = now();
+  const { lastInsertRowid: id } = q.run(`INSERT INTO acc_entries (entry_no,date,memo,source_type,source_id,status,created_by,created_at,posted_by,posted_at)
+    VALUES (?,?,?,?,?,'posted',?,?,?,?)`, no, date, memo, source, sourceId, user.id, at, user.id, at);
+  for (const l of lines) q.run(`INSERT INTO acc_lines (entry_id,account_id,debit,credit,cost_center_id,sort) VALUES (?,?,?,?,?,?)`,
+    id, l.account_id, l.debit, l.credit, l.cost_center_id, l.sort);
+  log(user, 'entry_posted', { entity_type: 'entry', entity_id: id, detail: `#${no} ${memo}` });
+  return Number(id);
+}
+
+function stockMovement(user, item, { kind, quantity, value, reference, orderId = null }) {
+  const newQty = item.quantity + quantity;
+  const newValue = item.value_cents + value;
+  if (newQty < 0) bad('There is not enough stock to issue that quantity.');
+  if (newQty > 1e9 || newValue > MAX_AMOUNT * 100) bad('The stock balance exceeds the supported limit.');
+  const { lastInsertRowid: id } = q.run(`INSERT INTO inventory_movements (item_id,quantity,value_cents,kind,reference,order_id,created_by,created_at)
+    VALUES (?,?,?,?,?,?,?,?)`, item.id, quantity, value, kind, reference, orderId, user.id, now());
+  if (value) {
+    const [asset, cost] = STOCK_ACCOUNTS[item.kind];
+    const offset = kind === 'opening' ? '3112' : kind === 'received' ? '2111' : cost;
+    const entry = autoJournal(user, { source: `inventory_${kind}`, sourceId: Number(id), date: localDay(),
+      memo: `${kind === 'issued' ? 'Stock issued' : kind === 'received' ? 'Stock received' : 'Opening stock'} · ${item.sku} · ${reference}`,
+      amount: Math.abs(value), debit: value > 0 ? asset : offset, credit: value > 0 ? offset : asset });
+    q.run(`UPDATE inventory_movements SET entry_id=? WHERE id=?`, entry, id);
+  }
+  q.run(`UPDATE inventory_items SET quantity=?,value_cents=? WHERE id=?`, newQty, newValue, item.id);
+  return Number(id);
+}
+
+function inventoryOrderRows() {
+  return q.all(`SELECT o.*, i.name AS item_name, i.sku, i.unit, u.name AS requested_by
+    FROM inventory_orders o JOIN inventory_items i ON i.id=o.item_id JOIN users u ON u.id=o.created_by
+    WHERE o.status IN ('pending','approved','received')
+       OR o.id IN (SELECT id FROM inventory_orders WHERE status IN ('paid','declined','cancelled') ORDER BY id DESC LIMIT 60)
+    ORDER BY CASE o.status WHEN 'pending' THEN 0 WHEN 'received' THEN 1 WHEN 'approved' THEN 2 ELSE 3 END,o.id DESC`);
+}
+
+route('GET', '/api/finance/dashboard', ({ user, query }) => {
+  requireAcc(user);
+  const today = localDay();
+  const from = optDate(query.from, 'Start date') || today.slice(0, 7) + '-01';
+  const to = checkedDay(query.to, 'End date');
+  if (from > to) bad('Start date must be before or on the end date.');
+  const rows = q.all(`SELECT a.number, a.name_en AS name, SUM(l.debit-l.credit) AS amount
+    FROM acc_lines l JOIN acc_entries e ON e.id=l.entry_id JOIN acc_accounts a ON a.id=l.account_id
+    WHERE e.status='posted' AND e.date BETWEEN ? AND ? AND (a.number LIKE '4%' OR a.number LIKE '5%')
+    GROUP BY a.id ORDER BY a.number`, from, to);
+  const income = money(rows.filter((r) => r.number.startsWith('4')).reduce((sum, r) => sum - r.amount, 0));
+  const expenses = money(rows.filter((r) => r.number.startsWith('5')).reduce((sum, r) => sum + r.amount, 0));
+  const balance = (numbers) => money(q.get(`SELECT SUM(l.debit-l.credit) AS amount FROM acc_lines l
+    JOIN acc_entries e ON e.id=l.entry_id JOIN acc_accounts a ON a.id=l.account_id
+    WHERE e.status='posted' AND e.date<=? AND a.number IN (${numbers.map(() => '?').join(',')})`, to, ...numbers).amount);
+  const activity = q.all(`SELECT e.id,e.entry_no,e.date,e.memo,e.source_type,
+    SUM(CASE WHEN a.number LIKE '4%' THEN l.credit-l.debit ELSE 0 END) AS income,
+    SUM(CASE WHEN a.number LIKE '5%' THEN l.debit-l.credit ELSE 0 END) AS expense,
+    SUM(CASE WHEN a.number IN ('1231','1232') THEN l.debit-l.credit ELSE 0 END) AS cash_change
+    FROM acc_entries e JOIN acc_lines l ON l.entry_id=e.id JOIN acc_accounts a ON a.id=l.account_id
+    WHERE e.status='posted' AND e.date BETWEEN ? AND ? GROUP BY e.id
+    ORDER BY e.date DESC,e.id DESC LIMIT 80`, from, to);
+  const unbooked = q.all(`SELECT e.id,e.product,e.category,e.amount,e.currency,e.spent_on,e.vendor,e.notes,d.name AS department,p.name AS project_name
+    FROM dept_expenses e JOIN departments d ON d.id=e.department_id LEFT JOIN projects p ON p.id=e.project_id
+    WHERE NOT EXISTS (SELECT 1 FROM acc_entries j WHERE j.source_type='department_expense' AND j.source_id=e.id AND j.status='posted')
+    ORDER BY e.spent_on DESC,e.id DESC`);
+  return { currency: companyCurrency(), today, from, to, totals: { income, expenses, profit: money(income - expenses),
+    cash: balance(['1231','1232']), payable: -balance(['2111']), stock_value: balance(['1211','1212','1213','1214']) },
+    expense_categories: rows.filter((r) => r.number.startsWith('5') && money(r.amount)).map((r) => ({ ...r, amount: money(r.amount) })),
+    activity, unbooked, orders: inventoryOrderRows(), categories: QUICK_ACCOUNTS,
+    projects: q.all(`SELECT id,name FROM projects WHERE archived=0 ORDER BY name,id`), can_void: canPost(user) };
+});
+route('POST', '/api/finance/transactions', (ctx) => {
+  requireAcc(ctx.user);
+  return recordOnce(ctx, 'transaction', () => {
+    const b = ctx.body;
+    if (b.kind !== 'income' && b.kind !== 'expense') bad('Choose income or expense.');
+    if (!Object.hasOwn(QUICK_ACCOUNTS[b.kind], b.account)) bad('Choose a category.');
+    const memo = str(b.memo, 200);
+    if (!memo) bad('Enter a description.');
+    const projectId = int(b.project_id) || null;
+    if (projectId && !q.get(`SELECT id FROM projects WHERE id=? AND archived=0`, projectId)) bad('Choose an active project.');
+    if (projectId && ['4111','4113'].includes(b.account)) bad('Device and service income use the Medical Devices sector. Clear the project selection.');
+    const paidVia = paymentAccount(b.payment);
+    const entry = autoJournal(ctx.user, { source: 'finance_quick', date: checkedDay(b.date, 'Date'), memo, amount: cents(b.amount), projectId,
+      debit: b.kind === 'income' ? paidVia : b.account, credit: b.kind === 'income' ? b.account : paidVia });
+    return { id: entry };
+  }).result;
+});
+route('POST', '/api/finance/department-expenses/:id/record', (ctx) => {
+  requireAcc(ctx.user);
+  return tx(() => {
+    const e = q.get(`SELECT * FROM dept_expenses WHERE id=?`, int(ctx.params.id)) || notFound('Expense not found.');
+    const existing = q.get(`SELECT id FROM acc_entries WHERE source_type='department_expense' AND source_id=? AND status='posted'`, e.id);
+    if (existing) return existing;
+    if (e.currency !== companyCurrency()) bad('The submitted expense uses a different currency. Review it in the journal.');
+    const debit = Object.hasOwn(DEPT_EXPENSE_ACCOUNTS, e.category) ? DEPT_EXPENSE_ACCOUNTS[e.category] : '5291';
+    const id = autoJournal(ctx.user, { source: 'department_expense', sourceId: e.id, date: checkedDay(e.spent_on, 'Expense date'),
+      memo: str(`Department expense · ${e.product}${e.vendor ? ' · ' + e.vendor : ''}`, 300), amount: cents(e.amount), debit,
+      credit: paymentAccount(ctx.body.payment), projectId: e.project_id });
+    return { id };
+  });
+});
+
+route('GET', '/api/inventory', ({ user, query }) => {
+  requireInventory(user);
+  const item = query.item ? stockItem(query.item) : null;
+  const moves = q.all(`SELECT m.id,m.item_id,m.quantity,m.kind,m.reference,m.order_id,m.created_at,i.name,i.sku,i.unit,u.name AS recorded_by
+    FROM inventory_movements m JOIN inventory_items i ON i.id=m.item_id JOIN users u ON u.id=m.created_by
+    ${item ? 'WHERE m.item_id=?' : ''} ORDER BY m.id DESC LIMIT 100`, ...(item ? [item.id] : []));
+  return { currency: companyCurrency(), can_manage: canManageInventory(user), can_finance: canAcc(user),
+    items: q.all(`SELECT * FROM inventory_items ORDER BY name COLLATE NOCASE,sku`), orders: inventoryOrderRows(), moves };
+});
+route('POST', '/api/inventory/items', (ctx) => {
+  requireInventory(ctx.user);
+  return recordOnce(ctx, 'new_item', () => {
+    const b = ctx.body, sku = str(b.sku, 64), name = str(b.name, 160), unit = str(b.unit, 32);
+    if (!sku || !name || !unit) bad('Enter the item code, name and unit.');
+    if (!Object.hasOwn(STOCK_ACCOUNTS, b.kind)) bad('Choose an item type.');
+    if (q.get(`SELECT id FROM inventory_items WHERE sku=?`, sku)) bad('This item code is already in use.');
+    const qty = stockQty(b.opening_quantity || '0', b.kind, true);
+    const value = cents(b.opening_value || '0', 'Opening value', true);
+    if ((qty || value) && !canManageInventory(ctx.user)) forbid('Only the Inventory lead, coordinator or CEO can set opening stock.');
+    if (value && !qty) bad('Enter the opening quantity for this value.');
+    const r = q.run(`INSERT INTO inventory_items (sku,name,kind,unit,location,reorder_qty) VALUES (?,?,?,?,?,?)`, sku, name, b.kind, unit,
+      str(b.location, 100), stockQty(b.reorder_qty || '0', b.kind, true));
+    if (qty) stockMovement(ctx.user, stockItem(r.lastInsertRowid), { kind: 'opening', quantity: qty, value, reference: 'Opening balance' });
+    return { id: Number(r.lastInsertRowid) };
+  }).result;
+});
+route('PATCH', '/api/inventory/items/:id', (ctx) => {
+  if (!canManageInventory(ctx.user)) forbid('Only the Inventory lead, coordinator or CEO can edit item details.');
+  const item = stockItem(ctx.params.id), b = ctx.body, name = str(b.name, 160);
+  if (!name) bad('Enter an item name.');
+  q.run(`UPDATE inventory_items SET name=?, location=?, reorder_qty=? WHERE id=?`, name, str(b.location, 100),
+    stockQty(b.reorder_qty, item.kind, true), item.id);
+  return { id: item.id };
+});
+route('POST', '/api/inventory/items/:id/issue', (ctx) => {
+  requireInventory(ctx.user);
+  return recordOnce(ctx, 'issue_stock', () => {
+    const item = stockItem(ctx.params.id), qty = stockQty(ctx.body.quantity, item.kind);
+    const reference = str(ctx.body.reference, 160);
+    if (!reference) bad('Enter the job, recipient or reason for the issue.');
+    if (qty > item.quantity) bad('There is not enough stock to issue that quantity.');
+    // Moving-average cost. The last issue absorbs any residual cent so an empty item always has zero value.
+    const value = Number((BigInt(item.value_cents) * BigInt(qty) + BigInt(item.quantity) / 2n) / BigInt(item.quantity));
+    return { id: stockMovement(ctx.user, item, { kind: 'issued', quantity: -qty, value: -value, reference }) };
+  }).result;
+});
+route('POST', '/api/inventory/orders', (ctx) => {
+  requireInventory(ctx.user);
+  const { result, fresh } = recordOnce(ctx, 'purchase_order', () => {
+    const b = ctx.body, item = stockItem(b.item_id), supplier = str(b.supplier, 160);
+    if (!supplier) bad('Enter the supplier.');
+    if (!accDeptIds().length) bad('Finance is unavailable. Ask the coordinator to enable Finance.');
+    const r = q.run(`INSERT INTO inventory_orders (item_id,quantity,requested_cents,currency,supplier,reason,created_by,created_at)
+      VALUES (?,?,?,?,?,?,?,?)`, item.id, stockQty(b.quantity, item.kind), cents(b.amount, 'Estimated total'), companyCurrency(),
+      supplier, str(b.reason, 300), ctx.user.id, now());
+    return { id: Number(r.lastInsertRowid) };
+  });
+  if (fresh) notify([...accDeptIds().flatMap(deptUserIds), ...oversightIds()], 'purchase_order',
+    `Purchase order #${result.id} needs approval`, 'Inventory sent a purchase order to Finance.', '#/finance/orders', ctx.user.id);
+  return result;
+});
+
+const ORDER_STEPS = {
+  approve: ['pending','approved'], decline: ['pending','declined'], cancel: ['pending','cancelled'],
+  receive: ['approved','received'], pay: ['received','paid'],
+};
+function advanceOrder(ctx, order, action, next) {
+  const b = ctx.body, by = ctx.user.id, at = now();
+  if (action === 'receive' || action === 'pay') {
+    if (order.currency !== companyCurrency()) bad('The order uses a different currency from the company ledger.');
+    if (action === 'receive') {
+      stockMovement(ctx.user, stockItem(order.item_id), { kind: 'received', quantity: order.quantity, value: order.approved_cents,
+        reference: `Order #${order.id} · ${order.supplier}`, orderId: order.id });
+      q.run(`UPDATE inventory_orders SET status=?,received_by=?,received_at=? WHERE id=?`, next, by, at, order.id);
+    } else {
+      const date = checkedDay(b.date, 'Payment date');
+      const movementDate = q.get(`SELECT e.date FROM inventory_movements m JOIN acc_entries e ON e.id=m.entry_id WHERE m.order_id=?`, order.id).date;
+      if (date < movementDate) bad('Payment date must be on or after the stock receipt date.');
+      const entry = autoJournal(ctx.user, { source: 'inventory_payment', sourceId: order.id, date,
+        memo: `Supplier payment · Order #${order.id} · ${order.supplier}`, amount: order.approved_cents, debit: '2111', credit: paymentAccount(b.payment) });
+      q.run(`UPDATE inventory_orders SET status=?,paid_by=?,paid_at=?,payment_entry_id=? WHERE id=?`, next, by, at, entry, order.id);
+    }
+  } else {
+    const note = str(b.note, 300);
+    if (action === 'decline' && !note) bad('Enter a reason for declining the order.');
+    const amount = action === 'approve' ? cents(b.amount ?? order.requested_cents / 100, 'Approved total') : null;
+    q.run(`UPDATE inventory_orders SET status=?,approved_cents=?,decision_note=?,decided_by=?,decided_at=? WHERE id=?`, next, amount, note, by, at, order.id);
+  }
+}
+route('POST', '/api/inventory/orders/:id/:action', (ctx) => {
+  const action = ctx.params.action;
+  if (!Object.hasOwn(ORDER_STEPS, action)) notFound('Purchase order action not found.');
+  const isFinanceAction = ['approve','decline','pay'].includes(action);
+  if (isFinanceAction) requireAcc(ctx.user);
+  else requireInventory(ctx.user);
+  const [before, next] = ORDER_STEPS[action];
+  const { id, changed, requester } = tx(() => {
+    const order = stockOrder(ctx.params.id);
+    if (action === 'cancel' && order.created_by !== ctx.user.id && !canManageInventory(ctx.user)) forbid('Only the requester or Inventory lead can cancel this order.');
+    if (order.status === next || (action === 'approve' && order.approved_cents) || (action === 'receive' && order.received_at)) return { id: order.id, changed: false };
+    if (order.status !== before) bad(`This order is ${order.status}. Reload it before taking another action.`);
+    advanceOrder(ctx, order, action, next);
+    return { id: order.id, changed: true, requester: order.created_by };
+  });
+  if (changed && action !== 'cancel') {
+    const to = isFinanceAction ? [requester, ...inventoryDeptIds().flatMap(leadIds)] : [...accDeptIds().flatMap(deptUserIds), ...oversightIds()];
+    notify(to, 'purchase_order', `Purchase order #${id} ${next}`, '', isFinanceAction ? '#/inventory' : '#/finance/orders', ctx.user.id);
+  }
+  return { id, status: stockOrder(id).status };
 });
 
 // ================================================================ SALES CRM AND THE ENGINEERS' DEVICES (1.7)

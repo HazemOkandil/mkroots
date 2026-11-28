@@ -32,7 +32,8 @@ export const isAdmin = () => !!S.me && S.me.role === 'admin';
 export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team signs on to each one'], tasks_board: ['Tasks & time', 'The lead sends tasks to the team; each has a clock, a submit and a lead review'], tasks: ['Submissions', 'The verified checklist inside each project'], levels: ['Levels & timelines', 'Progress % per stage, with dates you set'],
   papers: ['Papers', 'Project papers: PDFs, photos and site papers, under Papers'], requests: ['Requests', 'Ask other departments for things, with urgency'], problems: ['Problems', 'Report and escalate blockers'],
   log: ['Calls & visits', 'Log phone calls, visits and papers received'], documents: ['Shared documents', 'Department and company documents from the coordinator and CEO, under Papers'], team: ['Team', 'Who is in the department; shown once two people work there'],
-  accounting: ['Accounting', 'Chart of accounts, journal entries with verification, trial balance and P&L per project'],
+  accounting: ['Finance', 'Company income, expenses, profit and purchase orders'],
+  inventory: ['Inventory', 'Stock levels, stock movements and orders sent to Finance'],
   marketing: ['Content', 'Project pipeline, capture plans with review, photo and video library, trading devices and podcast'],
   shots: ['Photo requests', 'Photos and videos Marketing asks your team to capture on your projects'],
   sales_crm: ['Sales CRM', 'Clinic accounts, the leads that come in, and the devices each lead registers'],
@@ -43,10 +44,11 @@ export const MODULE_INFO = { projects: ['Projects', 'Project cards; the team sig
   inst_intake: ['Service calls', 'Pass a doctor\'s call to Installation and follow the calls your department sent'] };
 // C10: Documents lives inside Papers. Installation (14.3): Jobs and Clinics & devices first, so Installation lands on Jobs; Service calls after
 // Calls & visits, so Reception's landing tab stays Calls & visits once Service calls is on.
-export const TAB_ORDER = ['inst_jobs', 'inst_register', 'projects', 'sales_crm', 'eng_devices', 'tasks_board', 'accounting', 'marketing', 'shots', 'log', 'inst_intake', 'requests', 'problems', 'papers', 'team'];
+export const TAB_ORDER = ['inst_jobs', 'inst_register', 'inventory', 'projects', 'sales_crm', 'eng_devices', 'tasks_board', 'accounting', 'marketing', 'shots', 'log', 'inst_intake', 'requests', 'problems', 'papers', 'team'];
 export const modsOf = (id) => (S.allDepts.find((d) => d.id === Number(id)) || {}).modules || [];
 export const deptOf = (id) => S.allDepts.find((d) => d.id === id) || { name: 'Unknown', color: '#888' };
 export const canFinUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('accounting'));
+export const canInventoryUI = () => !!S.me && (isOversight() || modsOf(S.me.department_id).includes('inventory'));
 // expenses: everyone may send one; the dashboard inside it (all expenses, totals by product) is the lead's and the coordinator's
 // (the server decides: a member only ever receives their own entries).
 export const canExpensesUI = () => !!S.me;
@@ -65,7 +67,10 @@ export const teamShown = (dep) => !!dep && (dep.modules || []).includes('team') 
 export const toolsOf = (dep) => { const inst = (S.features || []).includes('inst'); const l = ((dep && dep.modules) || []).filter((m) => (m !== 'team' || teamShown(dep)) && (inst || !m.startsWith('inst_')));
   return l.includes('documents') && !l.includes('papers') ? l.map((m) => (m === 'documents' ? 'papers' : m)) : l.filter((m) => m !== 'documents'); };
 export const firstToolOf = (dep) => LANDING_ORDER.find((m) => toolsOf(dep).includes(m)) || ''; // '' = nothing to show yet
-export const firstTool = (deptId) => firstToolOf(S.allDepts.find((d) => d.id === Number(deptId)));
+export const firstTool = (deptId) => {
+  const tool = firstToolOf(S.allDepts.find((d) => d.id === Number(deptId)));
+  return tool === 'accounting' ? 'finance' : tool;
+};
 // a department with the Levels tool opens its projects on Levels (site and installation work is tracked there), the others on Overview
 export const projectDefaultTab = (deptId) => (modsOf(deptId).includes('levels') ? 'levels' : 'overview');
 export const homeParts = () => {
@@ -89,7 +94,7 @@ export const hashQuery = () => (location.hash || '').split('?')[1] || '';
 export const basePath = () => '#/' + (S.baseParts || []).join('/') + (S.baseQ ? '?' + S.baseQ : '');
 export const go = (hash) => { if (location.hash === hash) render(); else if (leaveGuarded()) askLeave(hash); else location.hash = hash; }; // unsaved changes: ask first (see leaveGuard)
 // True when the screen in front of the person is an Arabic accounting screen (journal, accounts, reports, the Finance page in Arabic, the project Finance tab, or an accounting dialog).
-export const onAccountingScreen = () => parseHash()[0] === 'finance' || !!document.querySelector('.ar, .fin[dir="rtl"]');
+export const onAccountingScreen = () => !!document.querySelector('.ar, .fin[dir="rtl"]');
 
 // ---------------------------------------------------------------- api (api.upload is added by upload.js)
 // Sign-in loss (17.19 "Access expiry", Review Focus 3). access.js (wired through HOOKS, never imported here) tells an expired cloud sign-in
@@ -177,7 +182,7 @@ export async function render() {
   let p = parts.length ? parts : home;
   if (!parts.length) history.replaceState(null, '', '#/' + home.join('/')); // the opening page shows its own address (Back never returns to a bare "#/")
   if (!isOversight()) {
-    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'papers' || p[0] === 'expenses' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI()); // '#/papers' stays only for someone without a department
+    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'papers' || p[0] === 'expenses' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI()) || (p[0] === 'inventory' && canInventoryUI()); // '#/papers' stays only for someone without a department
     if (!ok) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   } else if (!seesOv() && ['overview', 'activity', 'logins'].includes(p[0])) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   else if (p[0] === 'setup' && !isAdmin() && p[1] && p[1] !== 'tasks') p = ['setup'];

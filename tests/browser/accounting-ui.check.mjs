@@ -424,12 +424,12 @@ test('P&L and trial balance dates are labelled From / To (Arabic: من / إلى)
   } finally { await page.close(); }
 });
 
-test('the Finance entry banner on the Accounting tab reads exactly as pinned', async () => {
+test('the legacy journal links to the simplified Finance dashboard', async () => {
   const page = await openApp('ceo');
   try {
     await page.eval(`location.hash = '#/dept/${accDept}/accounting'`);
     await page.waitFor(`!!document.querySelector('.fin-door')`);
-    assert.equal(await page.eval(`document.querySelector('.fin-door-t').textContent.replace(/\\s+/g, ' ').trim()`), 'Finance board: income, expenses, cash, budgets and project margins');
+    assert.equal(await page.eval(`document.querySelector('.fin-door-t').textContent.replace(/\\s+/g, ' ').trim()`), 'Open the Finance dashboard');
     assert.equal(await page.eval(`document.querySelector('.fin-door').getAttribute('href')`), '#/finance');
     assert.deepEqual(realErrors(page), []);
   } finally { await page.close(); }

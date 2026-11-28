@@ -67,7 +67,7 @@ function entryRow(e) {
     <div class="tbl-wrap"><table class="tbl lines"><tbody>${e.lines.map((l) => `<tr><td>${esc(l.number)} · ${typed(esc(accName(l)))}${l.cost_center_name ? `<span class="muted"> — ${ccHtml(l.cost_center_name)}</span>` : ''}${l.memo ? `<div class="tiny muted latin-ok" dir="auto">${esc(l.memo)}</div>` : ''}</td><td class="right num">${l.debit ? fmtMoney(l.debit) : ''}</td><td class="right num">${l.credit ? fmtMoney(l.credit) : ''}</td></tr>`).join('')}</tbody></table></div></div>
     <div class="row">${e.status === 'draft' && canAccPost() && !mine && e.edited_by !== S.me.id ? `<button class="btn sm" data-act="entry-post" data-id="${e.id}">${AR.verifyPost}</button>` : ''}${e.status === 'draft' && canAccPost() && !mine ? `<button class="btn sm" data-act="entry-return" data-id="${e.id}">${AR.returnW}</button>` : ''}
       ${e.status === 'draft' && (mine || canAccPost()) ? `<button class="btn sm quiet" data-act="entry-edit" data-id="${e.id}">${AR.edit}</button><button class="btn sm quiet danger" data-act="entry-delete" data-id="${e.id}">${AR.deleteW}</button>` : ''}
-      ${e.status === 'posted' && canAccPost() ? `<button class="btn sm quiet danger" data-act="entry-void" data-id="${e.id}">${AR.voidW}</button>` : ''}</div></div></div>`;
+      ${e.status === 'posted' && canAccPost() && !e.source_type.startsWith('inventory_') ? `<button class="btn sm quiet danger" data-act="entry-void" data-id="${e.id}">${AR.voidW}</button>` : ''}</div></div></div>`;
 }
 export async function accountingView(dep, sub) {
   const subs = [['journal', AR.journal], ['accounts', AR.accounts], ['trial', AR.trial], ['pnl', AR.pnl]];
