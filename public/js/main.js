@@ -4,6 +4,7 @@ import { boot } from './core.js';
 import './shell.js';
 import { startPolling } from './notifications.js';
 import './overview.js';
+import './performance.js';
 import './dept.js';
 import './projects.js';
 import './requests.js';
