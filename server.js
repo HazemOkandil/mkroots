@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const net = require('net');
 const { pipeline } = require('stream');
 const { DatabaseSync } = require('node:sqlite');
+const performanceContext = new (require('node:async_hooks').AsyncLocalStorage)();
 
 const APP_VERSION = '1.2.0'; // the same value as APP_VERSION in public/js/core.js (checked by server-setup/check-assets.js)
 const ROOT = __dirname;
@@ -427,6 +428,7 @@ function notifyBatch(userIds, type, title, body, link, actorId, batch) {
 // calls this first. Only the unread major rows of that one item change; nothing is deleted. Task A3's reminder uses it too.
 const clearMajor = (type, id) => q.run(`UPDATE notifications SET read=1, read_at=? WHERE major=1 AND read=0 AND entity_type=? AND entity_id=?`, now(), type, id);
 function log(user, action, o = {}) {
+  const request = performanceContext.getStore(); if (request && user?.id === request.userId) request.logged = true;
   q.run(`INSERT INTO activity (user_id,action,entity_type,entity_id,department_id,project_id,detail,created_at) VALUES (?,?,?,?,?,?,?,?)`,
     user ? user.id : null, action, o.entity_type || '', o.entity_id ?? null, o.department_id ?? null, o.project_id ?? null, o.detail || '', now());
 }
@@ -840,7 +842,7 @@ route('GET', '/api/me', (ctx) => {
     FROM departments d WHERE d.active=1 ORDER BY sort`);
   for (const d of depts) d.modules = (d.modules || DEFAULT_MODULES).split(',').filter(Boolean);
   return {
-    user: { ...publicUser(u), sees_overview: seesOverview(u) },
+    user: { ...publicUser(u), sees_overview: seesOverview(u), sees_performance: canPerformance(u) },
     departments: isOversight(u) ? depts : depts.filter(d => d.id === u.department_id),
     all_departments: depts.map(d => ({ id: d.id, key: d.key, name: d.name, color: d.color, modules: d.modules, ...(isOversight(u) || d.id === u.department_id ? { team_count: d.team_count } : {}) })), // C11: a head-count only for your own department (the coordinator and CEO see all)
     templates: q.all(`SELECT * FROM task_templates ORDER BY department_id, sort, id`),
@@ -3141,6 +3143,106 @@ route('POST', '/api/csp-report', (ctx) => new Promise((resolve) => {
   });
 }), { public: true, raw: true });
 
+// ---------------------------------------------------------------- employee performance (private management reporting)
+// Access is separate from department permissions: a named executive does not gain access to other ERP tools.
+db.exec(`
+CREATE TABLE IF NOT EXISTS performance_executives (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS performance_reviews (
+  id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), month TEXT NOT NULL,
+  reviewer_id INTEGER NOT NULL REFERENCES users(id), delivery INTEGER NOT NULL CHECK(delivery BETWEEN 0 AND 100),
+  quality INTEGER NOT NULL CHECK(quality BETWEEN 0 AND 100), timeliness INTEGER NOT NULL CHECK(timeliness BETWEEN 0 AND 100),
+  role_objective INTEGER NOT NULL CHECK(role_objective BETWEEN 0 AND 100), objective TEXT NOT NULL,
+  evidence TEXT NOT NULL, bonus_note TEXT NOT NULL DEFAULT '', snapshot TEXT NOT NULL, created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_performance_reviews ON performance_reviews(user_id,month,id);
+CREATE INDEX IF NOT EXISTS idx_performance_activity ON activity(user_id,created_at,id);
+`);
+const canPerformance = (u) => !!u && (isOversight(u) || !!q.get('SELECT 1 FROM performance_executives WHERE user_id=?', u.id));
+const requirePerformance = (u) => { if (!canPerformance(u)) forbid('Performance records are restricted to authorised management.'); };
+function performancePeriod(month) {
+  if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month < '2000-01' || month > now().slice(0,7)) bad('Choose a valid month, not in the future.');
+  const start = month + '-01T00:00:00.000Z';
+  const next = new Date(start); next.setUTCMonth(next.getUTCMonth()+1);
+  return [start,next.toISOString()];
+}
+const performancePeople = () => q.all(`SELECT u.id,u.name,u.role,u.active,u.department_id,d.name department_name,d.modules
+  FROM users u LEFT JOIN departments d ON d.id=u.department_id ORDER BY u.active DESC,d.name,u.name,u.id`);
+const performanceScore = (r) => Math.round((30*r.delivery+30*r.quality+25*r.timeliness+15*r.role_objective)/100);
+const performanceActionCounts = (start,end) => q.all(`SELECT user_id,action,COUNT(*) n FROM activity WHERE created_at>=? AND created_at<? AND user_id IS NOT NULL GROUP BY user_id,action`,start,end);
+function performanceEvidence(p,start,end,counts) {
+  const c = Object.fromEntries(counts.filter(a=>a.user_id===p.id).map(a=>[a.action,a.n]));
+  const cohort = (table, owner, date, statuses) => {
+    const rows = q.all(`SELECT status,COUNT(*) n FROM ${table} WHERE ${owner}=? AND ${date}>=? AND ${date}<? GROUP BY status`,p.id,start,end);
+    return Object.fromEntries(statuses.map(s=>[s,rows.find(r=>r.status===s)?.n||0]));
+  };
+  return {
+    actions:c,
+    submissions:cohort('submissions','submitted_by','submitted_at',['submitted','verified','returned']),
+    requests:cohort('requests','created_by','created_at',['open','accepted','done','declined']),
+    problems:cohort('escalations','created_by','created_at',['open','resolved']),
+    journals:cohort('acc_entries','created_by','created_at',['draft','posted','void']),
+    projects:q.get('SELECT COUNT(*) n FROM project_members WHERE user_id=? AND signed_at>=? AND signed_at<?',p.id,start,end).n,
+    calls:q.get('SELECT COUNT(*) n FROM logs WHERE created_by=? AND created_at>=? AND created_at<?',p.id,start,end).n,
+    media:q.get('SELECT COUNT(*) n FROM mkt_media WHERE uploaded_by=? AND created_at>=? AND created_at<?',p.id,start,end).n
+  };
+}
+const reviewOut = r => r ? {...r,score:performanceScore(r),snapshot:JSON.parse(r.snapshot)} : null;
+route('GET','/api/performance',(ctx)=>{
+  requirePerformance(ctx.user);
+  const month=new URL(ctx.req.url,'http://x').searchParams.get('month')||now().slice(0,7);
+  const [start,end]=performancePeriod(month), people=performancePeople(), counts=performanceActionCounts(start,end);
+  const latest=q.all(`SELECT r.*,u.name reviewer_name FROM performance_reviews r JOIN users u ON u.id=r.reviewer_id
+    WHERE r.month=? AND r.id IN (SELECT MAX(id) FROM performance_reviews WHERE month=? GROUP BY user_id)`,month,month);
+  return {month,people:people.map(p=>({...p,evidence:performanceEvidence(p,start,end,counts),review:reviewOut(latest.find(r=>r.user_id===p.id))})),
+    executive_ids:ctx.user.role==='admin'?q.all('SELECT user_id FROM performance_executives').map(r=>r.user_id):undefined};
+});
+route('GET','/api/performance/:id',(ctx)=>{
+  requirePerformance(ctx.user);
+  const url=new URL(ctx.req.url,'http://x'),month=url.searchParams.get('month')||now().slice(0,7);
+  const [start,end]=performancePeriod(month),id=int(ctx.params.id);
+  const person=performancePeople().find(p=>p.id===id)||notFound('Employee not found.');
+  const rawOffset=url.searchParams.get('offset')||'0';
+  if (!/^\d{1,7}$/.test(rawOffset)) bad('Invalid activity offset.');
+  const offset=Number(rawOffset);
+  const activity=q.all(`SELECT a.id,a.action,a.entity_type,a.entity_id,a.department_id,a.project_id,a.detail,a.created_at,d.name department_name,p.name project_name
+    FROM activity a LEFT JOIN departments d ON d.id=a.department_id LEFT JOIN projects p ON p.id=a.project_id
+    WHERE a.user_id=? AND a.created_at>=? AND a.created_at<? ORDER BY a.created_at DESC,a.id DESC LIMIT 101 OFFSET ?`,id,start,end,offset);
+  const reviews=q.all(`SELECT r.*,u.name reviewer_name FROM performance_reviews r JOIN users u ON u.id=r.reviewer_id
+    WHERE r.user_id=? AND r.month=? ORDER BY r.id DESC`,id,month).map(reviewOut);
+  return {month,person,evidence:performanceEvidence(person,start,end,performanceActionCounts(start,end)),activity:activity.slice(0,100),next_offset:activity.length>100?offset+100:null,reviews};
+});
+route('POST','/api/performance/:id/reviews',(ctx)=>{
+  requirePerformance(ctx.user);
+  const id=int(ctx.params.id),p=performancePeople().find(p=>p.id===id)||notFound('Employee not found.');
+  if (id===ctx.user.id) forbid('You cannot score your own performance.');
+  const b=ctx.body,[start,end]=performancePeriod(b.month);
+  const keys=['delivery','quality','timeliness','role_objective'];
+  if (keys.some(k=>!Number.isInteger(b[k])||b[k]<0||b[k]>100)) bad('All four ratings must be whole numbers from 0 to 100.');
+  const objective=str(b.objective,2000),evidence=str(b.evidence,4000),bonus=str(b.bonus_note,1000);
+  if (!objective||!evidence) bad('Record the agreed objective and review evidence before saving.');
+  const snapshot=JSON.stringify(performanceEvidence(p,start,end,performanceActionCounts(start,end)));
+  const result=q.run(`INSERT INTO performance_reviews(user_id,month,reviewer_id,delivery,quality,timeliness,role_objective,objective,evidence,bonus_note,snapshot,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,id,b.month,ctx.user.id,...keys.map(k=>b[k]),objective,evidence,bonus,snapshot,now());
+  return {id:result.lastInsertRowid,score:performanceScore(b)};
+});
+route('PATCH','/api/performance-access',(ctx)=>{
+  requireAdmin(ctx.user);
+  const ids=ctx.body.user_ids;
+  if (!Array.isArray(ids)||ids.length>3||ids.some(id=>!Number.isSafeInteger(id)||id<1)||new Set(ids).size!==ids.length) bad('Select up to three distinct executive accounts.');
+  for (const id of ids) {
+    const u=q.get('SELECT role,active FROM users WHERE id=?',id);
+    if (!u||!u.active||['admin','ceo'].includes(u.role)) bad('Select active accounts without existing management access.');
+  }
+  tx(()=>{q.run('DELETE FROM performance_executives');for (const id of ids) q.run('INSERT INTO performance_executives(user_id) VALUES(?)',id);});
+  log(ctx.user,'performance_access_updated',{entity_type:'settings',detail:'Executive performance access updated'});
+  return {ok:true};
+});
+// Capture successful business mutations that did not already call log(). No request bodies, passwords,
+// notification reads, upload chunks or personal browsing are captured. Events are evidence, not KPI points.
+const performanceWorkRoute = /^\/api\/(?:projects(?:\/|$)|submissions\/|levels\/|files\/|requests(?:\/|$)|escalations(?:\/|$)|logs(?:\/|$)|acc\/(?:accounts|entries)(?:\/|$)|mkt\/(?:projects|shots|devices|episodes|media)(?:\/|$))/;
+
 // ---------------------------------------------------------------- server
 function serveStatic(req, res) {
   let p; try { p = decodeURIComponent(new URL(req.url, 'http://x').pathname); } catch { return send(res, 400, 'Bad request'); }
@@ -3183,7 +3285,16 @@ const server = http.createServer(async (req, res) => {
     // ids in a route are whole positive numbers (1.5, 1e2, -1, 01 are no such record); checked after sign-in so strangers still get 401
     for (const k of ['id', 'sid']) if (k in params && !/^[1-9]\d{0,14}$/.test(params[k])) return send(res, 404, { error: 'Not found.' });
     const body = r.opts.raw ? null : (req.method === 'GET' ? {} : await readJson(req));
-    const out = await r.handler({ req, res, params, user, body });
+    const tracking = { userId: user?.id, logged: false };
+    const out = await performanceContext.run(tracking, () => r.handler({ req, res, params, user, body }));
+    if (user && !tracking.logged && out !== null && ['POST','PATCH','DELETE'].includes(req.method)
+        && performanceWorkRoute.test(url.pathname) && !url.pathname.endsWith('/thumb')) {
+      try {
+        const action = 'work_' + req.method.toLowerCase();
+        log(user,action,{entity_type:'operation',entity_id:int(params.id)||int(out?.id)||null,department_id:user.department_id,
+          detail:req.method+' '+url.pathname});
+      } catch (e) { console.error('Performance activity could not be recorded:',e.message); }
+    }
     if (out !== null) send(res, 200, out);
   } catch (e) {
     if (res.headersSent) { if (!(e instanceof HttpError)) console.error(e); return res.destroy(); }

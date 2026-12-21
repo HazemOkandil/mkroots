@@ -118,7 +118,7 @@ export const api = {
 
 // What "your access" means: role, department, tools (each department's switched-on modules) and Overview access. Nothing else: names, counts,
 // the notification number or a password change must never raise the "access updated" message.
-export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !!d.user.sees_overview, d.departments.map((x) => [x.id, x.modules.join(',')])]);
+export const meSig = (d) => JSON.stringify([d.user.role, d.user.department_id, !!d.user.sees_overview, !!d.user.sees_performance, d.departments.map((x) => [x.id, x.modules.join(',')])]);
 // A page left open through an update: /api/me names the running version. When it differs from this page's own, the "New updates" note
 // appears once (Refresh then reloads the whole page, so the new files are fetched).
 function checkVersion(d) { if (d && d.version && d.version !== APP_VERSION && S.staleSeen !== d.version) { S.staleSeen = d.version; S.stale = true; refreshNote(true); } }
@@ -165,7 +165,7 @@ export async function render() {
   let p = parts.length ? parts : home;
   if (!parts.length) history.replaceState(null, '', '#/' + home.join('/')); // the opening page shows its own address (Back never returns to a bare "#/")
   if (!isOversight()) {
-    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || p[0] === 'papers' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI()); // '#/papers' stays only for someone without a department
+    const ok = (p[0] === 'dept' && Number(p[1]) === S.me.department_id) || (p[0] === 'performance' && S.me.sees_performance) || p[0] === 'papers' || (p[0] === 'mkt' && canMktUI()) || (p[0] === 'finance' && canFinUI()); // '#/papers' stays only for someone without a department
     if (!ok) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   } else if (!seesOv() && ['overview', 'activity', 'logins'].includes(p[0])) { p = home; history.replaceState(null, '', '#/' + home.join('/')); }
   else if (p[0] === 'setup' && !isAdmin() && p[1] && p[1] !== 'tasks') p = ['setup'];

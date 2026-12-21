@@ -295,3 +295,19 @@ body.has-test-strip #access-banner { top: 24px; }
   .file-row { flex-wrap: wrap; }
   .file-row > .row { flex: 0 0 calc(100% - 52px); min-height: 0; margin-left: 52px /* off-scale: under the text, past the 40px file badge and its 12px gap */; }
 }
+
+/* Employee performance */
+.perf-panel { padding: 20px; margin: 16px 0; }
+.perf-panel h2 { font-size: 1.15rem; margin: 0 0 12px; }
+.perf-title { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+.perf-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(155px,1fr)); gap:12px; margin:12px 0; }
+.perf-stat { display:flex; flex-direction:column; gap:6px; padding:12px; border:1px solid var(--line, #7775); border-radius:8px; }
+.perf-stat strong { font-size:1.35rem; }
+.perf-filters { display:flex; flex-wrap:wrap; align-items:end; gap:12px; margin:12px 0; }
+.perf-review { display:grid; gap:12px; }
+.perf-review label,.perf-filters label { display:flex; flex-direction:column; gap:6px; }
+.perf-review button,.perf-grants+button { justify-self:start; }
+.perf-history { padding:12px 0; border-top:1px solid var(--line, #7775); overflow-wrap:anywhere; }
+.perf-grants { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; margin:12px 0; }
+.perf-panel .tbl-wrap { overflow-x:auto; }
+.perf-panel td { overflow-wrap:anywhere; }
