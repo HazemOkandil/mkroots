@@ -59,6 +59,17 @@ function req(method,url,u,body){
   const reviewed=await req('GET','/api/performance/'+designer.id+'?month='+month,admin);
   assert.equal(reviewed.body.reviews[0].snapshot.actions.request_sent,1);
   assert.equal(reviewed.body.reviews[0].score,84);
+  // a granted account sees counts and scores, never activity details, and cannot score the coordinator or CEO
+  const limited=(await req('GET','/api/performance/'+designer.id+'?month='+month,marketing)).body;
+  assert.equal(limited.show_activity,false);assert.deepEqual(limited.activity,[]);assert.equal(limited.next_offset,null);
+  assert.equal(limited.evidence.actions.request_sent,1);assert.equal(limited.reviews[0].score,84);assert.equal(limited.can_review,true);
+  assert.equal(reviewed.body.show_activity,true);assert.ok(reviewed.body.activity.length>0);
+  for(const boss of [admin,ceo]){
+    assert.equal((await req('GET','/api/performance/'+boss.id+'?month='+month,marketing)).body.can_review,false);
+    assert.equal((await req('POST','/api/performance/'+boss.id+'/reviews',marketing,review)).status,403);
+  }
+  assert.equal((await req('POST','/api/performance/'+designer.id+'/reviews',marketing,review)).status,200);
+  assert.equal((await req('POST','/api/performance/'+ceo.id+'/reviews',admin,review)).status,200);
   assert.equal((await req('PATCH','/api/performance-access',admin,{user_ids:[]})).status,200);
   assert.equal((await req('GET',endpoint,marketing)).status,403);
   assert.equal((await req('GET','/api/performance?month=invalid',ceo)).status,400);

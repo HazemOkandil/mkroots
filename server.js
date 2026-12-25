@@ -3161,6 +3161,9 @@ CREATE INDEX IF NOT EXISTS idx_performance_activity ON activity(user_id,created_
 `);
 const canPerformance = (u) => !!u && (isOversight(u) || !!q.get('SELECT 1 FROM performance_executives WHERE user_id=?', u.id));
 const requirePerformance = (u) => { if (!canPerformance(u)) forbid('Performance records are restricted to authorised management.'); };
+// A granted account (not the coordinator or CEO) gets work counts and scores only: the activity history carries other departments' details
+// (journal memos and amounts, file names), so it is never sent to them, and they cannot score the coordinator or the CEO.
+const canScore = (u, p) => p.id !== u.id && (isOversight(u) || !isOversight(p));
 function performancePeriod(month) {
   if (typeof month !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(month) || month < '2000-01' || month > now().slice(0,7)) bad('Choose a valid month, not in the future.');
   const start = month + '-01T00:00:00.000Z';
@@ -3206,17 +3209,20 @@ route('GET','/api/performance/:id',(ctx)=>{
   const rawOffset=url.searchParams.get('offset')||'0';
   if (!/^\d{1,7}$/.test(rawOffset)) bad('Invalid activity offset.');
   const offset=Number(rawOffset);
-  const activity=q.all(`SELECT a.id,a.action,a.entity_type,a.entity_id,a.department_id,a.project_id,a.detail,a.created_at,d.name department_name,p.name project_name
+  const full=isOversight(ctx.user);
+  const activity=!full?[]:q.all(`SELECT a.id,a.action,a.entity_type,a.entity_id,a.department_id,a.project_id,a.detail,a.created_at,d.name department_name,p.name project_name
     FROM activity a LEFT JOIN departments d ON d.id=a.department_id LEFT JOIN projects p ON p.id=a.project_id
     WHERE a.user_id=? AND a.created_at>=? AND a.created_at<? ORDER BY a.created_at DESC,a.id DESC LIMIT 101 OFFSET ?`,id,start,end,offset);
   const reviews=q.all(`SELECT r.*,u.name reviewer_name FROM performance_reviews r JOIN users u ON u.id=r.reviewer_id
     WHERE r.user_id=? AND r.month=? ORDER BY r.id DESC`,id,month).map(reviewOut);
-  return {month,person,evidence:performanceEvidence(person,start,end,performanceActionCounts(start,end)),activity:activity.slice(0,100),next_offset:activity.length>100?offset+100:null,reviews};
+  return {month,person,evidence:performanceEvidence(person,start,end,performanceActionCounts(start,end)),activity:activity.slice(0,100),next_offset:activity.length>100?offset+100:null,reviews,
+    show_activity:full,can_review:canScore(ctx.user,person)};
 });
 route('POST','/api/performance/:id/reviews',(ctx)=>{
   requirePerformance(ctx.user);
   const id=int(ctx.params.id),p=performancePeople().find(p=>p.id===id)||notFound('Employee not found.');
   if (id===ctx.user.id) forbid('You cannot score your own performance.');
+  if (!canScore(ctx.user,p)) forbid('Only the coordinator or CEO can score the coordinator or CEO.');
   const b=ctx.body,[start,end]=performancePeriod(b.month);
   const keys=['delivery','quality','timeliness','role_objective'];
   if (keys.some(k=>!Number.isInteger(b[k])||b[k]<0||b[k]>100)) bad('All four ratings must be whole numbers from 0 to 100.');
